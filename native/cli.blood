@@ -143,18 +143,16 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
             }
             "-v" if a.len() == 1 => {
                 c.verb = "version"
+                i += 1
                 break
             }
             "-v" | "-vv" | "--verbose" | "--debug" | "--trace" => c.verbose = true
             "-V" | "--version" if c.verb.is_empty() => {
                 if i + 1 == a.len() {
                     c.verb = "version"
+                    i += 1
                     break
                 }
-            }
-            "version" if c.verb.is_empty() => {
-                c.verb = "version"
-                break
             }
             "--no-env" => c.no_env = true
             "--no-config" => c.no_config = true
@@ -188,7 +186,9 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
                     "r" => "run"
                     "x" => "exec"
                     "e" => "env"
-                    "task" => "tasks"
+                    "task" | "t" => "tasks"
+                    "env-vars" | "ev" => "set"
+                    "v" => "version"
                     "cfg" | "toml" => "config"
                     _ => s.clone()
                 }

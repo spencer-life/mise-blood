@@ -68,7 +68,7 @@ arguments such as --help. Use 'run TASK --help' for a task's own usage.
 
 Example: miseblood run -j 4 --timings lint ::: test
 """
-        "tasks" | "task" => """
+        "tasks" | "task" | "t" => """
 tasks [ls] [--json | --name-only | --extended]
 List project tasks and aliases. Filter with --tag TAG or include --hidden.
 
@@ -244,7 +244,7 @@ List configuration sources. The following commands target the local mise.toml.
 Example: miseblood config set env.MODE development
 """
         "vars" => "vars [NAME ...] [--json | --json-extended]\nShow variables or values and sources.\n"
-        "set" => "set NAME=VALUE ...\nWrite environment entries in the local mise.toml.\n"
+        "set" | "ev" | "env-vars" => "set NAME=VALUE ...\nWrite environment entries in the local mise.toml.\n"
         "unset" => "unset NAME ...\nRemove environment entries from the local mise.toml.\n"
         "fmt" => "fmt [--check | --stdin]\nFormat local TOML. --check tests formatting without writing.\n"
         "capabilities" => """
@@ -262,7 +262,7 @@ tasks_error before relying on the results. Paths and descriptions can be
 private. No environment values are evaluated and no task runs.
 """
         "doctor" | "dr" => "doctor [--json]\nCheck the shell, configuration and installed tools without running them.\n"
-        "version" => "version\nPrint the Blood CLI version and Rust compatibility target.\n"
+        "version" | "v" => "version [-J | --json]\nPrint the Blood CLI version and Rust compatibility target.\n"
         _ => return HELP
     }
     "Usage: miseblood $body"

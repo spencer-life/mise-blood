@@ -5,8 +5,8 @@ namespace mbl
 priv const COMPLETE_COMMANDS: str = """
 activate backends backend backend-list b bin-paths capabilities completion completions config cfg toml
 current deactivate dirs doctor dr env e exec x fmt help hook-env install i latest link ln
-list ls list-all list-remote ls-remote outdated registry reshim run r search set settings shell sh status tasks task
-tool trust untrust uninstall upgrade up unuse unset use vars version where which
+list ls list-all list-remote ls-remote outdated registry reshim run r search set ev env-vars settings shell sh status tasks task t
+tool trust untrust uninstall upgrade up unuse unset use vars version v where which
 """
 
 priv const COMPLETE_GLOBALS: str = """
@@ -61,6 +61,7 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         "outdated" => "--json -J --bump -b --installed --offline --global -g --no-global --local"
         "upgrade" | "up" => "--dry-run -n --dry-run-code --bump --pin --prune --no-prune --exclude -x --installed --global --local --no-global --offline"
         "fmt" => "--check -c --stdin -s"
+        "version" => "--json -J"
         "capabilities" | "dirs" => "--json"
         "status" | "doctor" | "dr" => "--json -J"
         _ => ""

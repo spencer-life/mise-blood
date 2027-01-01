@@ -8,6 +8,13 @@ CLI can execute a supported workflow with no Rust mise on `PATH`.
 
 ## Automation
 
+Use `miseblood version --json` or `miseblood v -J` to read the local
+`version`, `os`, `arch` and `compatibility_target` before selecting a workflow.
+The CLI does not contact an update server or bake a timestamp into the
+executable, so `latest` and `build_time` are null. The shortcuts `t`, `ev` and
+`env-vars` select `tasks`, `set` and `set`, respectively. As with all built-ins,
+use `run NAME` for a project task with a matching name.
+
 `miseblood capabilities --json` lists the version, commands, aliases, supported
 shells and examples. It reads no project configuration. The `aliases` object
 maps short and alternate names to the primary commands. Select a single

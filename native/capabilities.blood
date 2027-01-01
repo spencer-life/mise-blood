@@ -40,7 +40,9 @@ priv fn command_name(word: str) -> str {
         "ln" => "link"
         "r" => "run"
         "sh" => "shell"
-        "task" => "tasks"
+        "task" | "t" => "tasks"
+        "ev" | "env-vars" => "set"
+        "v" => "version"
         "up" => "upgrade"
         "x" => "exec"
         _ => word.clone()
@@ -61,6 +63,7 @@ priv fn capabilities(command: str = "") -> Capabilities {
         commands, aliases,
         examples: [
             example("version"),
+            example("version --json"),
             example("help COMMAND"),
             example("capabilities --json"),
             example("capabilities COMMAND --json"),

@@ -49,10 +49,7 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
     if (args.get_cloned(0) ?? "") == "--_shim" { return run_shim(args)? }
     if (args.get_cloned(0) ?? "") == "--complete-line" { return complete_line(args)? }
     let cli = options(args) catch { problem => return doctor_option_error(args, move problem)? }
-    if cli.verb == "version" {
-        output("${cli_identity()} (mise 2026.12.19 compatibility target)\n")?
-        return 0
-    }
+    if cli.verb == "version" { return show_version(cli.rest)? }
     if cli.verb == "capabilities" { print_capabilities(cli.rest)?; return 0 }
     if cli.verb == "dirs" { print_dirs(cli.rest)?; return 0 }
     if cli.verb == "status" { return status_command(cli)? }
