@@ -31,12 +31,13 @@ class Trust(unittest.TestCase):
         self.file = self.project / "mise.toml"
         self.file.write_text('[env]\nVARIABLE="example"\n[tasks]\nprobe="echo safe"\n')
 
-    def call(self, *args, ok=True, line="", **env):
+    def call(self, *args, ok=True, line="", umask=-1, **env):
         result = subprocess.run(
             [self.bin, *args],
             cwd=self.project,
             env=self.env | env,
             input=line,
+            umask=umask,
             text=True,
             capture_output=True,
             timeout=6,
@@ -140,6 +141,15 @@ class Trust(unittest.TestCase):
         self.file.unlink()
         self.file.symlink_to(self.root / "moved" / "mise.toml")
         self.call("run", "-q", "probe", ok=False)
+
+    def test_restrictive_umask_preserves_private_records(self):
+        self.call("trust")
+        other = self.root / "second"
+        other.mkdir()
+        self.call("trust", other, umask=0o777)
+        self.assertEqual(stat.S_IMODE(self.saved.stat().st_mode), 0o600)
+        self.assertTrue(self.call("trust", "--show", other).startswith("trusted:"))
+        self.assertEqual(self.call("run", "-q", "probe"), "safe\n")
 
     def test_unusual_state_cannot_authorize_or_be_overwritten(self):
         self.call("trust")

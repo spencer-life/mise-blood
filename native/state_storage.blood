@@ -163,6 +163,15 @@ priv fn publish_state(dir: std.os.DirFd, filename: str, data: str, limit: u64, s
     errdefer { let _ = try dir.unlink_at(temp, 0) }
     {
         errdefer std.os.close_quiet(move fd)
+        // A restrictive umask must not replace a readable private record
+        // with an inaccessible file. Check the newly created descriptor.
+        let created = fd.fstat()?
+        if (std.sys.stat_mode(created) & 0o7777u16) != 0o600 {
+            std.os.fchmod(fd.borrow().raw_fd(), 0o600)?
+            if (std.sys.stat_mode(fd.fstat()?) & 0o7777u16) != 0o600 {
+                fail std.os.Errno { code: std.os.EPERM }
+            }
+        }
         std.os.write_all(fd, data)?
         if sync { std.os.sync(fd)? }
     }
