@@ -318,9 +318,10 @@ Call hook-env to print one refresh, then evaluate its output.
         "deactivate" => "deactivate [bash|fish|zsh]\nPrint shell commands to restore the prior environment.\n"
         "hook-env" => "hook-env --shell bash|fish|zsh\nPrint one environment refresh for the active shell.\n"
         "complete" | "completion" | "completions" => """
-completion bash|fish|zsh [--no-config]
+completion bash|fish|zsh [--no-config] [--install [--force]]
 Print completion code for miseblood. --no-config disables task discovery.
-Initialize Zsh completion with compinit before loading the Zsh version.
+--install writes only the completion script. --force permits replacing
+an existing user-owned file. Initialize Zsh completion with compinit.
 """
         "settings" => """
 settings get [--local] KEY

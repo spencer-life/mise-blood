@@ -7,6 +7,8 @@ test "shell completion parses flags and contexts without reading config for stat
         assert candidates("miseblood r --dry", false, false) == ["--dry-run"]
         assert candidates("miseblood -C '/a b' run --output ", false, false) == ["interleave", "silent"]
         assert candidates("miseblood hook-env -s ", true, false) == ["bash", "fish", "zsh"]
+        assert candidates("miseblood completion --install f", false, false) == ["fish"]
+        assert candidates("miseblood completion --shell b", false, false) == ["bash"]
         assert candidates("miseblood registry --hide", false, false) == ["--hide-aliased"]
         assert candidates("command /bin/miseblood cfg g", true, false) == ["get"]
         for line in [

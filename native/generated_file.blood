@@ -1,0 +1,89 @@
+namespace mbl
+
+// A generator may only replace its own output, an exact reviewed input
+// (such as a README section), or an explicitly requested foreign file.
+// Never follow a link or open a non-regular destination.
+priv struct GeneratedFile {
+    path: str,
+    body: str,
+    marker: str = "",
+    expected: Option<str> = .None,
+    executable: bool = false,
+    force: bool = false,
+}
+
+priv fn generated_existing(dir: std.os.DirFd, name: str) -> Option<str>
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let .Some(bytes) = state_bytes(dir, name, false, 16 * 1024 * 1024)? else { return .None }
+    let info = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    if std.os.current_euid() != .Some(std.sys.stat_uid(info)) || (std.sys.stat_mode(info) & 0o7022u16) != 0 {
+        fail std.os.Errno { code: std.os.EPERM }
+    }
+    .Some(bytes.into_str() ?? fail std.os.Errno { code: std.os.EINVAL })
+}
+
+priv fn generated_publish(dir: std.os.DirFd, name: str, file: GeneratedFile, previous: Option<str>)
+    needs { std.sys.Fs, std.os.Libc, std.sys.Clock, mbl.tools.Publish } fails { std.os.Errno } {
+    let temp = ".miseblood-${std.os.current_pid()}.${std.sys.Clock.now()}.tmp"
+    let fd = dir.open_at_bytes(temp, std.sys.open_flags(.CreateNew) | std.os.o_nofollow(), 0o600)?
+    errdefer { let _ = try dir.unlink_at(temp, 0) }
+    {
+        errdefer std.os.close_quiet(move fd)
+        std.os.write_all(fd, file.body)?
+        std.os.fchmod(fd.borrow().raw_fd(), if file.executable { 0o700 } else { 0o600 })?
+        std.os.sync(fd)?
+    }
+    std.os.close(move fd)?
+    if file.executable && !dir.access_bytes(temp, std.os.X_OK) { fail std.os.Errno { code: std.os.EACCES } }
+    if previous.is_some() {
+        if generated_existing(dir, name)? != previous { fail std.os.Errno { code: std.os.EAGAIN } }
+        dir.rename_at_bytes(temp, dir, name)?
+    } else {
+        provide { std.mem.Arena } {
+            let staged = std.ffi.CStr.from_str(temp) ?? fail std.os.Errno { code: std.os.EINVAL }
+            let dest = std.ffi.CStr.from_str(name) ?? fail std.os.Errno { code: std.os.EINVAL }
+            if mbl.tools.Publish.put(dir.raw_fd(), staged, dir.raw_fd(), dest, std.os.RENAME_NOREPLACE) != 0 {
+                fail std.os.Errno { code: std.os.EEXIST }
+            }
+        }
+    }
+    dir.sync()?
+}
+
+priv fn generated_store(file: GeneratedFile, preview: bool)
+    needs { std.sys.Fs, std.os.Libc, std.sys.Clock, mbl.tools.Publish } fails { std.os.Errno } {
+    let parent = std.path.parent(file.path) ?? fail std.os.Errno { code: std.os.EINVAL }
+    let name = std.path.file_name(file.path) ?? fail std.os.Errno { code: std.os.EINVAL }
+    if !mbl.shell.safe_path(file.path) || !std.path.is_normalized(file.path) ||
+        name.is_empty() || parent == "/" || file.body.len() > 16 * 1024 * 1024 {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    let dir = open_store_directory(parent, if preview { .Read } else { .Create }) catch {
+        std.os.Errno { code } if preview && code == std.os.ENOENT && file.expected.is_none() => return,
+        e => fail e,
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let info = dir.borrow().fstat()?
+    if std.os.current_euid() != .Some(std.sys.stat_uid(info)) || (std.sys.stat_mode(info) & 0o022u16) != 0 {
+        fail std.os.Errno { code: std.os.EPERM }
+    }
+    let lock = lock_state(dir, false)?
+    defer std.os.close_quiet(move lock)
+    let prior = generated_existing(dir, name)?
+    if file.expected.is_some() && file.expected != prior { fail std.os.Errno { code: std.os.EAGAIN } }
+    if prior is .Some(old) {
+        if old == file.body && (!file.executable || dir.access_bytes(name, std.os.X_OK)) { return }
+        if !file.force && file.expected.is_none() && (file.marker.is_empty() || !old.starts_with(file.marker)) {
+            fail std.os.Errno { code: std.os.EEXIST }
+        }
+    }
+    if !preview { generated_publish(dir, name, file, prior)? }
+}
+
+priv fn generate_file(file: GeneratedFile, preview: bool = false)
+    needs { std.sys.Fs, std.os.Libc, std.sys.Clock, mbl.tools.Publish } fails { Problem } {
+    generated_store(file, preview) catch {
+        std.os.Errno { code } if code == std.os.EEXIST => fail invalid("a different file already exists at ${file.path}"),
+        _ => fail invalid("generated files require a safe, writable, user-owned destination without links"),
+    }
+}

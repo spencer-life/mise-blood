@@ -156,6 +156,9 @@ class Capabilities(unittest.TestCase):
         self.assertEqual(effects["run TASK"], ["execute", "write_state"])
         self.assertEqual(effects["trust DIR"], ["write_trust"])
         self.assertEqual(effects["activate bash"], ["shell_code"])
+        self.assertEqual(
+            effects["completion bash --install"], ["write_user_completions"]
+        )
         self.assertEqual(effects["reshim"], ["write_store"])
         self.assertEqual(effects["uninstall TOOL@X.Y.Z"], ["write_store"])
         for form in (

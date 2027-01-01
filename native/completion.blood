@@ -56,7 +56,7 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         "shell-alias" if sub == "" || sub == "ls" || sub == "list" => "--no-header --json"
         "shell" | "sh" => "--unset -u --all --offline"
         "hook-env" => "--shell -s --shell-pid --reason --force -f --quiet -q"
-        "complete" | "completion" | "completions" => "--no-config"
+        "complete" | "completion" | "completions" => "--no-config --install --force --shell -s"
         "env" => "--json -J --json-extended --paths --dotenv -D --values --shell -s"
         "exec" => "-c --command --"
         "en" => "-s --shell"
@@ -126,7 +126,8 @@ priv fn completion_context(mut cli: Cli, prefix: str) -> Suggestions {
         return Suggestions { tasks: last == ":::" && !flag }
     }
     let sub = cli.rest.get_cloned(0) ?? ""
-    if (cli.verb == "hook-env" || cli.verb == "activate" || cli.verb == "env") && (last == "-s" || last == "--shell") {
+    let completing = cli.verb == "complete" || cli.verb == "completion" || cli.verb == "completions"
+    if (completing || cli.verb == "hook-env" || cli.verb == "activate" || cli.verb == "env") && (last == "-s" || last == "--shell") {
         return Suggestions { words: if cli.verb == "env" { "bash sh zsh" } else { "bash fish zsh" } }
     }
     if cli.verb == "hook-env" && last == "--reason" { return Suggestions { words: "precmd chpwd" } }
@@ -144,7 +145,7 @@ priv fn completion_context(mut cli: Cli, prefix: str) -> Suggestions {
         return Suggestions { tasks: true }
     }
     if cli.rest.is_empty() || (cli.verb == "activate" && cli.rest == ["--shims"]) ||
-        ((cli.verb == "complete" || cli.verb == "completion" || cli.verb == "completions") && cli.rest == ["--no-config"]) {
+        (completing && !(cli.rest.any { item => !item.starts_with("-") })) {
         return Suggestions { words: completion_words(cli.verb) }
     }
     Suggestions {}

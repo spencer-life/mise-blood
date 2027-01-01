@@ -35,6 +35,25 @@ always checks the current project. It starts no background operations.
 all print the same [completion script](port.md#completion-and-prompt-behavior)
 for the selected shell.
 
+## Installing completions
+
+Run `miseblood completion bash --install` to save the Bash script. Substitute
+`fish` or `zsh` for the other shells. Omit `--install` to inspect the script.
+The installer writes one completion file and leaves startup files alone.
+
+| Shell | Default destination | How it loads |
+| --- | --- | --- |
+| Bash | `~/.local/share/bash-completion/completions/miseblood` | Through bash-completion |
+| Fish | `~/.config/fish/completions/miseblood.fish` | On demand |
+| Zsh | `~/.local/share/zsh/site-functions/_miseblood` | Include its directory in `fpath` before `compinit` |
+
+The destinations respect `XDG_DATA_HOME` for Bash and Zsh and
+`XDG_CONFIG_HOME` for Fish. Bash also respects `BASH_COMPLETION_USER_DIR`.
+The script calls this build by absolute path. Repeat the command if the
+binary moves. Add `--no-config` to disable project suggestions. The
+installer updates its own scripts and requires `--force` to replace a
+different user-owned text file. Links and unsafe permissions are refused.
+
 ## Fish
 
 Fish 3.7 can load the generated scripts directly. The first two commands

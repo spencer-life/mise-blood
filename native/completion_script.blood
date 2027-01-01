@@ -56,10 +56,11 @@ end
 builtin complete --command miseblood --no-files --arguments '(__miseblood_complete)'
 "#
 
-priv fn completion_script(cli: Cli) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
-    let args = cli.rest.filter { word => word != "--no-config" }
-    if args.len() != 1 { fail invalid("expected completion bash|fish|zsh") }
-    let script = match args[0] {
+priv fn completion_script(cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let opts = completion_options(cli)?
+    let script = match opts.shell {
         "bash" => COMPLETE_BASH
         "fish" => COMPLETE_FISH
         "zsh" => COMPLETE_ZSH
@@ -68,6 +69,7 @@ priv fn completion_script(cli: Cli) -> u8 needs { std.sys.Fs, std.sys.Stdio } fa
     let exe = std.sys.Fs.read_link("/proc/self/exe")?
     if !mbl.shell.safe_path(exe) || exe.ends_with(" (deleted)") { fail invalid("invalid completion binary") }
     let mode = if cli.no_config { " --no-config" } else { "" }
-    output(script.replace("@MODE@", mode).replace("@EXE@", mbl.shell.word(args[0], exe)))?
+    let body = script.replace("@MODE@", mode).replace("@EXE@", mbl.shell.word(opts.shell, exe))
+    if opts.install { install_completion(opts, body)? } else { output(body)? }
     0
 }

@@ -1,12 +1,20 @@
 namespace mbl
 
+@derive(Copy)
+priv enum StoreAccess { Read, Existing, Create }
+
+pub fn store_directory(path: str, writing: bool) -> std.os.DirFd
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    open_store_directory(path, if writing { .Existing } else { .Read })?
+}
+
 // Root's UID can be remapped in a user namespace. Allow that owner above
 // the user's tree, including a sticky system temporary directory.
-pub fn store_directory(path: str, writing: bool) -> std.os.DirFd
+priv fn open_store_directory(path: str, access: StoreAccess) -> std.os.DirFd
     needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
     if !std.path.is_abs(path) || !std.path.is_normalized(path) { fail std.os.Errno { code: std.os.EINVAL } }
     let uid = std.os.current_euid() ?? fail std.os.Errno { code: std.os.EPERM }
-    let dir = state_anchor(writing)?
+    let dir = state_anchor(!(access is .Read))?
     let system = dir.borrow().fstat() catch {
         e => {
             std.os.DirFd.close_quiet(move dir)
@@ -16,7 +24,7 @@ pub fn store_directory(path: str, writing: bool) -> std.os.DirFd
     let user_tree = false
     for part in path.split("/") {
         if part.is_empty() { continue }
-        let child = state_child(dir, part, false) catch {
+        let child = state_child(dir, part, access is .Create) catch {
             e => {
                 std.os.DirFd.close_quiet(move dir)
                 fail e
