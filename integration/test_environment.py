@@ -260,7 +260,8 @@ EARLY="ready"
 OVERLAP="before"
 REMOVED="gone"
 [tasks.demo]
-run="printenv NODE_ONE GO_BIN"
+env.NODE_ONE="task"
+run="printenv NODE_ONE GO_BIN OVERLAP REMOVED"
 """)
         result = self.compare("env", "--json")
         self.assertEqual(result["GO_BIN"], str(go))

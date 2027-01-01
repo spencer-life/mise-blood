@@ -113,6 +113,24 @@ priv fn activate_values(mut changes: Changes, tools: mbl.tools.Resolved, p: Proj
     changes.sources.clear()
 }
 
+// The task runner overlays its scoped environment on the activated tools.
+// A delayed project assignment can add a name, but an earlier declaration,
+// removal or task-local override retains precedence when running a task.
+priv fn activate_task(mut changes: Changes, tools: mbl.tools.Resolved, p: Project)
+    needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if changes.late.is_empty() { return activate(mut changes, tools, p)? }
+    let values = changes.set.clone()
+    let removed = changes.remove.clone()
+    activate(mut changes, tools, p)?
+    for name in values.keys_view() {
+        if name == "PATH" { continue }
+        if values.lookup(name) is .Some(value) { assign(mut changes, name, value)? }
+    }
+    for name in removed.items_view() {
+        if name != "PATH" { unset_env(mut changes, name)? }
+    }
+}
+
 test "tool references enforce single and multiple release shapes" {
     let releases: Vec<ToolExpression> = [ToolExpression { name: "go", version: "1.26", path: "/go" }]
     let value = Expression { text: ".go.version" }
