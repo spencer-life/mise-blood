@@ -40,6 +40,147 @@ class ComparisonTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
+    def test_private_fixture_roots_and_child_mask_are_independent_of_caller(self):
+        for mask in (0o002, 0o077):
+            with self.subTest(mask=mask):
+                old = os.umask(mask)
+                try:
+                    f = Fixture(self.root / str(mask), "empty")
+                    for key in ("MISE_STATE_DIR", "MISE_DATA_DIR", "HOME", "TMPDIR"):
+                        self.assertEqual(Path(f.env[key]).stat().st_mode & 0o777, 0o700)
+                    # Check the exec'd process, not just Python's launcher.
+                    args = ("-c", "import os; print(oct(os.umask(0)))")
+                    out, err, _ = compare.run(sys.executable, args, f)
+                    self.assertEqual((out, err), ("0o22\n", ""))
+                    self.assertEqual(os.umask(mask), mask)
+                    with self.assertRaises(OSError):
+                        compare.run(self.root / "absent", (), f)
+                    self.assertEqual(os.umask(mask), mask)
+                finally:
+                    os.umask(old)
+
+    def test_history_outcomes_cover_every_task_workload(self):
+        runs = {
+            c.name
+            for c in [*CASES, compare.REPOSITORY]
+            if c.args[0] == "run" and "--dry-run" not in c.args
+        }
+        self.assertEqual(runs, set(compare.TASK_RECORDS))
+        for case in (c for c in CASES if c.name in ("file", "pinned-ci", "hello")):
+            fixtures = compare.case_projects(self.root / case.label, [case])
+            with (
+                self.subTest(case=case.label),
+                patch.object(compare, "run", return_value=("", "", 120)),
+                self.assertRaisesRegex(ValueError, "record all outcomes"),
+            ):
+                compare.measure("binary", case, fixtures, rss=True)
+
+    def test_default_history_must_be_complete_fresh_and_in_the_correct_store(self):
+        case = next(c for c in CASES if c.name == "skip-if")
+        f = Fixture(self.root / "history", case.fixture)
+        f.release = "miseblood 0.1.0\n"
+        folder = Path(f.env["MISE_STATE_DIR"]) / "miseblood/task-history/project"
+        folder.mkdir(parents=True)
+
+        def record(task, status):
+            data = {
+                "version": 1,
+                "root": str(f.project),
+                "runs": [{"task": task, "status": status}],
+            }
+            (folder / f"{task}.json").write_text(json.dumps(data))
+
+        record("check", "skipped")
+        with self.assertRaisesRegex(ValueError, "record all outcomes"):
+            compare.check_history(case, f, {})
+        record("finish", "failed")
+        with self.assertRaisesRegex(ValueError, "record all outcomes"):
+            compare.check_history(case, f, {})
+        record("finish", "ok")
+        compare.check_history(case, f, {})
+        previous = {path: compare.file_state(path) for path in compare.history_files(f)}
+        with self.assertRaisesRegex(ValueError, "not refreshed"):
+            compare.check_history(case, f, previous)
+        f.release = "mise 2026.12.19\n"
+        with self.assertRaisesRegex(ValueError, "history store"):
+            compare.check_history(case, f, {})
+        f.env["MISE_TASK_HISTORY"] = "0"
+        with self.assertRaisesRegex(ValueError, "history was recorded"):
+            compare.check_history(case, f, {})
+
+    def test_release_formats_and_repeat_identity(self):
+        f = Fixture(self.root / "version", "empty")
+        rust = "2026.12.19 linux-x64 (2026-12-26)\n"
+        blood = "miseblood 0.1.0 (mise 2026.12.19 compatibility target)\n"
+        for line, expected in (
+            (rust, ("mise", "2026.12.19")),
+            (blood, ("miseblood", "0.1.0")),
+        ):
+            self.assertEqual(compare.release_identity(line, ""), expected)
+            f.release = line
+            validate("version", f, line, "")
+            with self.assertRaises(ValueError):
+                validate("version", f, line, "warning")
+        for line in (
+            "bogus 1.0\n",
+            "2026.12.19\n",
+            "mise-blood 0.1.0\n",
+            "Python 3.12.3\n",
+            blood + "private\n",
+        ):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                compare.release_identity(line, "")
+        for line in (
+            rust,
+            blood.replace("0.1.0", "0.2.0"),
+            blood.replace("2026.12.19", "2026.11.1"),
+        ):
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, "changed"):
+                validate("version", f, line, "")
+        with self.assertRaises(ValueError):
+            compare.release_identity(rust, "", python=True)
+        with self.assertRaisesRegex(ValueError, "diagnostics"):
+            validate("hello", f, "hello\n", "warning")
+
+    def test_failure_diagnostics_keep_case_and_side_without_private_values(self):
+        secret = "private-fixture-data"
+        cli = self.root / "client"
+        script(
+            cli,
+            "#!/bin/sh\n"
+            'if [ "$1" = --version ]; then echo "mise 2026.12.19"; '
+            f'else echo "{secret}"; fi\n',
+        )
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                compare.__file__,
+                "--before",
+                cli,
+                "--after",
+                cli,
+                "--case",
+                "registry-node",
+                "--check-only",
+            ],
+            env={
+                "PATH": "/usr/bin:/bin",
+                "HOME": str(self.root),
+                "TMPDIR": str(self.root),
+            },
+            text=True,
+            capture_output=True,
+            timeout=8,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("registry-node/after", result.stderr)
+        self.assertNotIn(secret, result.stdout + result.stderr)
+        self.assertNotIn(str(self.root), result.stdout + result.stderr)
+        for error in (KeyError(secret), ValueError(secret), OSError(secret)):
+            self.assertNotIn(secret, compare.diagnostic(error))
+
     def test_first_use_has_a_matching_reused_command_except_for_edits(self):
         labels = {case.label for case in CASES}
         self.assertEqual(len(labels), len(CASES))

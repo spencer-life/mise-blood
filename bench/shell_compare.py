@@ -151,17 +151,17 @@ class Projects:
 
     def verify(self, target, line, diagnostics):
         if diagnostics or line != self.expected[target]:
-            raise ValueError(
+            raise compare.CheckError(
                 "unexpected diagnostics, exports, working directory or PATH"
             )
         if snapshot(self.base) != self.original:
-            raise ValueError("a project or installation changed")
+            raise compare.CheckError("a project or installation changed")
 
 
 def one_shot(f):
     code, err, sample = compare.run(f.binary, HOOK, f)
     if err or not code:
-        raise ValueError("expected hook code without diagnostics")
+        raise compare.CheckError("expected hook code without diagnostics")
     # Apply only output from the explicitly selected CLI, after the timer.
     snippet = f.root / "apply.bash"
     snippet.write_text(code)
@@ -190,11 +190,11 @@ def verify_open(fd):
     try:
         events = os.read(fd, 4096)
     except BlockingIOError:
-        raise ValueError("prompt did not open the CLI executable") from None
+        raise compare.CheckError("prompt did not open the CLI executable") from None
     if not events or any(
         mask != IN_OPEN for _, mask, _, _ in struct.iter_unpack("iIII", events)
     ):
-        raise ValueError("unexpected CLI watch event")
+        raise compare.CheckError("unexpected CLI watch event")
 
 
 def exchange(proc, request=b""):
@@ -209,7 +209,7 @@ def exchange(proc, request=b""):
     finally:
         signal.alarm(0)
     if not response.endswith(b"\n"):
-        raise ValueError("incomplete Bash response")
+        raise compare.CheckError("incomplete Bash response")
     return response, elapsed
 
 
@@ -227,6 +227,7 @@ def live(f):
             stdout=subprocess.PIPE,
             stderr=errors,
             start_new_session=True,
+            umask=0o022,
         ) as proc,
     ):
         try:
@@ -237,7 +238,7 @@ def live(f):
                 def refresh(action):
                     done, elapsed = exchange(proc, action.encode() + b"\n")
                     if done != b"done\n":
-                        raise ValueError("prompt did not complete cleanly")
+                        raise compare.CheckError("prompt did not complete cleanly")
                     verify_open(fd)
                     line, _ = exchange(proc, b"check\n")
                     f.verify(
@@ -253,7 +254,7 @@ def live(f):
             except subprocess.TimeoutExpired:
                 raise TimeoutError("Bash shutdown timed out") from None
             if proc.returncode or errors.tell() or trailing:
-                raise ValueError("Bash did not exit cleanly")
+                raise compare.CheckError("Bash did not exit cleanly")
         except BaseException:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -312,8 +313,10 @@ def measure(name, projects, options):
                             if sessions
                             else one_shot(projects[side])
                         )
-                except (ValueError, OSError) as err:
-                    raise ValueError(f"{name}/{side}, pair {i + 1}: {err}") from err
+                except compare.CHECK_FAILURES as err:
+                    raise compare.CheckError(
+                        f"{name}/{side}, pair {i + 1}: {compare.diagnostic(err)}"
+                    ) from None
             return result
 
         # Two probes cover both directions and leave each shell in project a.
@@ -447,7 +450,9 @@ def main():
         for side in SIDES:
             for path in (binaries[side], getattr(options, side)):
                 if digest(path) != data[side]["sha256"]:
-                    raise ValueError(f"{side} executable changed during the comparison")
+                    raise compare.CheckError(
+                        f"{side} executable changed during the comparison"
+                    )
     if options.check_only:
         return
     options.out.mkdir(parents=True)
@@ -463,5 +468,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, OSError) as error:
-        sys.exit(str(error))
+    except compare.CHECK_FAILURES as error:
+        sys.exit(compare.diagnostic(error))

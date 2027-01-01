@@ -524,6 +524,7 @@ class Fixture:
         self.project = p = root / "project"
         self.install = root / "data" / "installs" / "node" / NODE
         self.stdin = None
+        self.release = None
         self.env = {
             "PATH": "/usr/bin:/bin",
             "BLOOD_SHIM_OFF": "1",
@@ -547,7 +548,8 @@ class Fixture:
             "MISE_SYSTEM_PLUGINS_DIRS",
         ):
             path = root / key.removeprefix("MISE_").removesuffix("_DIR").lower()
-            path.mkdir(parents=True)
+            # An ambient group-writable umask would disable native history.
+            path.mkdir(mode=0o700, parents=True)
             self.env[key] = str(path)
         p.mkdir()
         config = p / "mise.toml"
@@ -677,9 +679,38 @@ ROOT = "{{ [config_root, 'build'] | join_path }}"
             raise ValueError(kind)
 
 
+class CheckError(ValueError):
+    """A public error. Include only harness labels and fixed diagnostics."""
+
+
 def expect(actual, expected):
     if actual != expected:
-        raise ValueError(f"expected {str(expected)[:200]!r}, got {str(actual)[:200]!r}")
+        raise CheckError("result did not match the fixture")
+
+
+def release_identity(stdout, stderr, *, python=False):
+    """Accept released client formats, excluding arbitrary build metadata."""
+    if not stderr and len(stdout) <= 128:
+        if python:
+            match = re.fullmatch(r"Python ([0-9]+\.[0-9]+\.[0-9]+)\n", stdout)
+            if match:
+                return "Python", match[1]
+        else:
+            release = r"[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}"
+            platform = r" linux-x64(?: \([0-9]{4}-[0-9]{2}-[0-9]{2}\))?"
+            rust = re.fullmatch(
+                rf"mise ({release})(?:{platform})?\n", stdout
+            ) or re.fullmatch(rf"({release}){platform}\n", stdout)
+            if rust:
+                return "mise", rust[1]
+            blood = re.fullmatch(
+                r"miseblood ([0-9]+\.[0-9]+\.[0-9]+)"
+                rf"(?: \(mise {release} compatibility target\))?\n",
+                stdout,
+            )
+            if blood:
+                return "miseblood", blood[1]
+    raise CheckError("unexpected release identity or version diagnostics")
 
 
 def check_edit(name, fixture, binary, stdout, stderr):
@@ -850,27 +881,30 @@ def expected_status(fixture):
 def status_fields(pairs):
     fields = dict(pairs)
     if len(pairs) != len(fields):
-        raise ValueError("repeated status field")
+        raise CheckError("repeated status field")
     return fields
 
 
 def validate(name: str, fixture: Fixture, stdout: str, stderr: str):
     p = fixture.project
+    if stderr and name not in ("dry-run", "pinned-check"):
+        raise CheckError("unexpected CLI diagnostics")
     if name in ("outdated-json", "upgrade-preview"):
         # Both trees start empty. Rust can write bookkeeping to the isolated
         # state directory, but neither command should edit the project or store.
         expect(list(p.iterdir()), [])
         expect(list((fixture.root / "data").iterdir()), [])
     if name == "version":
-        if len(stdout.splitlines()) != 1 or not re.search(r"\d+\.\d+", stdout):
-            raise ValueError("expected one line with a version number")
+        release_identity(stdout, stderr)
+        if fixture.release is not None and fixture.release != stdout:
+            raise CheckError("client release changed during comparison")
     elif name == "status-json":
         # Preserve boolean types, reject extra fields such as env values and
         # keep the report itself out of failure messages.
         actual = json.loads(stdout, object_pairs_hook=status_fields)
         report = json.dumps(expected_status(fixture), sort_keys=True)
         if stderr or json.dumps(actual, sort_keys=True) != report:
-            raise ValueError("unexpected status report or diagnostics")
+            raise CheckError("unexpected status report or diagnostics")
         expect(snapshot(fixture), fixture.original)
     elif name in ("registry", "registry-json", "search-jq", "backends"):
         # Compare the entire v2026.12.19 Linux x64 output, including order.

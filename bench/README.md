@@ -19,8 +19,11 @@ Use `--case hello --case cold-hello` to select individual workloads. Omit `--rss
 
 For the repository case, first run `python3 scripts/mise_project.py run setup`.
 Omit `--repository` for the portable suite. The default comparison leaves
-task history at each binary's default. The `hello` preflight requires a
-history record from each CLI. Blood records timing and status in a separate
+task history at each binary's default. After every task run, including
+warmups and memory samples, the harness checks the expected project,
+task names and outcomes in that client's history store. It rejects missing
+or stale records even when you select a single case.
+Blood records timing and status in a separate
 directory, omitting command arguments. To measure the effect of history, use
 `--without-history` in a separate run. This sets `MISE_TASK_HISTORY=0` for
 both sides, including new cold projects, and rejects history writes to
@@ -41,6 +44,12 @@ First use measures CLI initialization with warm operating system caches. The run
 ## What counts as a match
 
 Each side receives a separate temporary copy of the same inputs. The runner constructs the entire child environment, including isolated home, config, data, state, system, cache and temporary directories. It trusts only the generated project, restricts config discovery to the fixture, sets `MISE_OFFLINE=1` and `MISE_AUTO_INSTALL=0`, and supplies `PATH=/usr/bin:/bin`. The portable cases use system utilities and Python. No user task, managed credential or managed runtime is needed.
+
+Child processes use a fixed `022` file creation mask. Each CLI gets private
+state and data directories so a caller's mask cannot disable recording or
+change archive permissions. The harness recognizes release formats for
+Rust mise and miseblood. Every timed version check must reproduce the same
+version line. Failure messages omit captured command output and paths.
 
 Both binaries must satisfy independent assertions in [workloads.py](workloads.py) before any timings are reported. `--check-only` performs this preflight, identifies the failing case and side, and exits nonzero on mismatch. It writes no results. Timed, warmup and memory samples are all checked again outside the timer. A mismatch, timeout or changed executable stops the comparison. The runner refuses to overwrite existing results.
 

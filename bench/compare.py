@@ -9,9 +9,9 @@ import math
 import os
 import platform
 import random
-import re
 import shlex
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -28,10 +28,12 @@ from workloads import (
     FORMAT_INPUT,
     PAYLOADS,
     Case,
+    CheckError,
     Fixture,
     check_edit,
     expect,
     paired_env,
+    release_identity,
     validate,
 )
 
@@ -46,6 +48,36 @@ SIDES = ("before", "after")
 GNU_TIME = Path("/usr/bin/time")
 RESAMPLES = 2000
 MIN_PAIRS = 20
+CHECK_FAILURES = (
+    ValueError,
+    TypeError,
+    LookupError,
+    OSError,
+    OverflowError,
+    subprocess.SubprocessError,
+)
+
+
+def diagnostic(error):
+    # Library errors can embed paths, output, environment values or JSON keys.
+    if isinstance(error, CheckError):
+        return str(error)
+    if isinstance(error, TimeoutError):
+        return "benchmark command timed out"
+    if isinstance(error, OSError):
+        return "benchmark I/O failed"
+    return "invalid benchmark output or fixture"
+
+
+@contextlib.contextmanager
+def child_permissions():
+    # Like chdir, this is scoped to a single-threaded launch. Restore the
+    # caller's mask even on a timeout and before writing any public report.
+    previous = os.umask(0o022)
+    try:
+        yield
+    finally:
+        os.umask(previous)
 
 
 def timeout(_signum, _frame):
@@ -56,7 +88,7 @@ def benchmark_env(fixture):
     """Point both clients at this fixture, including late repository overrides."""
     env = fixture.env.copy()
     if "MISEBLOOD_USE_MISE_DIRS" in env:
-        raise ValueError("benchmarks require explicit fixture directories")
+        raise CheckError("benchmarks require explicit fixture directories")
     env.setdefault("MISE_SHIMS_DIR", str(Path(env["MISE_DATA_DIR"]) / "shims"))
     env = paired_env(env)
     if hasattr(fixture, "shim_owner"):
@@ -72,6 +104,7 @@ def run(binary, args, fixture, *, rss=False, expected_status=0):
         command = [str(GNU_TIME), "-o", str(usage_file), "-f", "%M", *command]
     with (
         contextlib.chdir(fixture.project),
+        child_permissions(),
         tempfile.TemporaryFile(dir=fixture.root) as out,
         tempfile.TemporaryFile(dir=fixture.root) as err,
     ):
@@ -99,7 +132,7 @@ def run(binary, args, fixture, *, rss=False, expected_status=0):
             signal.alarm(0)
         code = os.waitstatus_to_exitcode(status)
         if code != expected_status:
-            raise ValueError(f"expected exit {expected_status}, got {code}")
+            raise CheckError(f"expected exit {expected_status}, got {code}")
         sample = {
             "wall_ns": elapsed,
             "cpu_us": round(1e6 * (usage.ru_utime + usage.ru_stime)),
@@ -122,6 +155,7 @@ def project_for(case, fixtures):
     # its isolated home. Fixture creation and cleanup are outside the timer.
     with tempfile.TemporaryDirectory(dir=fixtures["empty"].root.parent) as tmp:
         fresh = Fixture(Path(tmp), case.fixture)
+        fresh.release = fixtures["empty"].release
         if "MISE_TASK_HISTORY" in fixtures["empty"].env:
             fresh.env["MISE_TASK_HISTORY"] = fixtures["empty"].env["MISE_TASK_HISTORY"]
         yield fresh
@@ -135,7 +169,7 @@ def rejected_graph(binary, fixtures):
         )
         out, err, _ = run(binary, ("tasks", "validate"), fixture, expected_status=1)
         if "unresolved:check" not in out + err:
-            raise ValueError("validation did not identify the missing dependency")
+            raise CheckError("validation did not identify the missing dependency")
 
 
 def file_state(path):
@@ -143,19 +177,77 @@ def file_state(path):
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
 
 
-def wrote_history(fixture):
+# Every runnable task in these graphs records one outcome, including
+# individual skips. Check by workload name so subsets and cold runs cannot
+# silently omit a side's default recording cost.
+TASK_RECORDS = {
+    "hello": "hello",
+    "file": "hello-file",
+    "args": "args",
+    "usage": "greet",
+    "skip-if": "check finish",
+    "diamond": "start left right finish",
+    "parallel": "worker-a worker-b parallel",
+    "fresh": "fresh",
+    "payload": "payload",
+    "upstream-chain": " ".join(f"build:step{i}" for i in range(1, 9)),
+    "pinned-ci": "format:check lint test ci",
+    "repository-format": "format:check",
+}
+
+
+def history_files(fixture):
     state = Path(fixture.env["MISE_STATE_DIR"])
-    return any(
-        any((folder / "task-history").rglob("*.json"))
-        for folder in (state, state / "miseblood")
+    for folder in (state, state / "miseblood"):
+        yield from (folder / "task-history").rglob("*.json")
+
+
+def wrote_history(fixture):
+    return any(history_files(fixture))
+
+
+def check_history(case, fixture, previous):
+    if case.fixture == "history":
+        return  # These are preseeded records for a read-only query.
+    if fixture.env.get("MISE_TASK_HISTORY") == "0":
+        if wrote_history(fixture):
+            raise CheckError("history was recorded during the disabled-history control")
+        return
+    if case.name in ("status-json", "dry-run"):
+        if wrote_history(fixture):
+            raise CheckError("read-only inspection recorded task history")
+        return
+    if case.name not in TASK_RECORDS:
+        return
+    state = Path(fixture.env["MISE_STATE_DIR"])
+    if fixture.release and fixture.release.startswith("miseblood "):
+        state /= "miseblood"
+    expected = sorted(
+        (name, "skipped" if name in ("check", "fresh") else "ok")
+        for name in TASK_RECORDS[case.name].split()
     )
+    actual = []
+    for path in history_files(fixture):
+        if fixture.release and not path.is_relative_to(state / "task-history"):
+            raise CheckError("unexpected history store")
+        if previous.get(path) == file_state(path):
+            raise CheckError("task history was not refreshed")
+        record = json.loads(path.read_bytes())
+        expect(record["version"], 1)
+        expect(record["root"], str(fixture.project))
+        latest = record["runs"][-1]
+        actual.append((latest["task"], latest["status"]))
+    if sorted(actual) != expected:
+        raise CheckError(f"expected the {case.name} task to record all outcomes")
 
 
 def measure(binary, case, fixtures, *, rss=False, preflight=False):
     if case.name == "shim-node":
-        return command_shim.measure(
-            binary, case, fixtures[case.label], run, rss=rss, preflight=preflight
-        )
+        # Executable ancestors are checked for group write access as well.
+        with child_permissions():
+            return command_shim.measure(
+                binary, case, fixtures[case.label], run, rss=rss, preflight=preflight
+            )
     if case == local_install.CASE:
         args = fixtures["empty"].install_args
         if preflight:
@@ -195,22 +287,15 @@ def measure(binary, case, fixtures, *, rss=False, preflight=False):
             binary, args = Path(case.args[0]), case.args[1:]
         else:
             args = case.args
+        # Capture after the untimed stale-output/formatter probes. A previous
+        # successful invocation is insufficient evidence for a repeated launch.
+        previous = {}
+        if case.name in TASK_RECORDS and fixture.env.get("MISE_TASK_HISTORY") != "0":
+            previous = {p: file_state(p) for p in history_files(fixture)}
         stdout, stderr, sample = run(binary, args, fixture, rss=rss)
-        if case.name == "status-json" and wrote_history(fixture):
-            raise ValueError("status inspection recorded task history")
         if case.name == "fresh":
             expect(file_state(artifact), original)
-        if case.fixture != "history" and (
-            fixture.env.get("MISE_TASK_HISTORY") == "0"
-            or (preflight and case.name == "hello")
-        ):
-            wrote = wrote_history(fixture)
-            if fixture.env.get("MISE_TASK_HISTORY") == "0" and wrote:
-                raise ValueError(
-                    "history was recorded during the disabled-history control"
-                )
-            if fixture.env.get("MISE_TASK_HISTORY") != "0" and not wrote:
-                raise ValueError("expected the hello task to record history")
+        check_history(case, fixture, previous)
         if case.fixture == "repository":
             repository.verify_output(fixture, stdout, stderr)
         elif case.fixture == "edit":
@@ -234,15 +319,9 @@ def measure(binary, case, fixtures, *, rss=False, preflight=False):
 
 def describe(binary, fixture, *, python=False):
     version, err, _ = run(binary, ("--version",), fixture)
-    validate("version", fixture, version, err)
-    # Keep release labels, never the caller's path or custom build metadata.
-    if python:
-        if err or not version.startswith("Python "):
-            raise ValueError("expected system Python for the JSON workload")
-        family = "Python"
-    else:
-        family = "miseblood" if version.startswith("miseblood ") else "mise"
-    release = re.search(r"\d+(?:\.\d+){1,3}", version).group()
+    family, release = release_identity(version, err, python=python)
+    if not python:
+        fixture.release = version  # Compare the full line, publish just the label.
     with binary.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
     return {
@@ -294,8 +373,10 @@ def compare(case, binaries, fixtures, options):
         for side in order:
             try:
                 result[side] = measure(binaries[side], case, fixtures[side], rss=rss)
-            except (ValueError, TypeError, KeyError, OSError, IndexError) as e:
-                raise ValueError(f"{case.label}/{side}, sample {i + 1}: {e}") from e
+            except CHECK_FAILURES as e:
+                raise CheckError(
+                    f"{case.label}/{side}, sample {i + 1}: {diagnostic(e)}"
+                ) from None
         return result
 
     for i in range(options.warmup):
@@ -538,6 +619,7 @@ def arguments():
     return options
 
 
+@child_permissions()
 def case_projects(directory, cases):
     # A preflight that executes tasks can populate history, caches or side
     # effects. Keep those effects within the exact command being measured.
@@ -602,6 +684,8 @@ def main():
             data[side] = describe(binaries[side], fixtures[side]["empty"])
             if shim := fixtures[side].get("shim-node"):
                 shim.shim_owner = data[side]["binary"]
+            for fixture in fixtures[side].values():
+                fixture.release = fixtures[side]["empty"].release
             status = fixtures[side].get("status-json")
             if status is not None:
                 # Check each status report against that client's --version.
@@ -620,11 +704,11 @@ def main():
             for side in SIDES:
                 try:
                     measure(binaries[side], c, fixtures[side], preflight=True)
-                except (ValueError, TypeError, KeyError, OSError, IndexError) as e:
-                    print(f"FAILED {c.label}/{side}: {e}", file=sys.stderr)
+                except CHECK_FAILURES as e:
+                    print(f"FAILED {c.label}/{side}: {diagnostic(e)}", file=sys.stderr)
                     failures += 1
         if failures:
-            raise ValueError(
+            raise CheckError(
                 f"{failures} failed preflight checks. No timings reported."
             )
         if REPOSITORY in cases:
@@ -683,7 +767,7 @@ def main():
             with binaries[side].open("rb") as binary:
                 digest = hashlib.file_digest(binary, "sha256").hexdigest()
             if digest != data[side]["sha256"]:
-                raise ValueError(f"{side} binary changed during measurement")
+                raise CheckError(f"{side} binary changed during measurement")
     options.out.mkdir(parents=True, exist_ok=True)
     with (options.out / "raw.json").open("x") as f:
         json.dump(data, f, indent=1)
@@ -695,5 +779,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, OSError) as error:
-        sys.exit(str(error))
+    except CHECK_FAILURES as error:
+        sys.exit(diagnostic(error))

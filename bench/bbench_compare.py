@@ -39,12 +39,12 @@ def output_digest(case, binaries, f):
         try:
             validate(case.name, f, out, err)
         except (ValueError, TypeError, KeyError, IndexError):
-            raise ValueError("output failed the fixture checks") from None
+            raise compare.CheckError("output failed the fixture checks") from None
         if err:
-            raise ValueError("unexpected CLI diagnostics")
+            raise compare.CheckError("unexpected CLI diagnostics")
         outputs.append(out.encode())
     if outputs[0] != outputs[1]:
-        raise ValueError("stdout differs")
+        raise compare.CheckError("stdout differs")
     return hashlib.sha256(outputs[0]).hexdigest()
 
 
@@ -68,7 +68,7 @@ def checked_results(report, commands, digest, runs, warmup):
         or not report["parity_checked"]
         or not report["parity_ok"]
     ):
-        raise ValueError("bbench settings or parity check failed")
+        raise compare.CheckError("bbench settings or parity check failed")
     result = {"stdout_sha256": digest}
     for i, (side, row) in enumerate(zip(SIDES, report["results"], strict=True)):
         p = row["parity"]
@@ -84,7 +84,7 @@ def checked_results(report, commands, digest, runs, warmup):
             or p["parity_hash"] != "sha256"
             or p["digest"] != digest
         ):
-            raise ValueError("unexpected command, status or stdout digest")
+            raise compare.CheckError("unexpected command, status or stdout digest")
         times = []
         for n, sample in enumerate(row["samples"]):
             wall = sample["wall_ns"]
@@ -95,11 +95,11 @@ def checked_results(report, commands, digest, runs, warmup):
                 or type(wall) is not int
                 or wall <= 0
             ):
-                raise ValueError("invalid bbench sample or launch order")
+                raise compare.CheckError("invalid bbench sample or launch order")
             times.append(wall)
         seconds = row["stats"]["median_s"]
         if len(times) != runs or not math.isclose(seconds, median(times) / 1e9):
-            raise ValueError("inconsistent bbench sample count or median")
+            raise compare.CheckError("inconsistent bbench sample count or median")
         result[side] = {"wall_ns": times, "median_ms": seconds * 1000}
     result["ratio"] = result["before"]["median_ms"] / result["after"]["median_ms"]
     return result
@@ -116,9 +116,9 @@ def measure(case, runner, binaries, f, runs, warmup):
     args += ("--json", str(private), "--", *commands)
     _, err, _ = compare.run(runner, args, f)
     if err or output_digest(case, binaries, f) != digest:
-        raise ValueError("bbench emitted diagnostics or CLI output changed")
+        raise compare.CheckError("bbench emitted diagnostics or CLI output changed")
     if snapshot(f) != original or compare.wrote_history(f):
-        raise ValueError("fixture changed or task history was written")
+        raise compare.CheckError("fixture changed or task history was written")
     return checked_results(
         json.loads(private.read_text()), commands, digest, runs, warmup
     )
@@ -206,17 +206,17 @@ def main():
                 data["cases"][name] = measure(
                     case, runner, binaries, f, opts.runs, opts.warmup
                 )
-            except ValueError as error:
-                raise ValueError(f"{name} failed verification ({error})") from None
-            except (KeyError, OSError, TypeError, IndexError):
-                raise ValueError(f"{name} could not be verified") from None
+            except compare.CHECK_FAILURES as error:
+                raise compare.CheckError(
+                    f"{name} failed verification ({compare.diagnostic(error)})"
+                ) from None
         for i, side in enumerate(SIDES):
             if any(
                 sha256(p) != data[side]["sha256"] for p in (sources[i], binaries[i])
             ):
-                raise ValueError(f"{side} executable changed")
+                raise compare.CheckError(f"{side} executable changed")
         if sha256(runner) != data["runner_sha256"]:
-            raise ValueError("bbench changed")
+            raise compare.CheckError("bbench changed")
     if opts.check_only:
         print(f"Checked {len(data['cases'])} cases with {VERSION}.")
         return
@@ -232,7 +232,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except ValueError as error:
-        sys.exit(str(error))
-    except OSError:
-        sys.exit("Failed to read an executable or write comparison results.")
+    except compare.CHECK_FAILURES as error:
+        sys.exit(compare.diagnostic(error))

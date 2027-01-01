@@ -1,5 +1,6 @@
 """Require a real dispatcher and prove that it follows a version switch."""
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -21,6 +22,17 @@ class ShimMeasurement(unittest.TestCase):
         self.f = Fixture(self.root / "fixture", "shim")
         self.f.shim_owner = "miseblood"
         self.launcher = self.f.root / "data/shims/node"
+
+    def test_shim_store_ancestors_are_not_group_writable(self):
+        previous = os.umask(0o002)
+        try:
+            fixtures = compare.case_projects(self.root / "side", [CASE])
+            store = fixtures[CASE.label].root / "data"
+            for path in (store, store.parent, store.parent.parent):
+                self.assertEqual(path.stat().st_mode & 0o022, 0)
+            self.assertEqual(os.umask(0o002), 0o002)
+        finally:
+            os.umask(previous)
 
     def test_only_the_owner_receives_the_fixture_store(self):
         for owner, key, other in (

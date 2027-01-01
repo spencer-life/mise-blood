@@ -7,6 +7,8 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+from workloads import CheckError
+
 REPO = Path(__file__).resolve().parents[1]
 TASK = (
     "ruff format --check scripts tests bench integration",
@@ -28,7 +30,7 @@ def prepare(fixture):
     """Use only tracked formatter inputs and this checkout's installed tools."""
     source = REPO / ".repo-state/mise/data/installs"
     if not source.is_dir():
-        raise ValueError("Run python3 scripts/mise_project.py run setup first")
+        raise CheckError("Run python3 scripts/mise_project.py run setup first")
     project = fixture.project
     files = subprocess.check_output(
         [
@@ -41,12 +43,13 @@ def prepare(fixture):
             *(f"{part}/*.py" for part in FOLDERS),
         ],
         cwd=REPO,
+        stderr=subprocess.PIPE,
     )
     for entry in files.decode().split("\0"):
         if not entry:
             continue
         if (REPO / entry).is_symlink():
-            raise ValueError(f"unexpected linked input {entry}")
+            raise CheckError("unexpected linked formatter input")
         dest = project / entry
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO / entry, dest)
@@ -60,7 +63,7 @@ def prepare(fixture):
         "tasks",
         "task_templates",
     }:
-        raise ValueError("Review the changed repository fixture before timing it")
+        raise CheckError("Review the changed repository fixture before timing it")
     # Installations are read-only inputs. Runtime caches and user state are
     # isolated per side. No task runs against the developer's working tree.
     # The uv graph identity includes the absolute Python installation path.
@@ -80,9 +83,11 @@ def verify_tools(fixture, binary, run):
         exe = Path(out.strip()).resolve(strict=True)
         slot = key.replace(":", "-").replace("/", "-")
         pin = tools[key]
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", pin):
+            raise CheckError("expected a pinned formatter release")
         expected = REPO / ".repo-state/mise/data/installs" / slot / pin
         if not exe.is_relative_to(expected) or not exe.name.startswith(name):
-            raise ValueError(f"expected pinned {name} at version {pin}")
+            raise CheckError(f"expected pinned {name} in the project store")
         fixture.formatters[name] = (exe, pin)
     # A broken copy must fail, demonstrating both sides really run --check.
     bad = fixture.project / "bench/invalid_format.py"
@@ -92,7 +97,7 @@ def verify_tools(fixture, binary, run):
             binary, ("run", "-q", "format:check"), fixture, expected_status=1
         )
         if bad.name not in stdout + stderr or bad.read_text() != "item   =   1\n":
-            raise ValueError("formatter failed to diagnose or preserve the sentinel")
+            raise CheckError("formatter failed to diagnose or preserve the sentinel")
     finally:
         bad.unlink()
 
@@ -107,16 +112,19 @@ def tool_identities(fixture):
 
 
 def revision():
-    return subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=REPO, text=True
+    value = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=REPO, text=True, stderr=subprocess.PIPE
     ).strip()
+    if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", value):
+        raise CheckError("expected a Git commit ID")
+    return value
 
 
 def verify_output(fixture, stdout, stderr):
     match = re.fullmatch(r"(\d+) files? already formatted\s*", stdout)
     if not match or int(match[1]) != fixture.target_files:
-        raise ValueError("unexpected Ruff check result")
+        raise CheckError("unexpected Ruff check result")
     if "total=3" not in stderr or "excluded=0" not in stderr:
-        raise ValueError("expected Taplo to check all three inputs")
+        raise CheckError("expected Taplo to check all three inputs")
     if digest_tree(fixture.project) != fixture.fingerprint:
-        raise ValueError("format check changed its inputs")
+        raise CheckError("format check changed its inputs")
