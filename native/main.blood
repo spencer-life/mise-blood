@@ -50,7 +50,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     }
     if cli.verb == "doctor" || cli.verb == "dr" { return doctor(cli)? }
     if cli.verb == "help" {
-        output(HELP)?
+        output(help_text(cli.help_topic))?
         return 0
     }
     if cli.verb == "trust" || cli.verb == "untrust" { return grant_command(cli)? }

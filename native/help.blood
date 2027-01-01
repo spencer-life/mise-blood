@@ -1,0 +1,210 @@
+namespace mbl
+
+priv const HELP: str = """
+mise-blood — manage tools, environments and tasks
+
+Usage: mise-blood [OPTIONS] COMMAND [ARGUMENTS]
+
+Tools
+  search, registry, backends      Find tools and supported backend names
+  latest, ls-remote               Find available versions
+  install, link                   Install releases or link an existing tool
+  use, unuse                      Update tool selections in mise.toml
+  current, ls, tool               Inspect configured and installed versions
+  which, where, bin-paths         Locate executables and installation paths
+  outdated, upgrade --dry-run     Compare versions and preview updates
+
+Projects and shells
+  trust, untrust                  Review or change directory approvals
+  config, settings, fmt           Read or edit project configuration
+  env, exec                       Build an environment or run a program in it
+  vars, set, unset                Read variables and edit the local environment
+  activate, hook-env, deactivate  Refresh a Bash or Zsh environment
+  completion                      Print Bash or Zsh completion code
+  doctor                          Diagnose shell, trust and tool problems
+
+Tasks
+  tasks                           List, inspect and validate tasks
+  run                             Run tasks with their dependencies
+
+Options
+  -C DIR        Work in a different directory
+  -E PROFILE    Layer an environment profile (repeatable)
+  --offline     Disable downloads
+  --no-config   Skip configuration discovery
+  -V, --version Print the version
+  -h, --help    Show help
+
+Try 'mise-blood help install', 'mise-blood env --help' or 'mise-blood run -h'.
+"""
+
+priv fn help_text(topic: str) -> str {
+    let body = match topic {
+        "run" | "r" => """
+run [OPTIONS] [TASK [ARGS] ...] [::: TASK ...]
+Run a task graph. Identical dependencies run once. Use -- before literal
+arguments such as --help. Use 'run TASK --help' for a task's own usage.
+
+  -j, --jobs N            Maximum parallel jobs
+  -n, --dry-run           Print the plan without running it
+  -f, --force             Bypass skip_if and freshness checks
+  -q, --quiet             Hide task announcements
+  -S, --silent            Suppress command output
+  -c, --continue-on-error Continue independent work on failure
+  --timings               Print elapsed time per task
+  --timeout 30s           Bound the whole task graph
+  --skip-deps             Run selected tasks only
+  --skip-tools            Skip tool activation
+  --global, --no-global   Select global or local task definitions
+  -t, --tool TOOL@VERSION Override a tool for this run
+
+Example: mise-blood run -j 4 --timings lint ::: test
+"""
+        "tasks" | "task" => """
+tasks [ls] [--json | --name-only | --extended]
+List project tasks and aliases. Filter with --tag TAG or include --hidden.
+
+  tasks info NAME [--json]       Show a task definition and usage
+  tasks deps [NAME] [--dot]      Inspect dependencies
+  tasks validate                 Check declarations and cycles
+  tasks history --summary [--json] [--source native|upstream]
+                                 Show run counts and durations
+"""
+        "install" | "i" => """
+install [OPTIONS] [TOOL@VERSION ...]
+Install missing tools. Direct releases are available for Node and Go.
+Other supported tools require a trusted Linux x64 lock entry with SHA-256.
+
+  --locked          Require a matching lock for missing installations
+  --archive FILE    Verify one local archive against its lock
+  -n, --dry-run     Check requests without downloading or writing
+  --dry-run-code    Exit 1 when an installation is missing
+
+Examples:
+  mise-blood install node@26
+  mise-blood install --locked
+  mise-blood --offline install --locked --archive FILE node
+"""
+        "link" | "ln" => """
+link TOOL@VERSION PATH
+Register a trusted directory in an unused local slot. Set MISE_DATA_DIR
+and MISE_CACHE_DIR explicitly. Existing installations are never replaced.
+"""
+        "use" => """
+use [--pin] TOOL@X.Y.Z ...
+Select installed stable core versions in the local mise.toml.
+Example: mise-blood use --pin node@26.15.0
+"""
+        "unuse" => """
+unuse --no-prune TOOL ...
+Remove tool selections from the local mise.toml. Keep installed files.
+"""
+        "current" => "current [TOOL ...]\nPrint active versions. For JSON use 'ls --current --json'.\n"
+        "ls" | "list" => """
+ls [TOOL ...] [--json] [--current | --installed | --missing]
+Inspect installations and requests. Filter with --backend NAME or --prefix.
+"""
+        "tool" => """
+tool TOOL [--json]
+Inspect a tool or select --active, --installed, --requested, --backend or
+--config-source.
+"""
+        "which" => "which COMMAND [--tool | --version | --plugin]\nLocate a command or report its provider.\n"
+        "where" => "where TOOL[@VERSION]\nPrint the installation directory of a selected tool.\n"
+        "bin-paths" => "bin-paths [--json] [--bin-names]\nList active binary directories or command names.\n"
+        "registry" => """
+registry [TOOL] [--json] [--backend NAME] [--hide-aliased]
+Read tool names and backend identifiers from the bundled registry.
+"""
+        "search" => """
+search [NAME] [--all] [--match-type contains|equal|fuzzy] [--no-header]
+Search bundled tool names. Registry coverage exceeds installer coverage.
+"""
+        "backends" | "backend" | "backend-list" | "b" => "backends [ls]\nList known backend identifiers.\n"
+        "latest" => """
+latest TOOL[@PREFIX] [--installed] [--before DATE]
+Find a release or restrict the search to local installations with -i.
+Example: mise-blood latest -i node
+"""
+        "ls-remote" | "list-remote" | "list-all" => """
+ls-remote TOOL[@PREFIX] [--json] [--prerelease] [--before DATE]
+List known public releases. Use --offline to restrict metadata access.
+"""
+        "outdated" => """
+outdated [TOOL ...] [--json] [--bump] [--installed]
+Compare current tools to available versions. --installed limits the choice
+to versions already on disk.
+"""
+        "upgrade" | "up" => """
+upgrade --dry-run [TOOL ...] [--bump] [--pin] [--no-prune]
+Preview updates only. Use --dry-run-code to report pending changes by exit code.
+"""
+        "trust" | "untrust" => """
+trust [--show | --untrust] [DIRECTORY]
+Review the entire directory before granting approval. A grant covers all
+descendants and future changes. The default directory is the current one.
+
+  trust --show [DIRECTORY]   Inspect effective approval
+  untrust [DIRECTORY]        Remove an exact saved approval
+
+A trusted parent still applies. MISE_TRUSTED_CONFIG_PATHS replaces all saved
+approvals for the current process. Rust mise trust records remain separate.
+"""
+        "env" | "e" => """
+env [--json | --dotenv | --paths | --shell bash|sh|zsh]
+Print project environment changes. Output can contain sensitive values.
+Example: mise-blood -E test env --json
+"""
+        "exec" | "x" => """
+exec [TOOL@VERSION ...] -- COMMAND [ARGS ...]
+Replace the CLI with a program in the project environment. Arguments after
+-- are passed directly to the program. Use installed tools.
+
+Examples:
+  mise-blood exec -- python -V
+  mise-blood exec node@26 -- node --version
+"""
+        "activate" => """
+activate bash|zsh [--shims]
+Print prompt integration for a shell. Inspect the output before evaluating
+it. --shims adds an existing shims directory without a prompt hook.
+"""
+        "deactivate" => "deactivate [bash|zsh]\nPrint shell commands to restore the prior environment.\n"
+        "hook-env" => "hook-env --shell bash|zsh\nPrint one environment refresh for the active shell.\n"
+        "completion" | "completions" => """
+completion bash|zsh [--no-config]
+Print completion code for mise-blood. --no-config disables task discovery.
+Initialize Zsh completion with compinit before loading the Zsh version.
+"""
+        "settings" => """
+settings get KEY
+Read an explicit setting. Use 'settings ls --local --json' for local values.
+"""
+        "config" | "cfg" | "toml" => """
+config ls [--json]
+List configuration sources. The following commands target the local mise.toml.
+
+  config get KEY
+  config set KEY VALUE
+  config unset KEY
+
+Example: mise-blood config set env.MODE development
+"""
+        "vars" => "vars [NAME ...] [--json | --json-extended]\nShow variables or values and sources.\n"
+        "set" => "set NAME=VALUE ...\nWrite environment entries in the local mise.toml.\n"
+        "unset" => "unset NAME ...\nRemove environment entries from the local mise.toml.\n"
+        "fmt" => "fmt [--check | --stdin]\nFormat local TOML. --check tests formatting without writing.\n"
+        "doctor" | "dr" => "doctor [--json]\nCheck the shell, configuration and installed tools without running them.\n"
+        "version" => "version\nPrint the Blood CLI version and Rust compatibility target.\n"
+        _ => return HELP
+    }
+    "Usage: mise-blood $body"
+}
+
+test "all native commands have help, including aliases" {
+    for name in COMPLETE_COMMANDS.split("\n") {
+        for word in name.split(" ") {
+            assert word.is_empty() || word == "help" || help_text(word) != HELP
+        }
+    }
+}

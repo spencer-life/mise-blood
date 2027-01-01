@@ -153,6 +153,29 @@ class NativeTasks(unittest.TestCase):
             self.assertIn("mise-blood ", self.call(arg).stdout)
         self.call("run", "-V", "probe", status=None)
 
+    def test_topic_help_precedes_project_loading_without_stealing_child_flags(self):
+        self.config.write_text("[invalid")
+        for name, flag in [
+            ("install", "--locked"),
+            ("run", "--skip-deps"),
+            ("tasks", "history"),
+            ("config", "config unset"),
+            ("exec", "COMMAND"),
+            ("trust", "--show"),
+            ("activate", "--shims"),
+            ("env", "--dotenv"),
+        ]:
+            help_text = self.call("help", name).stdout
+            self.assertIn(f"Usage: mise-blood {name}", help_text)
+            self.assertIn(flag, help_text)
+            for option in ["--help", "-h"]:
+                self.assertEqual(self.call(name, option).stdout, help_text)
+        self.assertEqual(
+            self.call("--no-config", "exec", "--", "printf", "%s", "--help").stdout,
+            "--help",
+        )
+        self.assertEqual(self.config.read_text(), "[invalid")
+
     def test_help_is_read_only_and_double_dash_stops_parsing(self):
         self.config.write_text(PROBE + "args = \"printf '<%s>\\\\n'\"\n")
         for flag in ("-h", "--help"):

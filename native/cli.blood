@@ -1,54 +1,8 @@
 namespace mbl
 
-priv const HELP: str = """
-mise-blood — manage tools, environments and tasks
-Usage: mise-blood [-C DIR] [-E ENV] [--no-config] <command> [arguments]
-
-  tasks [ls] [--name-only | --json]      List available tasks
-  tasks info NAME [--json]               Inspect a task
-  tasks deps [NAME] [--dot]              Show dependencies
-  tasks history --summary [--json]       Read local run counts and durations
-  tasks validate                          Check tasks without running them
-  run [-qnf] [-j N] TASK [-- ARGS]       Run tasks and their dependencies
-  run --timings TASK                     Time each completed task
-  run --timeout 30s TASK                 Limit the entire task graph
-  env [--json]                            Print the configured environment
-  exec [TOOL@VERSION ...] -- CMD [ARGS]  Run inside that environment
-  activate bash|zsh [--shims]             Set up shell hooks or static shims
-  hook-env -s bash|zsh                    Refresh the active environment
-  deactivate [bash|zsh]                   Restore the prior environment
-  registry [TOOL] [--json]                List bundled tool backends
-  search [NAME]                           Search the local registry
-  backends [ls]                           List known backend identifiers
-  latest [-i] TOOL[@PREFIX]               Find the newest release or installation
-  ls-remote TOOL[@PREFIX] [--json]        List public release metadata
-  outdated [--bump] [--json] [--installed]  Compare configured tools
-  upgrade --dry-run [--bump]              Preview tool changes without writes
-  current | ls | bin-paths | which | where
-                                         Inspect installed tools
-  use [--pin] TOOL@X.Y.Z                 Pin an installed core version
-  unuse --no-prune TOOL                   Remove a local pin only
-  install [--locked] [TOOL@VERSION]       Install Node, Go or a locked release
-  install --archive FILE TOOL             Verify and install a local release
-  install --dry-run [TOOL@VERSION]        Check for missing installations
-  link TOOL@VERSION PATH                  Register a trusted local tool
-  vars [NAME ... | --json]                Show config variables and sources
-  settings get KEY | ls --local           Show explicitly configured settings
-  config ls [--json]                      List configuration sources
-  config get | set | unset                Read or edit local mise.toml
-  set KEY=VALUE | unset KEY               Update a local environment variable
-  fmt [--check | --stdin]                 Format local TOML
-  trust [DIRECTORY]                       Approve this directory and descendants
-  trust --show [DIRECTORY]                Inspect effective approval
-  untrust [DIRECTORY]                     Remove an exact directory approval
-  completion bash|zsh                     Print shell completion code
-  doctor [--json]                         Diagnose shell, trust and tool issues
-
-Use trust only on reviewed directories. MISE_TRUSTED_CONFIG_PATHS overrides saved approvals.
-"""
-
 priv struct Cli {
     verb: str = "",
+    help_topic: str = "",
     dir: str = ".",
     profile: str = "",
     rest: Vec<str> = [],
@@ -160,11 +114,13 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
             s if s.starts_with("--jobs=") => c.jobs = numeric(s[7..].clone())?
             "-j" | "--jobs" => c.jobs = numeric(option_value(a, mut i)?)?
             "-h" | "--help" => {
+                c.help_topic = c.verb.clone()
                 c.verb = "help"
                 break
             }
             "help" if c.verb.is_empty() => {
                 c.verb = "help"
+                c.help_topic = a.get_cloned(i + 1) ?? ""
                 break
             }
             "-v" if a.len() == 1 => {
@@ -236,8 +192,18 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
     }
     c.profile = std.text.join(selected, ",")
     c.rest = a.slice(i, a.len())
-    if c.verb.is_empty() || (c.verb != "run" && c.verb != "exec" && c.rest.contains("--help") && !c.rest.contains("--")) {
-        c.verb = "help"
+    if c.verb.is_empty() { c.verb = "help" }
+    // Once a task name is present the task's usage schema owns its flags.
+    // A child's arguments after -- are always literal, including --help.
+    if c.verb != "help" && c.verb != "run" {
+        for word in c.rest {
+            if word == "--" { break }
+            if word == "--help" || word == "-h" {
+                c.help_topic = c.verb.clone()
+                c.verb = "help"
+                break
+            }
+        }
     }
     if c.jobs == 0 { c.jobs = 1 }
     c
