@@ -5,6 +5,7 @@ priv struct Changes {
     set: Map<str, str> = Map.new(),
     remove: Set<str> = Set.new(),
     paths: Vec<str> = [],
+    expand: bool = true,
     vars: Map<str, str> = Map.new(),
 }
 
@@ -115,13 +116,29 @@ priv fn apply_env(mut changes: Changes, value: toml.Value, p: Project, root: str
             let _ = changes.remove.insert(e.key.clone())
         } else {
             let result = render(scalar(e.value)?, root, p.cwd, changes)?
-            assign(mut changes, e.key, result)?
+            let expanded = expand_env(result, changes)?
+            assign(mut changes, e.key, expanded)?
         }
     }
 }
 
 priv fn project_env(p: Project) -> Changes needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
     let changes = Changes {}
+    for layer in p.files {
+        if layer.doc.get_table("settings") is .Some(settings) {
+            if settings.get_bool("env_shell_expand") is .Some(value) {
+                require_trust(p, layer.source)?
+                changes.expand = value
+            }
+        }
+    }
+    if std.sys.Env.var("MISE_ENV_SHELL_EXPAND") is .Some(value) {
+        changes.expand = match std.text.ascii_lower_str(value) {
+            "1" | "true" | "on" | "yes" => true
+            "0" | "false" | "off" | "no" => false
+            _ => fail invalid("invalid MISE_ENV_SHELL_EXPAND value")
+        }
+    }
     for layer in p.files {
         let doc = layer.doc
         if doc.get("hooks").is_some() || doc.get("secrets").is_some() || doc.get("redactions").is_some() {
@@ -158,9 +175,9 @@ priv fn tool_catalog(p: Project) -> mbl.tools.Catalog needs { std.sys.Fs } fails
     for f in p.files {
         if f.doc.get("tools").is_some() || !f.asdf.is_empty() || f.doc.get("settings").is_some() || f.doc.get("tool_config").is_some() {
             require_trust(p, f.source)?
-            if !f.asdf.is_empty() { mbl.tools.asdf(mut c, f.asdf, f.source) }
-            else { mbl.tools.load(mut c, f.doc, f.source) }
         }
+        if !f.asdf.is_empty() { mbl.tools.asdf(mut c, f.asdf, f.source) }
+        else { mbl.tools.load(mut c, f.doc, f.source) }
     }
     c
 }

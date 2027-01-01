@@ -61,12 +61,22 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     }
     let p = discover(cli)?
     check_policy(p)?
+    task_settings(mut cli, p.hidden_layers)?
+    task_settings(mut cli, p.files)?
     if editing {
         if cli.global_only || !cli.profile.is_empty() || std.sys.Env.var_non_empty("MISE_CONFIG_FILE").is_some() ||
-            std.sys.Env.var_non_empty("MISE_OVERRIDE_CONFIG_FILENAMES").is_some() {
+            std.sys.Env.var_non_empty("MISE_OVERRIDE_CONFIG_FILENAMES").is_some() ||
+            std.sys.Env.var_non_empty("MISE_DEFAULT_CONFIG_FILENAME").is_some() ||
+            std.sys.Env.var_non_empty("MISE_WRITE_TARGETS_ENV").is_some() ||
+            std.sys.Env.var_non_empty("MISE_WRITE_TARGETS_TOOLS").is_some() {
             fail invalid("editing is limited to the local mise.toml without profile or filename overrides")
         }
         let argv = args_for(cli)
+        for layer in p.files {
+            if !layer.global && layer.root == p.cwd && layer.source != std.path.join(p.cwd, "mise.toml") && layer.asdf.is_empty() {
+                fail invalid("multiple or alternate local files. Specify the target with upstream mise")
+            }
+        }
         if selecting {
             if cli.local_only { fail invalid("tool selection needs the full configuration view") }
             for layer in p.files {
@@ -84,9 +94,14 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     }
     match cli.verb {
         "install" | "i" | "link" | "ln" => {
+            if !p.hidden_layers.is_empty() { fail invalid("tool management needs the full configuration view") }
+            for layer in p.files { require_trust(p, layer.source)? }
             let catalog = tool_catalog(p)?
             let result = mbl.tools.manage(catalog, args_for(cli), p.cwd, p.trusted)?
             if result is .Some(code) { return code }
+            if cli.verb == "link" || cli.verb == "ln" {
+                fail invalid("unsupported link request. Use --upstream explicitly for other forms")
+            }
             fail unsupported("${cli.verb} with this request or installation layout")
         }
         "env" | "exec" | "bin-paths" | "where" | "current" | "which" | "ls" | "list" | "tool" => {

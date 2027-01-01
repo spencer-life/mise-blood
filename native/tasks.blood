@@ -160,6 +160,7 @@ priv fn include_tasks(mut b: Book, root: str, entry: str, global: bool) needs { 
 
 priv fn tasks_at(mut b: Book, p: Project, root: str, global: bool) needs { std.sys.Fs, std.sys.Env } fails { Problem, std.sys.IoError } {
     let boundary = b.excluded.len()
+    let custom = false
     let includes: Vec<str> = if global { [std.path.join(p.config_dir, "tasks")] } else {
         ["mise-tasks", ".mise-tasks", ".mise/tasks", ".config/mise/tasks", "mise/tasks"]
     }
@@ -168,12 +169,19 @@ priv fn tasks_at(mut b: Book, p: Project, root: str, global: bool) needs { std.s
         if f.doc.get_table("task_config") is .Some(cfg) {
             if cfg.get("includes").is_some() {
                 require_trust(p, f.source)?
+                custom = true
                 includes = field_list(cfg, "includes")?
             }
             for value in field_list(cfg, "excludes")? { exclude(mut b, f.root, value)? }
         }
     }
-    for path in includes { include_tasks(mut b, root, path, global)? }
+    for path in includes {
+        if custom {
+            let target = std.path.join(root, path)
+            if std.sys.Fs.exists(target)? { require_trust(p, target)? }
+        }
+        include_tasks(mut b, root, path, global)?
+    }
     while b.excluded.len() > boundary { let _ = b.excluded.pop() ?? break }
     for f in p.files {
         if f.global != global || (!global && f.root != root) { continue }

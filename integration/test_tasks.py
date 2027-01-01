@@ -176,6 +176,105 @@ later = { depends = ["explicit"], run = "touch marker" }
             self.call("run", "--skip-tools", "probe", status=None)
         self.assertFalse(self.marker.exists())
 
+    def test_scope_flags_cannot_drop_restrictive_settings(self):
+        for key in ("MISE_SYSTEM_CONFIG_DIR", "MISE_CONFIG_DIR"):
+            source = Path(self.env[key]) / "config.toml"
+            source.write_text("[settings.sandbox]\ndeny_env=true\n")
+            for args in (("--local", "run"), ("run", "--no-global")):
+                result = self.call(
+                    *args, "probe", status=None, MISE_BLOOD_FALLBACK="/bin/echo"
+                )
+                self.assertEqual(result.stdout, "")
+            source.unlink()
+        for source in (
+            Path(self.env["MISE_SYSTEM_CONFIG_DIR"]) / "miserc.toml",
+            Path(self.env["MISE_CONFIG_DIR"]) / "miserc.toml",
+            self.p / ".miserc.toml",
+            self.p / ".miserc.local.toml",
+        ):
+            source.write_text('ignored_config_paths=["mise.toml"]\n')
+            self.call("run", "probe", status=None)
+            source.unlink()
+        self.assertFalse(self.marker.exists())
+
+    def test_additional_system_and_user_restrictions(self):
+        for key, relative in (
+            ("MISE_SYSTEM_CONFIG_DIR", "mise.toml"),
+            ("MISE_SYSTEM_CONFIG_DIR", "conf.d/a.toml"),
+            ("MISE_SYSTEM_CONFIG_DIR", "config.local.toml"),
+            ("MISE_CONFIG_DIR", "mise.toml"),
+            ("MISE_CONFIG_DIR", "config.override.toml"),
+            ("MISE_CONFIG_DIR", "config.qa.override.toml"),
+            ("MISE_CONFIG_DIR", "mise.qa.toml"),
+        ):
+            source = Path(self.env[key]) / relative
+            source.parent.mkdir(exist_ok=True)
+            source.write_text("[settings.sandbox]\ndeny_env=true\n")
+            self.call("-E", "qa", "run", "probe", status=None)
+            source.unlink()
+        self.assertFalse(self.marker.exists())
+
+    def test_explicit_global_and_project_profile_precedence(self):
+        root = Path(self.env["MISE_CONFIG_DIR"])
+        self.env["MISE_TRUSTED_CONFIG_PATHS"] += os.pathsep + str(root)
+        (root / "chosen.toml").write_text('[env]\nCHOSEN="yes"\n')
+        (root / "config.local.toml").write_text('[env]\nOTHER="local"\n')
+        (root / "config.override.toml").write_text('[env]\nCHOICE="forced"\n')
+        self.config.write_text('[env]\nCHOICE="shared"\n')
+        (self.p / "mise.qa.toml").write_text('[env]\nCHOICE="qa"\n')
+        (self.p / "mise.local.toml").write_text('[env]\nCHOICE="local"\n')
+        self.compare("-E", "qa", "env", "--json")
+        result = self.compare(
+            "-E",
+            "qa",
+            "env",
+            "--json",
+            MISE_GLOBAL_CONFIG_FILE=str(root / "chosen.toml"),
+        )
+        self.assertEqual(json.loads(result)["CHOICE"], "local")
+        self.compare("env", "--json", MISE_NO_ENV="true")
+        self.compare("exec", "--", "sh", "-c", "echo $CHOICE", MISE_NO_ENV="1")
+
+    def test_untrusted_include_cannot_select_fallback(self):
+        self.config.write_text('[task_config]\nincludes = ["../offsite.toml"]\n')
+        (self.root / "offsite.toml").write_text('[tasks.x]\nrun=[{task="probe"}]\n')
+        result = self.call("run", "x", status=None, MISE_BLOOD_FALLBACK="/bin/echo")
+        self.assertEqual(result.stdout, "")
+
+    def test_silent_settings_hide_both_streams(self):
+        task = '[tasks]\nnoisy="echo hello; echo error >&2"\n'
+        self.config.write_text(task)
+        for value in ("yes", "true", "on", "1"):
+            p = self.call("run", "noisy", MISE_SILENT=value)
+            self.assertEqual((p.stdout, p.stderr), ("", ""))
+        for block in (
+            "[settings]\nsilent=true\n",
+            '[settings.task]\noutput="silent"\n',
+        ):
+            self.config.write_text(block + task)
+            p = self.call("run", "noisy")
+            self.assertEqual((p.stdout, p.stderr), ("", ""))
+
+    def test_expansion_defaults_and_literal_dollar_signs(self):
+        self.config.write_text("""[env]
+NAME = "Sasha"
+EMPTY = ""
+RESULT = "$NAME:${EMPTY:-hello}:${EMPTY-alt}:$$"
+DEFAULT = "${NOT_SET:-${NAME}}"
+""")
+        self.compare("env", "--json")
+        self.compare("env", "--json", MISE_ENV_SHELL_EXPAND="0")
+
+    def test_link_does_not_fall_through_to_an_untrusted_target(self):
+        self.env["MISE_BLOOD_FALLBACK"] = "/bin/echo"
+        for args in (("--force", "node@26.0.0", ".."), ("node@26", "..")):
+            r = self.call("link", *args, status=None)
+            self.assertEqual(r.stdout, "")
+        (self.p / "mise.local.toml").write_text('[hooks]\npostinstall="touch marker"\n')
+        self.env.pop("MISE_BLOOD_FALLBACK")
+        self.call("install", "--dry-run", status=None)
+        self.assertFalse(self.marker.exists())
+
     def test_exclusions_prevent_file_task_discovery(self):
         tasks = self.p / "mise-tasks"
         tasks.mkdir()

@@ -1,0 +1,84 @@
+namespace mbl
+
+priv fn var_end(s: str, start: u64) -> u64 {
+    let i = start
+    if i == s.len() || std.text.is_ascii_digit(s.byte(i)) { return i }
+    while i < s.len() && (std.text.is_ascii_alnum(s.byte(i)) || s.byte(i) == '_') { i += 1 }
+    i
+}
+
+// Dollar expansion in [env] is a data operation. Resolved values are never
+// fed back into the parser and command substitution is never executed.
+priv fn expand_env(s: str, env: Changes, depth: u64 = 0) -> str needs { std.sys.Env } fails { Problem } {
+    if !env.expand || !s.contains("$") { return s.clone() }
+    if depth >= 32 { fail invalid("environment defaults nested too deeply") }
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let at = s.find_from("$", i) ?? s.len()
+        out.push(s[i..at])
+        if at == s.len() { break }
+        i = at + 1
+        if i == s.len() {
+            out.push("$")
+            break
+        }
+        if s.byte(i) == 36 {
+            i += 1
+            out.push("$")
+            continue
+        }
+        let braced = s.byte(i) == '{'
+        if braced { i += 1 }
+        let end_name = var_end(s, i)
+        let key = s[i..end_name].clone()
+        i = end_name
+        let term = i
+        if braced {
+            let level: u64 = 1
+            while term < s.len() {
+                if s.byte(term) == '}' {
+                    level -= 1
+                    if level == 0 { break }
+                } else if s.byte(term) == 36 && term + 1 < s.len() {
+                    if s.byte(term + 1) == '{' { level += 1 }
+                    if s.byte(term + 1) == '(' { fail unsupported("command within environment default") }
+                }
+                term += 1
+            }
+            if term == s.len() {
+                out.push(s[at..])
+                break
+            }
+            i = term + 1
+        }
+        let rest = s[end_name..term]
+        let literal = s[at..i]
+        let current = lookup(env, key)
+        let replacement = if key.is_empty() { literal.clone() }
+            else if rest.is_empty() { current ?? literal.clone() }
+            else if rest.starts_with(":-") || rest.starts_with("-") {
+                let nonempty = rest.starts_with(":-")
+                if current is .Some(value) && (!nonempty || !value.is_empty()) { value.clone() }
+                else {
+                    let skip: u64 = if nonempty { 2 } else { 1 }
+                    expand_env(rest[skip..].clone(), env, depth + 1)?
+                }
+            } else { literal.clone() }
+        if out.len() + replacement.len() > 1024 * 1024 {
+            fail invalid("expanded environment value exceeds 1 MiB")
+        }
+        out.push(replacement)
+    }
+    out
+}
+
+test "environment defaults distinguish empty and absent" {
+    provide { std.sys.Env.Test } {
+        let env = Changes {}
+        assign(mut env, "SET", "yes")?
+        assign(mut env, "EMPTY", "")?
+        assert expand_env(r"$SET/${EMPTY:-${SET}}/${EMPTY-no}/$$/$MISSING", env)? == r"yes/yes//$/$MISSING"
+        assert expand_env(r"$(echo never)", env)? == r"$(echo never)"
+    }
+}

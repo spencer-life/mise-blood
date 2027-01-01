@@ -245,7 +245,7 @@ class EditorCompatibility(unittest.TestCase):
             self.root / "HOME/mise.toml",
             self.root / "MISE_CONFIG_DIR/config.toml",
             self.root / "MISE_SYSTEM_CONFIG_DIR/config.toml",
-            self.project / "mise.local.toml",
+            self.project / "notes.toml",
         ):
             path.write_text('[env]\nA = "unrelated"\n')
             originals[path] = (path.read_bytes(), path.stat().st_ino)
@@ -257,8 +257,26 @@ class EditorCompatibility(unittest.TestCase):
         for path, original in originals.items():
             self.assertEqual((path.read_bytes(), path.stat().st_ino), original, path)
         self.assertEqual(
-            set(self.project.iterdir()), {self.config, self.project / "mise.local.toml"}
+            set(self.project.iterdir()), {self.config, self.project / "notes.toml"}
         )
+
+    def test_ambiguous_or_overridden_write_targets_are_refused(self):
+        for alt in ("mise.local.toml", ".mise.toml", ".mise/config.toml"):
+            path = self.project / alt
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(SOURCE)
+            self.invoke(self.blood, "set", "A=wrong", status=1)
+            self.assertFalse(self.config.exists())
+            self.config.write_text(SOURCE)
+            self.invoke(self.blood, "config", "unset", "env.A", status=1)
+            self.assertEqual(self.config.read_text(), SOURCE)
+            self.assertEqual(path.read_text(), SOURCE)
+            self.config.unlink()
+            path.unlink()
+        self.env["MISE_DEFAULT_CONFIG_FILENAME"] = "preferred.toml"
+        self.invoke(self.blood, "set", "A=wrong", status=1)
+        self.assertFalse(self.config.exists())
+        self.assertFalse((self.project / "preferred.toml").exists())
 
     def test_writes_require_trust_with_a_directory_boundary(self):
         self.config.write_text(SOURCE)

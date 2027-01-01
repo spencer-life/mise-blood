@@ -85,7 +85,7 @@ priv fn with_environment(p: Project, cli: Cli) -> u8 needs {
         args.insert(0, cli.verb.clone()) ?? return 2
         return mbl.tools.query(resolved, args)?
     }
-    let changes = project_env(p)?
+    let changes = if cli.no_env { Changes {} } else { project_env(p)? }
     if cli.verb == "env" && cli.rest.contains("--dotenv") {
         if !resolved.unsupported.is_empty() { fail unsupported(resolved.unsupported[0]) }
         print_env(changes, cli.rest, resolved)?

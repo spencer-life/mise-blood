@@ -15,6 +15,7 @@ priv struct Project {
     roots: Vec<str> = [],
     files: Vec<Layer> = [],
     trusted: Vec<str> = [],
+    hidden_layers: Vec<Layer> = [],
     config_dir: str,
 }
 
@@ -56,15 +57,69 @@ priv fn add_source(mut p: Project, path: str, root: str, global: bool, asdf: boo
     })
 }
 
-priv fn add_conf_dir(mut p: Project, dir: str, root: str, global: bool) needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+// Files are applied from low to high precedence. A local override wins
+// against the ordinary profile, followed by the profile-local override.
+priv fn suffixes(profiles: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = [""]
+    for name in profiles { if !name.is_empty() { out.push(".$name") } }
+    out.push(".local")
+    for name in profiles { if !name.is_empty() { out.push(".$name.local") } }
+    out
+}
+
+priv fn fragments(mut p: Project, dir: str, root: str, global: bool, suffix: str) needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
     if !std.sys.Fs.exists(dir)? { return }
-    if !(std.sys.Fs.stat(dir)?.kind is .Dir) { return }
-    let names: Vec<str> = []
-    for entry in std.sys.Fs.list(dir)? {
-        if entry.name.ends_with(".toml") && !entry.hidden { names.push(entry.name.clone()) }
+    let path = std.path.resolve(dir)?
+    if !(std.sys.Fs.stat(path)?.kind is .Dir) { return }
+    let files: Vec<str> = []
+    let folders: Vec<str> = []
+    for entry in std.sys.Fs.list(path)? {
+        if entry.hidden || entry.name.starts_with(".") { continue }
+        if entry.kind is .Dir || entry.kind is .Symlink && !entry.name.ends_with(".toml") {
+            folders.push(entry.name.clone())
+        } else if suffix.is_empty() && entry.name.ends_with(".toml") {
+            files.push(entry.name.clone())
+        }
     }
-    names.sort()
-    for name in names { add_source(mut p, std.path.join(dir, name), root, global, false)? }
+    files.sort()
+    folders.sort()
+    for name in files { add_source(mut p, "$dir/$name", root, global, false)? }
+    for name in folders { add_source(mut p, "$dir/$name/mise$suffix.toml", root, global, false)? }
+}
+
+priv fn global_layers(mut p: Project, dir: str, root: str, file: Option<str>, profiles: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    if file is .Some(selected) {
+        let path = std.path.join(p.cwd, selected)
+        add_source(mut p, path, root, true, false)?
+        return
+    }
+    for suffix in suffixes(profiles) {
+        fragments(mut p, "$dir/conf.d", root, true, suffix)?
+        for base in ["config", "mise"] { add_source(mut p, "$dir/$base$suffix.toml", root, true, false)? }
+    }
+}
+
+priv fn project_layers(mut p: Project, root: str, profiles: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    for suffix in suffixes(profiles) {
+        for base in [".config/mise", ".mise", "mise"] {
+            let dir = std.path.join(root, base)
+            fragments(mut p, "$dir/conf.d", root, false, suffix)?
+            add_source(mut p, "$dir/config$suffix.toml", root, false, false)?
+            if base == ".config/mise" {
+                add_source(mut p, "$dir/mise$suffix.toml", root, false, false)?
+                add_source(mut p, "$dir$suffix.toml", root, false, false)?
+            }
+        }
+        for name in ["mise", ".mise"] {
+            add_source(mut p, std.path.join(root, "$name$suffix.toml"), root, false, false)?
+        }
+    }
+}
+
+priv fn reject_rc(path: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if std.sys.Fs.exists(path)? {
+        fail invalid("cannot safely apply $path natively. Use upstream mise")
+    }
 }
 
 priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
@@ -92,29 +147,31 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env } fails { 
     for name in profiles {
         if name.contains("/") || name == ".." { fail invalid("invalid environment name") }
     }
-    if !local {
-        let sys_dir = std.sys.Env.var_non_empty("MISE_SYSTEM_CONFIG_DIR") ?? "/etc/mise"
-        let sys_path = std.sys.Env.var_non_empty("MISE_SYSTEM_CONFIG_FILE") ?? "$sys_dir/config.toml"
-        let user_path = std.sys.Env.var_non_empty("MISE_GLOBAL_CONFIG_FILE") ?? "$config_dir_abs/config.toml"
-        let user_root = std.sys.Env.var_non_empty("MISE_GLOBAL_CONFIG_ROOT") ?? home.clone()
-        add_source(mut p, sys_path, sys_dir, true, false)?
-        add_source(mut p, user_path, user_root, true, false)?
-        add_conf_dir(mut p, "$config_dir_abs/conf.d", user_root, true)?
-        add_source(mut p, "$config_dir_abs/config.local.toml", user_root, true, false)?
-        for profile in profiles {
-            if !profile.is_empty() {
-                add_source(mut p, "$config_dir_abs/config.$profile.toml", user_root, true, false)?
-                add_source(mut p, "$config_dir_abs/config.$profile.local.toml", user_root, true, false)?
-            }
-        }
+    // Filtering task sources must never disable system or user restrictions.
+    let sys_dir = std.sys.Env.var_non_empty("MISE_SYSTEM_CONFIG_DIR") ?? "/etc/mise"
+    for path in ["$sys_dir/miserc.toml", "$config_dir_abs/miserc.toml"] {
+        reject_rc(path)?
     }
-    if !global {
+    let system = std.sys.Env.var_non_empty("MISE_SYSTEM_CONFIG_FILE")
+    let selected = std.sys.Env.var_non_empty("MISE_GLOBAL_CONFIG_FILE")
+    if selected.is_none() { selected = std.sys.Env.var_non_empty("MISE_CONFIG_FILE") }
+    let user_root = std.sys.Env.var_non_empty("MISE_GLOBAL_CONFIG_ROOT") ?? home.clone()
+    global_layers(mut p, sys_dir, sys_dir, system, profiles)?
+    global_layers(mut p, config_dir_abs, user_root, selected, profiles)?
+    if flag_env("MISE_ENV_CONF_D")? { fail invalid("profile-specific conf.d requires upstream mise") }
+    if std.sys.Env.var_non_empty("MISE_DEFAULT_CONFIG_FILENAME").is_some() {
+        fail invalid("custom default configuration filename requires upstream mise")
+    }
+    {
         let ceiling: Vec<str> = []
         for path in (std.sys.Env.var("MISE_CEILING_PATHS") ?? "").split(":") {
             if !path.is_empty() { ceiling.push(std.path.resolve(std.path.join(cwd, path))?) }
         }
         let dir = cwd.clone()
         while !ceiling.contains(dir) {
+            for name in [".miserc.local.toml", ".miserc.toml", ".config/miserc.toml"] {
+                reject_rc(std.path.join(dir, name))?
+            }
             p.roots.push(dir.clone())
             let parent = std.path.parent(dir) ?? ""
             if parent == dir || parent.is_empty() { break }
@@ -133,24 +190,32 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env } fails { 
                 }
                 continue
             }
-            let bases = [".config/mise/config", ".config/mise", ".mise/config", "mise/config", ".mise", "mise"]
-            for base in bases { add_source(mut p, std.path.join(root, "$base.toml"), root, false, false)? }
-            for base in [".config/mise", ".mise", "mise"] {
-                add_conf_dir(mut p, std.path.join(root, "$base/conf.d"), root, false)?
+            project_layers(mut p, root, profiles)?
+        }
+    }
+    if selected.is_none() {
+        add_source(mut p, "$config_dir_abs/config.override.toml", user_root, true, false)?
+        for profile in profiles {
+            if !profile.is_empty() {
+                add_source(mut p, "$config_dir_abs/config.$profile.override.toml", user_root, true, false)?
             }
-            for base in bases { add_source(mut p, std.path.join(root, "$base.local.toml"), root, false, false)? }
-            for profile in profiles {
-                if profile.is_empty() { continue }
-                for base in bases {
-                    add_source(mut p, std.path.join(root, "$base.$profile.toml"), root, false, false)?
-                    add_source(mut p, std.path.join(root, "$base.$profile.local.toml"), root, false, false)?
+        }
+    }
+    if local || global {
+        check_policy(p)?
+        let all = std.mem.take(mut p.files)
+        for f in all {
+            if f.global == global { p.files.push(f.clone()) }
+            else {
+                if f.doc.get_table("settings") is .Some(settings) {
+                    if settings.get("disable_tools").is_some() || settings.get("locked").is_some() {
+                        fail invalid("filtered scope cannot omit tool restrictions")
+                    }
                 }
+                p.hidden_layers.push(f.clone())
             }
         }
-        if std.sys.Env.var_non_empty("MISE_CONFIG_FILE") is .Some(file) {
-            let abs = std.path.resolve(std.path.join(cwd, file))?
-            add_source(mut p, abs, std.path.parent(abs) ?? cwd.clone(), false, false)?
-        }
+        if global { p.roots.clear() }
     }
     p
 }

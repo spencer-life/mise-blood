@@ -33,8 +33,10 @@ priv struct Cli {
     quiet: bool = false,
     silent: bool = false,
     global_only: bool = false,
+    no_env: bool = false,
     local_only: bool = false,
-    jobs: u64 = 4,
+    jobs: u64 = 8,
+    jobs_set: bool = false,
     force: bool = false,
     dry: bool = false,
     skip_deps: bool = false,
@@ -54,18 +56,46 @@ priv fn option_value(a: Vec<str>, mut i: u64) -> str fails { Problem } {
     a[i].clone()
 }
 
+priv fn flag_env(key: str) -> bool needs { std.sys.Env } fails { Problem } {
+    match std.text.ascii_lower_str(std.sys.Env.var(key) ?? "") {
+        "yes" | "true" | "1" | "on" | "y" => true
+        "" | "no" | "false" | "0" | "off" | "n" => false
+        _ => fail invalid("invalid value for $key")
+    }
+}
+
+priv fn task_settings(mut cli: Cli, layers: Vec<Layer>) fails { Problem } {
+    for layer in layers {
+        let .Some(settings) = layer.doc.get_table("settings") else { continue }
+        if !cli.jobs_set && settings.get("jobs").is_some() {
+            let .Some(n) = settings.get_int("jobs") else { fail invalid("invalid jobs setting") }
+            cli.jobs = if n <= 0 { 1 } else { n.to_u64() }
+        }
+        if settings.get_bool("no_env") ?? false { cli.no_env = true }
+        if settings.get_bool("silent") ?? false { cli.silent = true }
+        if settings.get_bool("quiet") ?? false { cli.quiet = true }
+        if (settings.get_str("task_output") ?? "") == "silent" { cli.silent = true }
+        if settings.get_table("task") is .Some(task) {
+            if (task.get_str("output") ?? "") == "silent" { cli.silent = true }
+        }
+    }
+}
+
 priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
     let c = Cli {}
     c.profile = std.sys.Env.var("MISE_ENV") ?? ""
-    c.quiet = (std.sys.Env.var("MISE_QUIET") ?? "") == "1"
-    c.silent = (std.sys.Env.var("MISE_SILENT") ?? "") == "1"
+    c.no_env = flag_env("MISE_NO_ENV")?
+    c.quiet = flag_env("MISE_QUIET")?
+    c.silent = flag_env("MISE_SILENT")?
     c.output_mode = std.sys.Env.var_non_empty("MISE_TASK_OUTPUT") ?? ""
     if std.sys.Env.var("MISE_JOBS") is .Some(n) {
         c.jobs = numeric(n)?
+        c.jobs_set = true
     }
     let i: u64 = 0
     while i < a.len() {
         let s = a[i]
+        if s.starts_with("-j") || s == "--jobs" || s.starts_with("--jobs=") { c.jobs_set = true }
         if s == "--" {
             if c.verb.is_empty() { c.verb = "run" }
             i += 1
@@ -96,6 +126,7 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
                 c.verb = "version"
                 break
             }
+            "--no-env" => c.no_env = true
             "--no-color" | "--offline" | "--no-config-warnings" => {}
             "-g" | "--global" if c.verb.is_empty() || c.verb == "run" => c.global_only = true
             "--no-global" if c.verb == "run" => c.local_only = true
