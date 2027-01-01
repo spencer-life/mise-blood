@@ -152,6 +152,8 @@ priv fn capabilities(command: str = "") -> Capabilities {
             example("reshim --dry-run"),
             example("reshim", ["write_store"]),
             example("lock --check --json"),
+            example("sbom --json"),
+            example("sbom --no-global --json"),
             example("lock --sidecars --json"),
             example("lock --dry-run --json", ["network"]),
             example("lock", ["network", "write_project"]),

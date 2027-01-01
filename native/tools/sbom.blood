@@ -1,0 +1,71 @@
+namespace mbl.tools
+
+// Inventory resolves each request independently. A missing version is a
+// reportable result and never triggers a fetch, plugin or installation.
+pub struct BomRequest {
+    pub name: str,
+    pub backend: str,
+    pub requested: str,
+    pub source: str,
+    pub lockfile: str,
+    pub strict: bool,
+}
+
+priv fn bom_backend(name: str) -> str {
+    if name.contains(":") { return name.clone() }
+    if mbl.registry.lookup(name) is .Some(tool) && !tool.backends.is_empty() {
+        return std.text.splitn(tool.backends[0], "[", 2)[0].clone()
+    }
+    guess_backend(name)
+}
+
+pub fn bom_requests(c: Catalog, local: bool) -> Vec<BomRequest>
+    needs { std.sys.Env } fails { std.sys.IoError } {
+    if !c.unsupported.is_empty() { fail std.sys.io(.Invalid, "unsupported SBOM declaration") }
+    let requests = if local { c.requests.clone() } else { effective_requests(c) }
+    let disabled = disabled_names(c.disabled)
+    let enabled = use_lockfile(c)?
+    let locked = invocation_locked(c)
+    let result: Vec<BomRequest> = []
+    for name in requests.keys_view() {
+        if disabled.contains(name) { continue }
+        if !valid_name(name) { fail std.sys.io(.Invalid, "unsupported SBOM tool name") }
+        let .Some(request) = requests.get_view(name) else { continue }
+        let owner = if request.lock_owner.is_empty() { request.source.clone() } else { request.lock_owner.clone() }
+        if c.version_files.get_view(owner) is .Some(meta) {
+            owner = if meta.use_lock { meta.owner.clone() } else { "" }
+        }
+        let backend = bom_backend(name)
+        let file = if enabled && std.path.is_abs(owner) { lock_path(owner) } else { "" }
+        let strict = std.path.is_abs(owner) && (locked || c.locked_roots.contains(lock_scope(owner)))
+        for spec in request.versions {
+            result.push(BomRequest { name: name.clone(), backend: backend.clone(), source: request.source.clone(),
+                requested: spec.clone(), lockfile: file.clone(), strict })
+        }
+    }
+    result
+}
+
+pub fn bom_local_version(req: BomRequest) -> str
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if req.backend.is_empty() { return "" }
+    let spec = req.requested.clone()
+    if spec == "system" || spec.starts_with("path:") { return spec }
+    if req.strict { return "" }
+    if req.name == "node" { spec = node_alias(spec) ?? spec.clone() }
+    let dirs = roots()
+    if !std.path.is_abs(dirs.installs) || dirs.installs.contains(":") {
+        fail std.sys.io(.Invalid, "invalid tool directory")
+    }
+    if req.backend == "core:rust" && spec == "nightly" {
+        let latest = ""
+        for v in versions(dirs, req.name)? {
+            if v.starts_with("nightly-") && rust_release(v) { latest = v.clone() }
+        }
+        return latest
+    }
+    let selected = best(dirs, req.name, spec)?
+    if !selected.is_empty() { return selected }
+    if spec == "latest" || spec == "*" || spec.starts_with("prefix:") { return "" }
+    spec
+}

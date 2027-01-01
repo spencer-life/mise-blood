@@ -13,6 +13,7 @@ Tools
   install-into                    Install a verified release in a separate directory
   installs                        Inspect, select or migrate installation variants
   lock                            Pin releases or check the project lockfile
+  sbom                            Export CycloneDX JSON for project tools
   reshim                          Create missing launchers for active tools
   tool-stub                       Run a tool specified in a trusted TOML stub
   test-tool                       Check installed commands and their completions
@@ -363,6 +364,17 @@ select an installed version until deactivation. Use 'miseblood sh -u node'
 to follow project configuration again. --unset --all clears Blood selectors
 such as MISEBLOOD_TOOL_NODE and leaves MISE_NODE_VERSION untouched.
 This command never installs tools or edits files.
+"""
+        "sbom" => """
+sbom [--no-global] [--monorepo] [--json|-J]
+
+Print a CycloneDX 1.6 JSON inventory for configured tools. Include recorded
+download URLs, hashes and provenance for every locked platform. Read local
+configuration, locks and installed versions without running project tools.
+Unresolved requests stay in the document and cause an exit status of 1.
+
+--no-global skips user and system tools and environment selections.
+--monorepo includes the explicitly configured monorepo project roots.
 """
         "lock" => """
 lock [TOOL[@VERSION] ...] [--platform OS-ARCH] [--dry-run] [--json]

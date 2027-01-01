@@ -1,0 +1,93 @@
+namespace mbl
+
+// Inventory globs are rooted in a trusted project. Expand one directory at
+// a time, using descriptor-relative reads and never following a link.
+priv struct InventoryStep {
+    dir: str,
+    part: u64,
+}
+
+priv fn inventory_paths(base: str, pattern: str, directories: bool = false) -> Vec<str>
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let request = std.text.strip_prefix(pattern, "./") ?? pattern.clone()
+    let path = std.text.strip_suffix(request, "/") ?? request.clone()
+    if path == "." { return [base.clone()] }
+    if path.is_empty() || path.starts_with("!") || path.starts_with("~") || path.contains("\\") ||
+        path.contains("{{") || !std.path.is_normalized(path) || std.path.is_abs(path) ||
+        path == ".." || path.starts_with("../") || path.len() > 4096 {
+        fail invalid("expected a relative project file pattern")
+    }
+    let parts = path.split("/")
+    let queue: Vec<InventoryStep> = [InventoryStep { dir: base.clone(), part: 0 }]
+    let matches: Set<str> = Set.new()
+    let visited: Set<str> = Set.new()
+    let i: u64 = 0
+    while i < queue.len() {
+        if queue.len() > 8192 || matches.len() > 32768 { fail invalid("project patterns expanded too far") }
+        let step = queue[i].clone()
+        i += 1
+        if !visited.insert("${step.part} ${step.dir}") { continue }
+        let part = parts[step.part]
+        let next = step.part + 1
+        let recursive = part == "**"
+        let wildcard = part.contains("*") || part.contains("?") || part.contains("[") || part.contains("{")
+        if recursive && next < parts.len() { queue.push(InventoryStep { dir: step.dir.clone(), part: next }) }
+        let names: Vec<str> = []
+        if wildcard {
+            for entry in status_list(step.dir)? {
+                if entry.name == ".git" || (entry.name.starts_with(".") && !part.starts_with(".")) { continue }
+                if recursive || walk.glob_at(part, 0, entry.name, 0, .Sensitive) { names.push(entry.name.clone()) }
+            }
+        } else { names.push(part.clone()) }
+        for name in names {
+            let target = std.path.join(step.dir, name)
+            let .Some(meta) = status_stat(target)? else { continue }
+            if meta.kind is .Symlink {
+                if !wildcard { fail invalid("project inputs cannot follow a symlink") }
+                continue
+            }
+            if next == parts.len() && (meta.kind is .Dir || (!directories && meta.kind is .File)) {
+                let _ = matches.insert(target.clone())
+            }
+            if meta.kind is .Dir && (next < parts.len() || recursive) {
+                queue.push(InventoryStep { dir: target.clone(), part: if recursive { step.part } else { next } })
+            }
+        }
+    }
+    let output = matches.items()
+    output.sort()
+    output
+}
+
+priv fn inventory_projects(p: Project, cli: Cli, monorepo: bool) -> Vec<Project>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if !monorepo { return [p.clone()] }
+    let root = ""
+    let patterns: Vec<str> = []
+    for layer in p.files {
+        if layer.global || !(layer.doc.get_bool("monorepo_root") ?? false) { continue }
+        require_trust(p, layer.source)?
+        root = layer.root.clone()
+        let settings = layer.doc.get_table("monorepo") ?? fail invalid("missing monorepo config_roots")
+        patterns = field_list(settings, "config_roots")?
+    }
+    if root.is_empty() || patterns.is_empty() { fail invalid("expected monorepo_root and explicit monorepo.config_roots") }
+    let directories: Vec<str> = [root.clone()]
+    for pattern in patterns {
+        for dir in inventory_paths(root, pattern, true)? {
+            if !directories.contains(dir) { directories.push(dir.clone()) }
+            if directories.len() > 512 { fail invalid("too many monorepo config roots") }
+        }
+    }
+    let projects: Vec<Project> = []
+    for dir in directories {
+        require_trust(p, dir)?
+        let sub = cli.clone()
+        sub.dir = dir.clone()
+        let child = discover(sub)?
+        if child.cwd != dir || !below(child.cwd, root) { fail invalid("monorepo configuration escaped its root") }
+        check_policy(child)?
+        projects.push(child)
+    }
+    projects
+}
