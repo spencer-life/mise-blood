@@ -41,7 +41,7 @@ priv fn lock_inputs(dir: std.os.Fd, cwd: str, trusted: Vec<str>, global: bool, f
         global_location(cwd)?
         global_guard(cwd, dir, pinned, true)?
     } else {
-        authorize(cwd, trusted)?
+        authorize(cwd, trusted, file)?
         if !(trusted.any { root => root == cwd || std.path.is_under_in(.Posix, cwd, root) }) ||
             global_target(cwd, "$cwd/$file")? || global_target(cwd, "$cwd/$lock_file")? {
             fail Issue { message: "approve the project directory before editing its lockfile" }

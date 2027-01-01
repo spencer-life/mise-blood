@@ -162,7 +162,7 @@ priv fn edit_task_target(edit: mbl.TaskEdit, source: str, trusted: Vec<str>) -> 
         if file != "config.toml" { fail ambiguous_global() }
         global_location(cwd)?
     } else {
-        authorize(cwd, trusted)?
+        authorize(cwd, trusted, file)?
         if global_target(cwd, source)? { fail Issue { message: "global target requires --global" } }
     }
 
