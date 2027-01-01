@@ -213,7 +213,7 @@ def check_history(case, fixture, previous):
         if wrote_history(fixture):
             raise CheckError("history was recorded during the disabled-history control")
         return
-    if case.name in ("status-json", "dry-run"):
+    if case.name in ("status-json", "status-100", "pinned-ls-100", "dry-run"):
         if wrote_history(fixture):
             raise CheckError("read-only inspection recorded task history")
         return
@@ -686,10 +686,10 @@ def main():
                 shim.shim_owner = data[side]["binary"]
             for fixture in fixtures[side].values():
                 fixture.release = fixtures[side]["empty"].release
-            status = fixtures[side].get("status-json")
-            if status is not None:
-                # Check each status report against that client's --version.
-                status.status_version = data[side]["version"].split()[-1]
+            for label in ("status-json", "status-100"):
+                if status := fixtures[side].get(label):
+                    # Check each status report against that client's --version.
+                    status.status_version = data[side]["version"].split()[-1]
             if local_install.CASE in cases:
                 fixtures[side]["empty"].install_args = local_install.argv(
                     data[side]["binary"]

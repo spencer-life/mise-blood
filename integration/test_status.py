@@ -216,6 +216,36 @@ class Status(unittest.TestCase):
             },
         )
 
+    def test_locked_slot_skips_unrelated_versions_and_rechecks_markers(self):
+        self.config.write_text('[tools]\nnode="26"\n')
+        self.lock.write_text(LOCK)
+        self.f.install.mkdir(parents=True)
+        # A version pinned by the lock does not need to scan this other slot.
+        (self.f.install.parent / "26.18.0").mkdir()
+        other = self.f.root / "cache/node/26.18.0"
+        other.parent.mkdir(parents=True)
+        other.symlink_to(self.f.root / "outside")
+        self.assertTrue(self.report()["tools"][0]["installed"])
+        marker = self.f.root / "cache/node/26.15.0/postinstall-token"
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+        self.assertFalse(self.report()["tools"][0]["installed"])
+        marker.unlink()
+        self.assertTrue(self.report()["tools"][0]["installed"])
+        marker.parent.rmdir()
+        # Keep the target outside snapshot(), which walks every fixture directory.
+        outside = tempfile.TemporaryDirectory(prefix="mb-status-marker-")
+        self.addCleanup(outside.cleanup)
+        target = Path(outside.name)
+        marker.parent.symlink_to(target, target_is_directory=True)
+        with self.unopened(target):
+            self.invoke("status", "--json", status=1)
+        marker.parent.unlink()
+        self.f.install.rmdir()
+        self.f.install.symlink_to(target, target_is_directory=True)
+        with self.unopened(target):
+            self.assertFalse(self.report()["tools"][0]["installed"])
+
     def test_linked_lock_is_rejected_and_incomplete_slots_are_missing(self):
         self.config.write_text('[tools]\nnode="26"\n')
         other = self.f.root / "external.lock"

@@ -11,19 +11,9 @@ pub struct ToolStatus {
     pub resolved: bool = false,
 }
 
-priv fn status_clean(dirs: Roots, slot: str) -> bool
-    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
-    for base in ["${dirs.state}/incomplete-installs", dirs.cache.clone()] {
-        for marker in ["incomplete", "postinstall-token"] {
-            if mbl.status_stat("$base/$slot/$marker")?.is_some() { return false }
-        }
-    }
-    true
-}
-
-// Only the selected graph slot counts. Use the adjacent, approved lock for
-// its directory label and never read or update the activation cache.
-priv fn status_graph(dirs: Roots, tool: str, bound: Pin, python: str) -> bool
+// A matching lock chooses exactly one slot. Probe that directory directly.
+// Graph labels use the approved adjacent lock, never the activation cache.
+priv fn status_pin(store: mbl.StatusStore, dirs: Roots, tool: str, bound: Pin, python: str) -> bool
     needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     let pin = bound.clone()
     let path = std.mem.take(mut pin.uv_file)
@@ -36,14 +26,12 @@ priv fn status_graph(dirs: Roots, tool: str, bound: Pin, python: str) -> bool
         }
     }
     let label = suffix(pin, dirs, python) ?? return false
-    let slot = "${folder(tool)}/${bound.version}$label"
-    let .Some(info) = mbl.status_stat("${dirs.installs}/$slot")? else { return false }
-    info.kind is .Dir && status_clean(dirs, slot)?
+    mbl.status_installed(store, folder(tool), "${bound.version}$label")?
 }
 
 // Status needs no bin directories, executable lookup, installed-tool
 // metadata or runtime aliases. Ignore linked slots entirely.
-priv fn status_slots(dirs: Roots, name: str) -> Vec<str>
+priv fn status_slots(store: mbl.StatusStore, dirs: Roots, name: str) -> Vec<str>
     needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     let tool = folder(name)
     let path = std.path.join(dirs.installs, tool)
@@ -52,7 +40,7 @@ priv fn status_slots(dirs: Roots, name: str) -> Vec<str>
     let versions: Vec<str> = []
     for entry in mbl.status_list(path)? {
         if !(entry.kind is .Dir) || !asset_label(entry.name) { continue }
-        if status_clean(dirs, "$tool/${entry.name}")? { versions.push(entry.name.clone()) }
+        if mbl.status_clean(store, tool, entry.name)? { versions.push(entry.name.clone()) }
     }
     versions.sort_by { a, b => compare_versions(a, b) }
     versions
@@ -90,6 +78,9 @@ pub fn status_tools(c: Catalog, globals: Vec<str>) -> Vec<ToolStatus>
     let locks: Map<str, Map<str, Vec<Pin>>> = Map.new()
     let rows: Vec<ToolStatus> = []
     let use_lock = use_lockfile(c)?
+    if c.requests.is_empty() { return rows }
+    let store = mbl.open_status_store(dirs.installs, dirs.state, dirs.cache)?
+    defer mbl.close_status_store(move store)
     for name in c.requests.keys_view() {
         let .Some(req) = c.requests.get_view(name) else { continue }
         if req.versions.is_empty() || disabled.contains(name) { continue }
@@ -117,7 +108,8 @@ pub fn status_tools(c: Catalog, globals: Vec<str>) -> Vec<ToolStatus>
                 }
             }
         }
-        let slots = status_slots(dirs, name)?
+        let slots: Vec<str> = []
+        let scanned = false
         for spec in req.versions {
             let row = ToolStatus {
                 name: name.clone(), request: spec.clone(), version: spec.clone(),
@@ -137,9 +129,13 @@ pub fn status_tools(c: Catalog, globals: Vec<str>) -> Vec<ToolStatus>
                 if spec != "system" && pin.is_none() && (invocation_locked(c) || c.locked_roots.contains(lock_scope(owner))) {
                     fail std.sys.io(.Denied, "missing required pin")
                 }
+                if pin.is_none() && spec != "system" && !scanned {
+                    slots = status_slots(store, dirs, name)?
+                    scanned = true
+                }
                 status_version(mut row, spec, pin, slots)?
-                if pin is .Some(bound) && !bound.graph.is_empty() {
-                    row.installed = status_graph(dirs, name, bound, python)?
+                if pin is .Some(bound) && row.version != "system" {
+                    row.installed = status_pin(store, dirs, name, bound, python)?
                 }
             }
             rows.push(row)

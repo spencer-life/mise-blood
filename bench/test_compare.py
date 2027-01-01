@@ -337,6 +337,28 @@ class ComparisonTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 validate(name, fixture, partial, "")
 
+    def test_large_inventory_rejects_newer_releases_and_missing_tools(self):
+        fixture = Fixture(self.root / "many-tools", "inventory")
+        fixture.status_version = "0.1.0"
+        expected = expected_status(fixture)
+        self.assertEqual(len(expected["tools"]), 100)
+        expected["tools"].reverse()
+        validate("status-100", fixture, json.dumps(expected), "")
+        for field, changed in (
+            ("version", "1.110.0"),
+            ("installed", 1),
+            ("source", "wrong"),
+        ):
+            data = expected_status(fixture)
+            data["tools"][88][field] = changed
+            with self.assertRaises(ValueError):
+                validate("status-100", fixture, json.dumps(data), "")
+        with self.assertRaises(ValueError):
+            validate("pinned-ls-100", fixture, "{}", "")
+        (fixture.project / "ran-tool").touch()
+        with self.assertRaises(ValueError):
+            validate("status-100", fixture, json.dumps(expected), "")
+
     def test_status_requires_the_complete_report_without_environment_values(self):
         fixture = Fixture(self.root, "status")
         for release in ("2026.12.19", "0.1.0"):

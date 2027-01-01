@@ -181,6 +181,17 @@ PINS = (
     Pin("aqua:rvben/rumdl", "0.4.5", "0.4.5", "aqua-rvben-rumdl", "rumdl"),
 )
 
+
+def inventory_pin(index):
+    prefix = ("github:example/", "aqua:example/", "cargo:", "npm:")[index % 4]
+    program = f"widget{index:03}"
+    name = prefix + program
+    folder = name.replace(":", "-").replace("/", "-")
+    return Pin(name, "1", f"1.{index}.2", folder, program)
+
+
+INVENTORY = tuple(inventory_pin(i) for i in range(100))
+
 FORMAT_INPUT = '# formatter workload\n[env]\nBENCH_PROFILE= "review"\n' + "".join(
     f'\n[tasks.job-{i:02}]\ndescription="Check {i}"\n'
     'depends=[ "prepare", "build"]\nrun="echo done"\n'
@@ -222,6 +233,18 @@ CASES = [
         "status",
         ("status", "--json"),
         "trusted config, pinned Node, two env names and two visible tasks",
+    ),
+    Case(
+        "status-100",
+        "inventory",
+        ("status", "--json"),
+        "100 locked tools with newer versions installed, two tasks and two env names",
+    ),
+    Case(
+        "pinned-ls-100",
+        "inventory",
+        ("ls", "--current", "--json"),
+        "all current version and installation fields for 100 locked tools",
     ),
     Case(
         "shim-node",
@@ -474,16 +497,26 @@ def script(path, contents):
     path.chmod(0o755)
 
 
-def pinned_project(root, project):
+def pinned_project(root, project, *, inventory=False):
     config = "[tool_config]\nlocked = true\n\n[tools]\n"
     lock = "lockfile_version = 3\n"
-    for pin in PINS:
+    for pin in INVENTORY if inventory else PINS:
         backend = "core:node" if pin.name == "node" else pin.name
         config += f'"{pin.name}" = "{pin.request}"\n'
         lock += (
             f'\n[[tools."{pin.name}"]]\nversion = "{pin.version}"\n'
             f'backend = "{backend}"\nspecifiers = ["{pin.request}"]\n'
         )
+        if inventory:
+            for version in (pin.version, "1.110.0"):
+                script(
+                    pin.installation(root).parent
+                    / version
+                    / ".mise-bins"
+                    / pin.program,
+                    "#!/bin/sh\necho invoked > ran-tool\nexit 1\n",
+                )
+            continue
         script(
             pin.bindir(root) / f"bench-{pin.program}",
             f"""#!/bin/sh
@@ -492,6 +525,11 @@ printf ' <%s>' "$@"
 printf '\\n'
 """,
         )
+    if inventory:
+        config += "\n[env]\n" + STATUS_CONFIG.split("[env]\n", 1)[1]
+        (project / "mise.toml").write_text(config)
+        (project / "mise.lock").write_text(lock)
+        return
     # Without the lock a resolver might pick the newest available 26.x.
     script(
         root / "data/installs/node/26.18.0/bin/bench-node",
@@ -521,6 +559,7 @@ def records():
 class Fixture:
     def __init__(self, root: Path, kind: str):
         self.root = root
+        self.inventory = kind == "inventory"
         self.project = p = root / "project"
         self.install = root / "data" / "installs" / "node" / NODE
         self.stdin = None
@@ -587,6 +626,9 @@ class Fixture:
         elif kind == "usage":
             sample = Path(__file__).resolve().parents[1] / "examples/usage/mise.toml"
             shutil.copyfile(sample, config)
+        elif self.inventory:
+            pinned_project(root, p, inventory=True)
+            self.original = snapshot(self)
         elif kind == "status":
             config.write_text(STATUS_CONFIG)
             (p / "mise.lock").write_text(STATUS_LOCK)
@@ -786,7 +828,7 @@ def check_pinned(name, fixture, stdout, stderr):
         expect(stdout, "")
     elif name == "config-get":
         expect(tomllib.loads(stdout), {pin.name: pin.request for pin in PINS})
-    elif name == "pinned-ls":
+    elif name in ("pinned-ls", "pinned-ls-100"):
         source = {"type": "mise.toml", "path": str(fixture.project / "mise.toml")}
         expected = {
             pin.name: [
@@ -799,9 +841,10 @@ def check_pinned(name, fixture, stdout, stderr):
                     "active": True,
                 }
             ]
-            for pin in PINS
+            for pin in (INVENTORY if fixture.inventory else PINS)
         }
-        expect(json.loads(stdout), expected)
+        rows = json.loads(stdout, object_pairs_hook=status_fields)
+        expect(json.dumps(rows, sort_keys=True), json.dumps(expected, sort_keys=True))
     elif name == "pinned-env":
         bins = ":".join(str(pin.bindir(fixture.root)) for pin in PINS)
         expect(
@@ -846,14 +889,15 @@ def expected_status(fixture):
         "config_files": [{"path": source, "global": False, "loaded": True}],
         "tools": [
             {
-                "name": "node",
-                "request": "26",
-                "version": NODE,
+                "name": pin.name,
+                "request": pin.request,
+                "version": pin.version,
                 "installed": True,
                 "source": source,
                 "global": False,
                 "resolved": True,
             }
+            for pin in (INVENTORY if fixture.inventory else PINS[:1])
         ],
         "tasks": [
             {
@@ -898,12 +942,18 @@ def validate(name: str, fixture: Fixture, stdout: str, stderr: str):
         release_identity(stdout, stderr)
         if fixture.release is not None and fixture.release != stdout:
             raise CheckError("client release changed during comparison")
-    elif name == "status-json":
+    elif name in ("status-json", "status-100"):
         # Preserve boolean types, reject extra fields such as env values and
         # keep the report itself out of failure messages.
         actual = json.loads(stdout, object_pairs_hook=status_fields)
-        report = json.dumps(expected_status(fixture), sort_keys=True)
-        if stderr or json.dumps(actual, sort_keys=True) != report:
+        expected = expected_status(fixture)
+        if fixture.inventory:
+            # Tool order differs across clients. Compare every field by name.
+            for report in (actual, expected):
+                report["tools"].sort(key=lambda item: item["name"])
+        if stderr or json.dumps(actual, sort_keys=True) != json.dumps(
+            expected, sort_keys=True
+        ):
             raise CheckError("unexpected status report or diagnostics")
         expect(snapshot(fixture), fixture.original)
     elif name in ("registry", "registry-json", "search-jq", "backends"):

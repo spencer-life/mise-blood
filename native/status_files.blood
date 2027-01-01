@@ -31,6 +31,89 @@ pub fn status_stat(path: str) -> Option<std.sys.Stat>
     .Some(std.sys.stat_meta(raw))
 }
 
+// Hold the three store roots for one read-only report. Child lookups stay
+// relative to the checked descriptors and never traverse a directory link.
+pub linear struct StatusStore {
+    installs: Option<std.os.DirFd>,
+    pending: Option<std.os.DirFd>,
+    cache: Option<std.os.DirFd>,
+}
+
+priv fn status_root(path: str) -> Option<std.os.DirFd>
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if !std.path.is_abs(path) || !std.path.is_normalized(path) { fail std.sys.io(.Invalid, "status root") }
+    let dir = walk_directory(path, false) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return .None,
+        _ => fail std.sys.io(.Denied, "status store"),
+    }
+    .Some(move dir)
+}
+
+priv fn close_status_root(move root: Option<std.os.DirFd>) needs { std.os.Libc } {
+    if move root is .Some(dir) { std.os.DirFd.close_quiet(move dir) }
+}
+
+pub fn open_status_store(installs_path: str, state_path: str, cache_path: str) -> StatusStore
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let installs = status_root(installs_path)?
+    errdefer close_status_root(move installs)
+    let pending = status_root("$state_path/incomplete-installs")?
+    errdefer close_status_root(move pending)
+    let cache = status_root(cache_path)?
+    StatusStore { installs: move installs, pending: move pending, cache: move cache }
+}
+
+pub fn close_status_store(move store: StatusStore) needs { std.os.Libc } {
+    let StatusStore { installs, pending, cache } = move store
+    close_status_root(move installs)
+    close_status_root(move pending)
+    close_status_root(move cache)
+}
+
+priv fn status_child(dir: std.os.DirFd, name: str) -> Option<std.os.DirFd>
+    needs { std.os.Libc } fails { std.sys.IoError } {
+    let child = state_child(dir, name, false) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return .None,
+        _ => fail std.sys.io(.Denied, "status slot"),
+    }
+    .Some(move child)
+}
+
+priv fn status_marked(root: Option<std.os.DirFd>, tool: str, slot: str) -> bool
+    needs { std.os.Libc } fails { std.sys.IoError } {
+    let .Some(base) = root else { return false }
+    let .Some(folder) = status_child(base, tool)? else { return false }
+    defer std.os.DirFd.close_quiet(move folder)
+    let .Some(dir) = status_child(folder, slot)? else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    for name in ["incomplete", "postinstall-token"] {
+        let _ = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+            std.os.Errno { code } if code == std.os.ENOENT => continue,
+            _ => fail std.sys.io(.Denied, "status marker"),
+        }
+        return true
+    }
+    false
+}
+
+pub fn status_clean(store: StatusStore, tool: str, slot: str) -> bool
+    needs { std.os.Libc } fails { std.sys.IoError } {
+    !status_marked(store.pending, tool, slot)? && !status_marked(store.cache, tool, slot)?
+}
+
+pub fn status_installed(store: StatusStore, tool: str, slot: str) -> bool
+    needs { std.os.Libc } fails { std.sys.IoError } {
+    let .Some(base) = store.installs else { return false }
+    let .Some(dir) = status_child(base, tool)? else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    if slot.is_empty() || slot == "." || slot == ".." || slot.contains("/") { fail std.sys.io(.Invalid, "status slot") }
+    let raw = dir.fstatat(slot, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return false,
+        _ => fail std.sys.io(.Denied, "status slot"),
+    }
+    std.sys.stat_meta(raw).kind is .Dir && status_clean(store, tool, slot)?
+}
+
 pub fn status_list(path: str) -> Vec<std.sys.DirEntry>
     needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     let dir = walk_directory(path, false) ?? fail std.sys.io(.Denied, "status directory")
