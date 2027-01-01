@@ -5,11 +5,11 @@ Each case used ABBA order, piped output and SHA-256 stdout verification. Task hi
 
 | Case | Before (ms) | After (ms) | Ratio |
 | --- | ---: | ---: | ---: |
-| `registry-node` | 4.081 | 0.865 | 4.72× |
-| `registry` | 7.216 | 1.420 | 5.08× |
-| `search-jq` | 5.772 | 1.123 | 5.14× |
-| `list-500` | 25.370 | 1.419 | 17.88× |
-| `hello` | 10.542 | 1.611 | 6.54× |
-| `vars` | 6.817 | 0.974 | 7.00× |
-| `current` | 5.244 | 0.875 | 5.99× |
-| `exec` | 6.100 | 1.334 | 4.57× |
+| `registry-node` | 4.009 | 0.777 | 5.16× |
+| `registry` | 7.244 | 1.421 | 5.10× |
+| `search-jq` | 5.996 | 0.991 | 6.05× |
+| `list-500` | 25.441 | 1.444 | 17.62× |
+| `hello` | 10.491 | 1.585 | 6.62× |
+| `vars` | 6.822 | 0.846 | 8.06× |
+| `current` | 5.313 | 0.879 | 6.04× |
+| `exec` | 6.176 | 1.311 | 4.71× |

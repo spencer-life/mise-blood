@@ -16,38 +16,42 @@ using it in a project that depends on plugins, hooks or sandboxing.
 ## Performance against regular mise
 
 On one Linux x86-64 WSL2 machine, **mise-blood 0.1.0 had a lower median
-runtime than Rust mise 2026.12.19 in all 64 CLI cases**. Short commands,
-tool lookups and large task lists benefited most. Each row shows the median
+runtime than Rust mise 2026.12.19 in all 64 CLI cases**. For 63 cases the
+95% speedup interval was entirely above 1×. Each row shows the median
 elapsed time over 60 pairs of fresh processes. Speedup divides the two
 unrounded medians.
 
 | Operation | mise | mise-blood | Speedup |
 | --- | ---: | ---: | ---: |
-| Start the CLI (`--version`) | 3.83 ms | 0.73 ms | 5.26× |
-| List 1,106 registry entries offline | 7.45 ms | 1.54 ms | 4.85× |
-| Find the active `node` executable | 5.54 ms | 0.98 ms | 5.66× |
-| Prepare `env --json` | 5.88 ms | 1.03 ms | 5.70× |
-| Read the project's `[tools]` table | 4.54 ms | 1.04 ms | 4.35× |
-| Edit an environment value on first use | 7.03 ms | 4.61 ms | 1.53× |
-| Check four installed tools (`install --dry-run`) | 6.04 ms | 1.19 ms | 5.09× |
-| Run a stand-in for Node via `exec` | 6.41 ms | 1.46 ms | 4.40× |
-| List 500 tasks by name | 28.58 ms | 1.60 ms | 17.82× |
-| Run a simple shell task | 11.77 ms | 2.04 ms | 5.78× |
-| Run mise's eight-step benchmark chain | 62.17 ms | 7.67 ms | 8.10× |
-| Check this repo with Ruff and Taplo | 33.01 ms | 18.25 ms | 1.81× |
-| Process 20,000 JSON records as a task | 43.63 ms | 33.69 ms | 1.29× |
-| Process the same records via `exec` | 37.12 ms | 32.23 ms | 1.15× |
+| Start the CLI (`--version`) | 3.73 ms | 0.75 ms | 5.01× |
+| List 1,106 registry entries offline | 7.59 ms | 1.54 ms | 4.93× |
+| Find the active `node` executable | 5.59 ms | 1.04 ms | 5.36× |
+| Prepare `env --json` | 6.10 ms | 1.13 ms | 5.40× |
+| Read the project's `[tools]` table | 4.60 ms | 1.08 ms | 4.25× |
+| Edit an environment value on first use | 7.18 ms | 3.61 ms | 1.99× (inconclusive) |
+| Check four installed tools (`install --dry-run`) | 6.00 ms | 1.17 ms | 5.11× |
+| Run a stand-in for Node via `exec` | 6.50 ms | 1.53 ms | 4.24× |
+| List 500 tasks by name | 28.52 ms | 1.64 ms | 17.39× |
+| Run a simple shell task | 11.75 ms | 2.05 ms | 5.72× |
+| Run mise's eight-step benchmark chain | 63.34 ms | 7.95 ms | 7.97× |
+| Check this repo with Ruff and Taplo | 33.13 ms | 18.47 ms | 1.79× |
+| Process 20,000 JSON records as a task | 44.18 ms | 34.05 ms | 1.30× |
+| Process the same records via `exec` | 37.09 ms | 32.17 ms | 1.15× |
 
+- **Configuration writes were less consistent.** The first-use edit had a
+  lower median, but its 95th percentile rose from 7.73 to 17.43 ms. Its
+  95% speedup interval of 0.71–2.09× includes 1×. See the
+  [storage checks](bench/results/README.md#configuration-writes).
 - **Interactive use.** In [80 live Bash pairs](bench/results/linux-x86_64-wsl2/shell/summary.md),
-  changing projects and refreshing the prompt fell from 6.42 to 2.55 ms.
-  Staying in the same directory saved just 0.10 ms, from 1.68 to 1.58 ms.
+  changing projects and refreshing the prompt fell from 6.36 to 2.56 ms.
+  Staying in the same directory saved just 0.15 ms, from 1.715 to 1.563 ms.
 - **Memory and CPU.** For `env --json`, median peak memory fell from
-  22.24 to 4.76 MiB and median CPU time from 6.81 to 0.97 ms. The
-  stripped executable is 3.50 MiB. The full mise release was 232.28 MiB,
+  22.23 to 4.79 MiB and median CPU time from 7.03 to 1.07 ms. The
+  stripped executable is 3.53 MiB. The full mise release was 232.28 MiB,
   or 184.19 MiB [after stripping symbols](bench/results/linux-x86_64-wsl2/stripped/summary.md).
   The two CLIs have different feature sets.
 - **Local installs.** Verifying and installing a cached 10 KiB test archive
-  took 34.97 ms with mise and 4.98 ms with mise-blood. Rust also created
+  took 36.31 ms with mise and 4.93 ms with mise-blood. Rust also created
   aliases and a shim. Blood read the archive directly and recorded its
   digest. This test excludes downloads.
 - **Work done by other programs.** Python alone took about 31 ms for the
