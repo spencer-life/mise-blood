@@ -23,7 +23,7 @@ priv fn roots() -> Roots needs { std.sys.Env } {
     }
 }
 
-priv fn lock_path(source: str) -> str {
+pub fn lock_path(source: str) -> str {
     let parent = std.path.parent(source) ?? ""
     let file = std.path.file_name(source) ?? ""
     let name = std.text.strip_prefix(file, ".") ?? file.clone()
@@ -79,10 +79,9 @@ priv fn lock_fields_supported(item: toml.Value, revision: i64) -> bool {
 // Parse each lockfile once per invocation and keep only resolution metadata.
 priv fn pins(path: str, dirs: Roots) -> Map<str, Vec<Pin>>
     needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
-    let map: Map<str, Vec<Pin>> = Map.new()
     let info = std.sys.Fs.lstat(path) catch {
         std.sys.IoError { kind, .. } => {
-            if kind is .NotFound { return map }
+            if kind is .NotFound { return Map.new() }
             fail std.sys.io(kind, path)
         },
     }
@@ -91,6 +90,12 @@ priv fn pins(path: str, dirs: Roots) -> Map<str, Vec<Pin>>
         fail std.sys.io(.Denied, path)
     }
     let doc = read_toml(physical)?
+    parse_pins(path, dirs, doc)?
+}
+
+priv fn parse_pins(path: str, dirs: Roots, doc: toml.Value) -> Map<str, Vec<Pin>>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    let map: Map<str, Vec<Pin>> = Map.new()
     let revision = if doc.get("lockfile_version").is_some() { doc.get_int("lockfile_version") ?? -1 } else { 0 }
     if revision < 0 || revision > 8 { fail std.sys.io(.Invalid, path) }
     if revision < 7 && doc.get("native-packages").is_some() { fail std.sys.io(.Invalid, path) }
@@ -466,6 +471,15 @@ priv fn effective_requests(c: Catalog) -> Map<str, Request> needs { std.sys.Env 
     Map.union_with(move out, c.requests.clone()) { move override, move _declared => override }
 }
 
+priv fn use_lockfile(c: Catalog) -> bool needs { std.sys.Env } fails { std.sys.IoError } {
+    let .Some(setting) = std.sys.Env.var_non_empty("MISE_LOCKFILE") else { return c.use_lockfile }
+    match std.text.ascii_lower_str(setting) {
+        "1" | "true" | "yes" | "on" => true
+        "0" | "false" | "no" | "off" => false
+        _ => fail std.sys.io(.Invalid, "invalid MISE_LOCKFILE")
+    }
+}
+
 pub fn resolve(c: Catalog, use_environment: bool = true) -> Resolved needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
     let dirs = roots()
     dirs.trusted = c.trusted_lock_roots.clone()
@@ -486,13 +500,7 @@ pub fn resolve(c: Catalog, use_environment: bool = true) -> Resolved needs { std
     let locks: Map<str, Map<str, Vec<Pin>>> = Map.new()
     let requests = if use_environment { effective_requests(c) } else { c.requests.clone() }
     let locked = invocation_locked(c)
-    let use_lock = if std.sys.Env.var_non_empty("MISE_LOCKFILE") is .Some(setting) {
-        match std.text.ascii_lower_str(setting) {
-            "1" | "true" | "yes" | "on" => true
-            "0" | "false" | "no" | "off" => false
-            _ => fail std.sys.io(.Invalid, "invalid MISE_LOCKFILE")
-        }
-    } else { c.use_lockfile }
+    let use_lock = use_lockfile(c)?
     if !use_lock && (locked || !c.locked_roots.is_empty()) {
         fail std.sys.io(.Invalid, "locked mode requires lockfiles")
     }

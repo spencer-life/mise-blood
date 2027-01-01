@@ -188,6 +188,8 @@ def measure(binary, case, fixtures, *, rss=False, preflight=False):
         else:
             args = case.args
         stdout, stderr, sample = run(binary, args, fixture, rss=rss)
+        if case.name == "status-json" and wrote_history(fixture):
+            raise ValueError("status inspection recorded task history")
         if case.name == "fresh":
             expect(file_state(artifact), original)
         if case.fixture != "history" and (
@@ -590,6 +592,10 @@ def main():
                     fixture.env["MISE_TASK_HISTORY"] = "0"
         for side in SIDES:
             data[side] = describe(binaries[side], fixtures[side]["empty"])
+            status = fixtures[side].get("status-json")
+            if status is not None:
+                # Check each status report against that client's --version.
+                status.status_version = data[side]["version"].split()[-1]
             if local_install.CASE in cases:
                 fixtures[side]["empty"].install_args = local_install.argv(
                     data[side]["binary"]

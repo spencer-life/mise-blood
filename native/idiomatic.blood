@@ -143,25 +143,39 @@ priv fn discover_versions(mut p: Project, project_start: u64)
     let insert_at = project_start
     let gowork = std.sys.Env.var("GOWORK") ?? ""
     let workspace = std.path.is_abs(gowork)
-    for root in p.roots.clone() {
+    // Version files precede each root's project layers. The status report
+    // includes skipped files, so its insertion indexes differ from p.files.
+    let extra: u64 = 0
+    for index in 0..p.roots.len() {
+        let root = p.roots[index].clone()
         if files.contains("go.mod") && gowork != "off" && !workspace {
             let path = std.path.join(root, "go.work")
-            if std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.kind is .File {
+            if p.preview {
+                if status_stat(path)? is .Some(info) && status_review(p, path, false, info).loaded { workspace = true }
+            } else if std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.kind is .File {
                 require_trust(p, path)?
                 workspace = true
             }
         }
         for name in names {
             let path = std.path.join(root, name)
-            if !std.sys.Fs.exists(path)? { continue }
+            if p.preview {
+                let at = p.version_positions.get(index) ?? fail invalid("missing version-file position")
+                let before = p.reported.len()
+                let load = status_source(mut p, path, false, .Some(at + extra))?
+                extra += p.reported.len() - before
+                if !load { continue }
+            } else if !std.sys.Fs.exists(path)? { continue }
             if (p.files.any { f => f.source == path }) { fail invalid("ambiguous version file $path") }
             require_trust(p, path)?
             let physical = std.path.resolve(path)?
             if (std.path.file_name(physical) ?? "") != (std.path.file_name(name) ?? "") {
                 fail invalid("refusing a version-file link with a different filename: $path")
             }
-            let bytes = std.sys.Fs.read_regular_bounded_nofollow(physical, 16 * 1024 * 1024)?
-            let text = bytes.to_str() ?? fail invalid("invalid UTF-8 in $path")
+            let text = if p.preview { status_text(path)? } else {
+                let bytes = std.sys.Fs.read_regular_bounded_nofollow(physical, 16 * 1024 * 1024)?
+                bytes.to_str() ?? fail invalid("invalid UTF-8 in $path")
+            }
             let skip = name == "go.mod" && workspace || name == "go.work" &&
                 (gowork == "off" || std.path.is_abs(gowork) && (std.path.resolve(gowork) ?? "") != physical)
             let .Some(tools) = files.get_view(name) else { continue }

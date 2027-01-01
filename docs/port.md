@@ -300,6 +300,22 @@ SDKMAN aliases, advanced Rust profiles and plugin readers require upstream.
 
 ### Project diagnostics
 
+`status` or `status --json` (`-J`) reports the working directory, CLI version,
+config sources, declared tools, visible tasks, environment names and lockfiles.
+The JSON follows the upstream fields. Sources run from low to high precedence.
+An entry with `loaded: false` explains why it was skipped in `untrusted`.
+Only trusted, regular, single-link inputs are read. Discovery skips directory
+links and can show a lockfile even if the associated config is untrusted.
+Check `tasks_error` before treating an empty task list as authoritative.
+
+This inspection never prompts for approval, evaluates environment values,
+runs a task, fetches releases or updates a cache. It can show private paths
+and task descriptions. It checks local installation slots and matching pins,
+ignoring shell overrides, runtime aliases and linked slots. A range may be
+unresolved offline. Use `which PROGRAM` to confirm the active executable.
+Skipped files yield status 0. Invalid trusted inputs can fail the whole
+inspection with status 1. Unknown command options return 2.
+
 `doctor` (alias `dr`) checks the shell, trusted configuration, environment,
 local tool resolution and selected core executables. It runs no tools and
 makes no network calls. The text and `--json` reports omit local paths,
@@ -580,6 +596,11 @@ Explicit external PATH entries and programs within each PATH directory
 remain part of the code you must review. Use `miseblood untrust`
 or `miseblood trust --untrust DIR` to remove an exact grant. A trusted
 ancestor still applies. Check with `trust --show` after removal.
+
+Use `trust --show --json [DIRECTORY]` without a profile or scope flag to
+read `schema_version` 1, `path`, `source` and the effective `trusted` boolean.
+Read the boolean even when the command succeeds. Both approval states exit
+zero. The JSON flag requires `--show` and can never grant or revoke approval.
 
 miseblood stores directory paths and Linux file identity in
 `~/.local/state/miseblood/trusted.json` by default. The

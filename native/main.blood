@@ -54,6 +54,7 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
     }
     if cli.verb == "capabilities" { print_capabilities(cli.rest)?; return 0 }
     if cli.verb == "dirs" { print_dirs(cli.rest)?; return 0 }
+    if cli.verb == "status" { return status_command(cli)? }
     if cli.verb == "doctor" || cli.verb == "dr" { return doctor(cli)? }
     if cli.verb == "help" {
         output(help_text(cli.help_topic))?

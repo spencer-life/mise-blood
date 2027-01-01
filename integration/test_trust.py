@@ -47,6 +47,44 @@ class Trust(unittest.TestCase):
             self.assertEqual(result.returncode, 1, args)
         return result.stdout
 
+    def test_json_reports_effective_trust_without_mutations(self):
+        def report(**env):
+            return json.loads(self.call("trust", "--show", "--json", **env))
+
+        self.assertEqual(
+            report(),
+            {
+                "schema_version": 1,
+                "path": str(self.project),
+                "trusted": False,
+                "source": "miseblood",
+            },
+        )
+        temporary = report(MISE_TRUSTED_CONFIG_PATHS=str(self.project))
+        self.assertIs(temporary["trusted"], True)
+        self.assertEqual(temporary["source"], "MISEBLOOD_TRUSTED_CONFIG_PATHS")
+        for args in (
+            ("--json",),
+            ("--json", "--json", "--show"),
+            ("--json", "--untrust"),
+            ("--show", "--untrust", "--json"),
+        ):
+            self.assertEqual(self.call("trust", *args, ok=False), "")
+        self.assertFalse(self.saved.exists())
+        self.call("trust")
+        saved = self.saved.read_bytes()
+        self.assertIs(report()["trusted"], True)
+        self.assertIs(report(MISE_TRUSTED_CONFIG_PATHS="")["trusted"], False)
+        self.assertEqual(self.call("untrust", "--json", ok=False), "")
+        self.assertEqual(self.saved.read_bytes(), saved)
+        child = self.project / 'child "project"'
+        child.mkdir()
+        view = json.loads(self.call("trust", "--json", "--show", str(child)))
+        self.assertEqual(view["path"], str(child))
+        self.assertTrue(view["trusted"])
+        self.call("untrust")
+        self.assertIs(report()["trusted"], False)
+
     def test_approve_run_complete_and_revoke(self):
         self.assertTrue(self.call("trust", "--show").startswith("untrusted:"))
         self.call("run", "-q", "probe", ok=False)

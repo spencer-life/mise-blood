@@ -32,6 +32,8 @@ priv struct Book {
     templates: Map<str, Template> = Map.new(),
     excluded: Vec<str> = [],
     visited: u64 = 0,
+    preview: bool = false,
+    skipped: Vec<StatusSource> = [],
 }
 
 priv fn task_label(t: Task) -> str {
@@ -177,8 +179,8 @@ priv fn task_headers(text: str) -> TaskHeaders {
     headers
 }
 
-priv fn script_task(name: str, path: str, root: str, global: bool) -> Task needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
-    let headers = task_headers(text_file(path)?)
+priv fn script_task(name: str, path: str, root: str, global: bool, text: str) -> Task fails { Problem } {
+    let headers = task_headers(text)
     let t = task_spec(name, parsed(headers.config, path)?, root, path, global)?
     t.file = path.clone()
     t.usage = headers.usage
@@ -186,26 +188,36 @@ priv fn script_task(name: str, path: str, root: str, global: bool) -> Task needs
     t
 }
 
-priv fn files_at(mut b: Book, path: str, prefix: str, root: str, global: bool, depth: u64) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+priv fn files_at(mut b: Book, p: Project, path: str, prefix: str, root: str, global: bool, depth: u64)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
     if depth > 64 { fail invalid("task directories nested too deeply under $root") }
-    for entry in std.sys.Fs.list(path)? {
+    let entries = if p.preview { status_list(path)? } else { std.sys.Fs.list(path)? }
+    for entry in entries {
         b.visited += 1
         if b.visited > 100000 { fail invalid("task discovery exceeded 100000 directory entries") }
         if entry.hidden || entry.name.starts_with(".") { continue }
         let child = std.path.join(path, entry.name)
         if excluded(b, child)? { continue }
         let leaf = entry.name.replace(":", "_")
-        if entry.kind is .Dir {
-            files_at(mut b, child, "$prefix$leaf:", root, global, depth + 1)?
+        if p.preview && entry.kind is .Symlink {
+            if status_stat(child)? is .Some(info) { b.skipped.push(status_review(p, child, global, info)) }
+        } else if entry.kind is .Dir {
+            files_at(mut b, p, child, "$prefix$leaf:", root, global, depth + 1)?
         } else if entry.kind is .File {
             // A non-executable must never contribute aliases or dependency edges,
             // including when a caller skips the file by its full task name.
-            if (std.sys.Fs.stat(child)?.mode & 0o111u16) == 0 { continue }
+            if p.preview {
+                let .Some(info) = status_stat(child)? else { continue }
+                if (info.mode & 0o111u16) == 0 { continue }
+                let src = status_review(p, child, global, info)
+                if !src.loaded { b.skipped.push(src); continue }
+            } else if (std.sys.Fs.stat(child)?.mode & 0o111u16) == 0 { continue }
             let short = file_name(leaf)
             let default_file = short == "_default" && !prefix.is_empty()
             let name = if default_file { std.text.strip_suffix(prefix, ":") ?? "" }
                 else { "$prefix$leaf" }
-            let t = with_template(b, script_task(name, child, root, global)?)?
+            let text = if p.preview { status_text(child)? } else { text_file(child)? }
+            let t = with_template(b, script_task(name, child, root, global, text)?)?
             if !default_file && short != leaf {
                 let stem = "$prefix$short"
                 let variants = b.scripts.remove(stem) ?? []
@@ -221,15 +233,29 @@ priv fn include_tasks(mut b: Book, p: Project, root: str, entry: str, global: bo
     needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
     if entry.contains("://") || entry.contains("*") { fail unsupported("task include $entry") }
     let path = std.path.join(root, entry)
-    if !std.sys.Fs.exists(path)? || excluded(b, path)? { return }
-    // Listing reads script headers, so validate linked built-in directories
-    // before walking them, even if no task body will be run.
-    if custom || std.path.resolve(path)? != std.path.normalize(path) { require_trust(p, path)? }
-    let stat = std.sys.Fs.stat(path)?
+    let stat = if p.preview {
+        if path.split("/").contains("..") { fail invalid("parent traversal in task include") }
+        path = std.path.normalize(path)
+        let .Some(info) = status_stat(path)? else { return }
+        if excluded(b, path)? { return }
+        if info.kind is .Dir {
+            if custom && !authorized(p, path)? { fail invalid("untrusted task include") }
+        } else {
+            let src = status_review(p, path, global, info)
+            if !src.loaded { b.skipped.push(src); return }
+        }
+        info
+    } else {
+        if !std.sys.Fs.exists(path)? || excluded(b, path)? { return }
+        // Listing reads script headers, so validate linked built-in directories
+        // before walking them, even if no task body will be run.
+        if custom || std.path.resolve(path)? != std.path.normalize(path) { require_trust(p, path)? }
+        std.sys.Fs.stat(path)?
+    }
     if stat.kind is .Dir {
-        files_at(mut b, path, "", root, global, 0)?
+        files_at(mut b, p, path, "", root, global, 0)?
     } else if stat.kind is .File && path.ends_with(".toml") {
-        let doc = parsed(text_file(path)?, path)?
+        let doc = parsed(if p.preview { status_text(path)? } else { text_file(path)? }, path)?
         let data = doc.get_table("tasks") ?? doc.clone()
         if data is .Table(entries) { insert_tasks(mut b, entries, root, path, global)? }
     } else { fail unsupported("include file $path") }
@@ -293,7 +319,7 @@ priv fn index_scripts(mut b: Book) {
 }
 
 priv fn task_book(p: Project, cli: Cli) -> Book needs { std.sys.Fs, std.sys.Random, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
-    let b = Book { tasks: std.SecureMap.new()?, aliases: std.SecureMap.new()? }
+    let b = Book { tasks: std.SecureMap.new()?, aliases: std.SecureMap.new()?, preview: p.preview }
     if cli.no_config { return b }
     load_exclusions(mut b, p)?
     load_templates(mut b, p)?

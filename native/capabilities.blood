@@ -34,7 +34,9 @@ priv fn capabilities() -> Capabilities {
         examples: [
             example("capabilities --json"),
             example("dirs --json"),
+            example("status --json"),
             example("doctor --json"),
+            example("trust --show --json"),
             example("trust --show"),
             example("config ls --json"),
             example("config get KEY"),

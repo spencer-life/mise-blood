@@ -136,9 +136,18 @@ priv fn change_grant(path: str, remove: bool) -> bool
     true
 }
 
+@derive(std.Json)
+priv struct TrustReport {
+    schema_version: u64 = 1,
+    trusted: bool,
+    path: str,
+    source: str,
+}
+
 priv fn grant_command(cli: Cli) -> u8
     needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { Problem, std.sys.IoError } {
     let show = false
+    let json = false
     let remove = cli.verb == "untrust"
     let requested = ""
     if cli.no_config || cli.global_only || cli.local_only || !cli.profile.is_empty() {
@@ -147,11 +156,13 @@ priv fn grant_command(cli: Cli) -> u8
     for word in cli.rest {
         match word {
             "--show" if !show && !remove => show = true
+            "--json" if !json => json = true
             "--untrust" if !show && !remove => remove = true
             _ if !word.is_empty() && !word.starts_with("-") && requested.is_empty() => requested = word.clone()
-            _ => fail invalid("expected trust [--show|--untrust] [DIRECTORY]")
+            _ => fail invalid("expected trust [--show [--json]|--untrust] [DIRECTORY]")
         }
     }
+    if json && !show { fail invalid("trust --json requires --show") }
     let cwd = std.path.resolve(".")?
     let base = std.path.join(cwd, cli.dir)
     let target = if requested.is_empty() { base.clone() } else { std.path.join(base, requested) }
@@ -172,7 +183,14 @@ priv fn grant_command(cli: Cli) -> u8
             apply_grants(mut p, grants)
         }
         let source = if isolated { "MISEBLOOD_TRUSTED_CONFIG_PATHS" } else { "miseblood" }
-        let visible = if authorized(p, path)? { "trusted" } else { "untrusted" }
+        let trusted = authorized(p, path)?
+        if json {
+            let report = TrustReport { trusted, path: path.clone(), source }
+            output(std.json.encode(report))?
+            output("\n")?
+            return 0
+        }
+        let visible = if trusted { "trusted" } else { "untrusted" }
         output("$visible: $path ($source)\n")?
         return 0
     }

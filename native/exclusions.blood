@@ -8,7 +8,7 @@ priv fn exclude(mut b: Book, root: str, name: str) needs { std.sys.Fs, std.sys.E
         let home = std.sys.Env.var_non_empty("HOME") ?? fail invalid("HOME is unset")
         std.path.join(home, name[2..].clone())
     } else { std.path.join(root, name) }
-    let actual = std.path.resolve(input)?
+    let actual = if b.preview { input.clone() } else { std.path.resolve(input)? }
     b.excluded.push(std.path.normalize(input))
     if actual != input { b.excluded.push(actual) }
 }
@@ -38,6 +38,7 @@ priv fn excluded(b: Book, path: str) -> bool needs { std.sys.Fs } fails { std.sy
     if b.excluded.is_empty() { return false }
     let logical = std.path.normalize(path)
     for base in b.excluded { if below(logical, base) { return true } }
+    if b.preview { return false }
     let actual = std.path.resolve(path)?
     if actual != logical {
         for base in b.excluded { if below(actual, base) { return true } }

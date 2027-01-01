@@ -85,6 +85,8 @@ class Capabilities(unittest.TestCase):
         for form in (
             "capabilities --json",
             "dirs --json",
+            "status --json",
+            "trust --show --json",
             "run --dry-run --json TASK",
             "install --locked --dry-run",
             "use --dry-run --pin TOOL@VERSION",

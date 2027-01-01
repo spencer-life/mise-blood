@@ -69,6 +69,32 @@ with open("records.jsonl", encoding="utf-8") as src:
 NODE = "26.15.0"
 OLD_NODE = "24.13.0"
 NODE_VERSIONS = [f"{major}.{minor}.0" for major in (22, 24, 26) for minor in range(16)]
+STATUS_CONFIG = """[tools]
+node = "26"
+
+[env]
+BENCH_LABEL = "label-for-status"
+BENCH_MODE = "mode-for-status"
+
+[tasks.build]
+description = "Build locally"
+depends = ["lint"]
+run = "echo build >> ran-task"
+
+[tasks.lint]
+description = "Check sources"
+run = "echo lint >> ran-task"
+
+[tasks.internal]
+hide = true
+run = "echo hidden >> ran-task"
+"""
+STATUS_LOCK = f"""lockfile_version = 3
+[[tools.node]]
+version = "{NODE}"
+backend = "core:node"
+specifiers = ["26"]
+"""
 EDIT_SOURCE = f"""# Project tools
 [tools]
 node = "{OLD_NODE}" # keep this note
@@ -191,6 +217,12 @@ PAYLOADS = ("payload", "exec-payload", DIRECT_PAYLOAD.name)
 
 CASES = [
     Case("version", "empty", ("--version",), "one version line"),
+    Case(
+        "status-json",
+        "status",
+        ("status", "--json"),
+        "trusted config, pinned Node, two env names and two visible tasks",
+    ),
     Case("registry-node", "empty", ("registry", "node"), "core:node"),
     Case("registry", "empty", ("registry",), "1,106 registry rows"),
     Case("registry-json", "empty", ("registry", "--json"), "1,106 registry records"),
@@ -547,6 +579,17 @@ class Fixture:
         elif kind == "usage":
             sample = Path(__file__).resolve().parents[1] / "examples/usage/mise.toml"
             shutil.copyfile(sample, config)
+        elif kind == "status":
+            config.write_text(STATUS_CONFIG)
+            (p / "mise.lock").write_text(STATUS_LOCK)
+            # An unlocked resolver would select the newer 26.x. Neither
+            # the tools nor the task bodies should run during inspection.
+            for version in (NODE, "26.18.0"):
+                script(
+                    self.install.parent / version / "bin/node",
+                    '#!/bin/sh\necho tool >> "${0%/*}/ran-tool"\nexit 99\n',
+                )
+            self.original = snapshot(self)
         elif kind == "history":
             self.expected = history_rows(root, p)
             config.write_text(
@@ -757,6 +800,54 @@ def check_pinned(name, fixture, stdout, stderr):
     expect(snapshot(fixture), fixture.original)
 
 
+def expected_status(fixture):
+    source = str(fixture.project / "mise.toml")
+    declarations = tomllib.loads(STATUS_CONFIG)
+    return {
+        "version": fixture.status_version,
+        "cwd": str(fixture.project),
+        "config_files": [{"path": source, "global": False, "loaded": True}],
+        "tools": [
+            {
+                "name": "node",
+                "request": "26",
+                "version": NODE,
+                "installed": True,
+                "source": source,
+                "global": False,
+                "resolved": True,
+            }
+        ],
+        "tasks": [
+            {
+                "name": name,
+                "description": task["description"],
+                "source": source,
+                "global": False,
+            }
+            for name, task in declarations["tasks"].items()
+            if not task.get("hide")
+        ],
+        "env": {
+            "names": list(declarations["env"]),
+            "required": [],
+            "files": [],
+            "scripts": [],
+            "paths": [],
+            "venvs": [],
+            "modules": [],
+        },
+        "lockfiles": [str(fixture.project / "mise.lock")],
+    }
+
+
+def status_fields(pairs):
+    fields = dict(pairs)
+    if len(pairs) != len(fields):
+        raise ValueError("repeated status field")
+    return fields
+
+
 def validate(name: str, fixture: Fixture, stdout: str, stderr: str):
     p = fixture.project
     if name in ("outdated-json", "upgrade-preview"):
@@ -767,6 +858,14 @@ def validate(name: str, fixture: Fixture, stdout: str, stderr: str):
     if name == "version":
         if len(stdout.splitlines()) != 1 or not re.search(r"\d+\.\d+", stdout):
             raise ValueError("expected one line with a version number")
+    elif name == "status-json":
+        # Preserve boolean types, reject extra fields such as env values and
+        # keep the report itself out of failure messages.
+        actual = json.loads(stdout, object_pairs_hook=status_fields)
+        report = json.dumps(expected_status(fixture), sort_keys=True)
+        if stderr or json.dumps(actual, sort_keys=True) != report:
+            raise ValueError("unexpected status report or diagnostics")
+        expect(snapshot(fixture), fixture.original)
     elif name in ("registry", "registry-json", "search-jq", "backends"):
         # Compare the entire v2026.12.19 Linux x64 output, including order.
         expected = {

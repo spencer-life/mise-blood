@@ -277,7 +277,8 @@ class ShellCompletion(unittest.TestCase):
             "dr env e exec x fmt help "
             "hook-env install i latest link ln list ls list-all list-remote ls-remote "
             "outdated up upgrade registry run r search set settings shell sh "
-            "tasks task tool unuse unset use vars version where which x".split()
+            "status tasks task tool trust untrust unuse unset use vars "
+            "version where which x".split()
         )
         self.assertLessEqual(expected, set(self.matches("", MISE_NO_CONFIG="1")))
         self.config.write_text("[malformed")
@@ -311,6 +312,8 @@ class ShellCompletion(unittest.TestCase):
             ("activate --s", "--shims"),
             ("shell --u", "--unset"),
             ("sh --a", "--all"),
+            ("status --j", "--json"),
+            ("trust --j", "--json"),
             ("doctor --j", "--json"),
             ("bin-paths --b", "--bin-names"),
             ("ls --mis", "--missing"),

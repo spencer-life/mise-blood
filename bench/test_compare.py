@@ -19,6 +19,7 @@ from workloads import (
     OLD_NODE,
     Fixture,
     check_edit,
+    expected_status,
     script,
     validate,
 )
@@ -194,6 +195,62 @@ class ComparisonTests(unittest.TestCase):
             fixture = Fixture(self.root / kind, kind)
             with self.subTest(name=name), self.assertRaises(ValueError):
                 validate(name, fixture, partial, "")
+
+    def test_status_requires_the_complete_report_without_environment_values(self):
+        fixture = Fixture(self.root, "status")
+        for release in ("2026.12.19", "0.1.0"):
+            fixture.status_version = release
+            valid = json.dumps(expected_status(fixture), sort_keys=True)
+            validate("status-json", fixture, valid, "")
+        for path, wrong in (
+            (("version",), "2026.12.19"),
+            (("config_files", 0, "loaded"), False),
+            (("tools", 0, "version"), "26.18.0"),
+            (("tools", 0, "resolved"), 1),
+            (("tools", 0, "installed"), False),
+            (("env", "names"), ["BENCH_MODE"]),
+            (("env", "values"), ["mode-for-status"]),
+            (("tasks", 0, "name"), "internal"),
+            (("tasks", 1, "source"), "other.toml"),
+            (("tasks_error",), "unexpected"),
+            (("lockfiles",), []),
+        ):
+            changed = json.loads(valid)
+            field = changed
+            for key in path[:-1]:
+                field = field[key]
+            field[path[-1]] = wrong
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                validate("status-json", fixture, json.dumps(changed), "")
+        with self.assertRaisesRegex(ValueError, "repeated"):
+            validate(
+                "status-json", fixture, '{"env":"mode-for-status",' + valid[1:], ""
+            )
+        with self.assertRaises(ValueError):
+            validate("status-json", fixture, valid, "warning")
+
+    def test_status_rejects_task_history_and_executed_scripts_even_during_rss(self):
+        case = next(c for c in CASES if c.label == "status-json")
+        fixtures = compare.case_projects(self.root, [case])
+        fixture = fixtures[case.label]
+        fixture.status_version = "0.1.0"
+        output = json.dumps(expected_status(fixture))
+        for suffix in (
+            "project/ran-task",
+            f"data/installs/node/{NODE}/bin/ran-tool",
+            "state/task-history/run.json",
+            "state/miseblood/task-history/run.json",
+        ):
+            marker = fixture.root / suffix
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.touch()
+            with (
+                self.subTest(suffix=suffix),
+                patch.object(compare, "run", return_value=(output, "", 1234)),
+                self.assertRaises(ValueError),
+            ):
+                compare.measure("cli", case, fixtures, rss=True)
+            marker.unlink()
 
     def test_first_use_never_inherits_state_even_during_warmups_and_rss(self):
         case = next(c for c in CASES if c.label == "cold-pinned-env")

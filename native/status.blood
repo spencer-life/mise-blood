@@ -1,0 +1,194 @@
+namespace mbl
+
+@derive(std.Json)
+priv struct StatusTask {
+    name: str,
+    description: str,
+    source: str,
+    global: bool,
+}
+
+@derive(std.Json)
+priv struct StatusEnv {
+    names: Vec<str> = [],
+    required: Vec<str> = [],
+    files: Vec<str> = [],
+    scripts: Vec<str> = [],
+    paths: Vec<str> = [],
+    venvs: Vec<str> = [],
+    modules: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct StatusReport {
+    version: str = CLI_VERSION,
+    cwd: str,
+    config_files: Vec<StatusSource> = [],
+    tools: Vec<mbl.tools.ToolStatus> = [],
+    tasks: Vec<StatusTask> = [],
+    @std.Json(omit_empty)
+    tasks_error: str = "",
+    env: StatusEnv = StatusEnv {},
+    lockfiles: Vec<str> = [],
+}
+
+priv fn status_paths(mut list: Vec<str>, value: toml.Value) fails { Problem } {
+    for path in as_list(value, "environment path")? {
+        if !list.contains(path) { list.push(path.clone()) }
+    }
+}
+
+// Inspect declarations only. In particular, never call project_env, render
+// templates, load dotenv files, evaluate a hook or test a required value.
+priv fn status_environment(mut env: StatusEnv, value: toml.Value) fails { Problem } {
+    let .Table(entries) = value else { fail invalid("expected an environment table") }
+    for e in entries {
+        if e.key == "_" || e.key == "mise" {
+            let .Table(fields) = e.value else { fail invalid("expected environment directives") }
+            for field in fields {
+                match field.key {
+                    "file" => status_paths(mut env.files, field.value)?
+                    "path" => status_paths(mut env.paths, field.value)?
+                    "source" => status_paths(mut env.scripts, field.value)?
+                    "python" if field.value.get("venv").is_some() => {
+                        let v = field.value.get("venv") ?? continue
+                        if v.get_str("path") is .Some(path) { status_paths(mut env.venvs, .Str(path))? }
+                        else { status_paths(mut env.venvs, v)? }
+                    }
+                    _ => if !env.modules.contains(field.key) { env.modules.push(field.key.clone()) }
+                }
+            }
+        } else if e.value is .Bool(false) {
+            env.names = env.names.filter { key => key != e.key }
+        } else if e.value.get_bool("required") ?? false {
+            if !env.required.contains(e.key) { env.required.push(e.key.clone()) }
+        } else if !env.names.contains(e.key) {
+            env.names.push(e.key.clone())
+        }
+    }
+}
+
+priv fn status_report(cli: Cli) -> StatusReport
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let p = discover(cli)?
+    check_policy(p)?
+    let report = StatusReport { cwd: p.cwd.clone() }
+    if cli.no_config { return report }
+    let globals: Vec<str> = []
+    for src in p.reported {
+        if (cli.global_only && !src.global) || (cli.local_only && src.global) { continue }
+        report.config_files.push(src.clone())
+        if src.global { globals.push(src.path.clone()); continue }
+        let lock = mbl.tools.lock_path(src.path)
+        if !report.lockfiles.contains(lock) && status_stat(lock)? is .Some(info) && info.kind is .File {
+            report.lockfiles.push(lock)
+        }
+    }
+    if !cli.no_env {
+        for f in p.files {
+            if f.doc.get("env_file") is .Some(files) { status_paths(mut report.env.files, files)? }
+            let .Some(env) = f.doc.get("env") else { continue }
+            if env is .Array(parts) { for part in parts { status_environment(mut report.env, part)? } }
+            else { status_environment(mut report.env, env)? }
+        }
+    }
+    report.tools = mbl.tools.status_tools(tool_catalog(p)?, globals)?
+    let b = task_book(p, cli) catch {
+        Problem { .. } | std.sys.IoError { .. } => {
+            report.tasks_error = "Could not list tasks. Check local declarations, permissions and includes."
+            return report
+        }
+    }
+    for src in b.skipped { report.config_files.push(src.clone()) }
+    let names = b.tasks.keys_view().to_vec()
+    names.sort()
+    for key in names {
+        let .Some(t) = b.tasks.get_view(key) else { continue }
+        if t.hidden { continue }
+        report.tasks.push(StatusTask {
+            name: task_label(t), description: t.description.clone(), source: t.source.clone(), global: t.global,
+        })
+    }
+    report
+}
+
+priv fn status_summary(r: StatusReport) -> str {
+    let text = "miseblood ${r.version} in ${std.text.escape_term_hazards(r.cwd)}\n\nConfig files\n"
+    if r.config_files.is_empty() { text.push("  none\n") }
+    for src in r.config_files {
+        text.push("  ${std.text.escape_term_hazards(src.path)}")
+        if src.global { text.push(" (global)") }
+        if !src.loaded { text.push("  skipped, ${src.untrusted}") }
+        text.push("\n")
+    }
+    text.push("\nTools\n")
+    if r.tools.is_empty() { text.push("  none\n") }
+    for t in r.tools {
+        let state = if !t.resolved { "unresolved offline" } else if t.installed { "installed" } else { "missing" }
+        let version = if t.version == t.request { t.version.clone() } else { "${t.version} (requested ${t.request})" }
+        text.push("  ${std.text.escape_term_hazards(t.name)}  ${std.text.escape_term_hazards(version)}  $state\n")
+    }
+    text.push("\nTasks\n")
+    if !r.tasks_error.is_empty() { text.push("  ${r.tasks_error}\n") }
+    else if r.tasks.is_empty() { text.push("  none\n") }
+    for task in r.tasks {
+        text.push("  ${std.text.escape_term_hazards(task.name)}")
+        let description = task.description.lines().get(0) ?? ""
+        if !description.is_empty() { text.push("  ${std.text.escape_term_hazards(description)}") }
+        text.push("\n")
+    }
+    text.push("\nEnvironment (names only)\n")
+    let env = r.env.clone()
+    let empty = true
+    for (label, entries) in [("sets", env.names), ("requires", env.required), ("loads", env.files),
+        ("sources", env.scripts), ("adds to PATH", env.paths), ("venv", env.venvs), ("plugins", env.modules)] {
+        if entries.is_empty() { continue }
+        empty = false
+        text.push("  $label  ${std.text.escape_term_hazards(std.text.join(entries, ", "))}\n")
+    }
+    if empty { text.push("  none\n") }
+    text.push("\nLockfiles\n")
+    if r.lockfiles.is_empty() { text.push("  none\n") }
+    for path in r.lockfiles { text.push("  ${std.text.escape_term_hazards(path)}\n") }
+    text
+}
+
+priv fn status_command(cli: Cli) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc, std.sys.Stdio } fails { std.sys.IoError } {
+    if !cli.rest.is_empty() && cli.rest != ["--json"] && cli.rest != ["-J"] {
+        std.sys.Stdio.eprintln("usage: miseblood status [--json|-J]")
+        return 2
+    }
+    let report = status_report(cli) catch {
+        Problem { message } if message.ends_with(": invalid TOML") => {
+            std.sys.Stdio.eprintln("miseblood: invalid TOML in a trusted configuration file")
+            return 1
+        }
+        Problem { .. } | std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("miseblood: cannot safely inspect this project. Check configuration, tool requests, locks and directory access.")
+            return 1
+        }
+    }
+    if cli.rest.is_empty() { output(status_summary(report))? }
+    else { output(std.json.encode_pretty(report))?; output("\n")? }
+    0
+}
+
+test "status retains only environment declarations, order and removal" {
+    let declarations = parsed("A='private'\nB={required=true}\nC={default='private'}\n_.file=['.env','.env']", "test")?
+    let env = StatusEnv {}
+    status_environment(mut env, declarations)?
+    status_environment(mut env, parsed("A=false\nC='private'\nD=true", "test")?)?
+    assert env.names == ["C", "D"] && env.required == ["B"]
+    assert env.files == [".env"] && !std.json.encode(env).contains("private")
+}
+
+test "status omits optional JSON fields and escapes human output" {
+    let report = StatusReport { cwd: "/test" }
+    report.config_files.push(StatusSource { path: "/test/mise.toml", global: false, loaded: true })
+    report.tasks.push(StatusTask { name: "hello\x1b[2J", source: "source", description: "π\nlater", global: false })
+    let json = std.json.encode(report)
+    assert !json.contains("untrusted") && !json.contains("tasks_error")
+    let text = status_summary(report)
+    assert !text.contains("\x1b") && text.contains("π") && !text.contains("later")
+}

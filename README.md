@@ -127,11 +127,18 @@ archive includes the same skill. Copy `skills/miseblood/` into `$CODEX_HOME/skil
 
 ```sh
 miseblood capabilities --json
+miseblood status --json
+miseblood trust --show --json
 miseblood dirs --json
 miseblood doctor --json
 miseblood tasks --name-only
 miseblood run --dry-run --json build
 ```
+
+Check `status` for skipped configuration files and `trust --show` for the
+`trusted` boolean. The overview reads trusted declarations offline and lists
+environment names without evaluating their values. Paths and task descriptions
+can still be private.
 
 Replace `build` with a task in a reviewed project. The preview shows the
 dependencies and runtime checks. It omits commands, argument values and
@@ -184,9 +191,9 @@ state under `build/`, separate from your usual tools.
 | Preview updates | `outdated --json`, `outdated --installed`, `upgrade --dry-run` |
 | Select installed tools | `current`, `ls --current --json`, `tool node --json`, `which python`, `bin-paths` |
 | Update a project | `use node@26`, `use --pin node@26`, `unuse --no-prune node`, `config set env.MODE dev` |
-| Review project trust | `trust --show`, `trust DIR`, `untrust DIR` |
+| Review project trust | `trust --show --json`, `trust DIR`, `untrust DIR` |
 | Inspect commands and dependencies | `capabilities --json`, `run --dry-run --json build` |
-| Diagnose a project | `dirs --json`, `doctor`, `doctor --json` |
+| Diagnose a project | `status --json`, `dirs --json`, `doctor`, `doctor --json` |
 | Edit [local settings](docs/settings.md) | `settings get jobs`, `settings set --local pin true`, `settings unset --local pin` |
 | Inspect configuration | `config ls --json`, `vars --json`, `settings ls --local --json`, `fmt --check` |
 | Run in a project environment | `-E test env --dotenv`, `exec -- python -V`, `exec node@26 -- node -v` |

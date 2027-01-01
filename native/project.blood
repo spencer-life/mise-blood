@@ -20,6 +20,9 @@ priv struct Project {
     unfiltered: Vec<Layer> = [],
     config_dir: str,
     global_dirs: Vec<str> = [],
+    preview: bool = false,
+    reported: Vec<StatusSource> = [],
+    version_positions: Vec<u64> = [],
 }
 
 // Task selection filters definitions, not the precedence of settings. Keep
@@ -64,14 +67,18 @@ priv fn require_trust(p: Project, file: str) needs { std.sys.Fs, std.sys.Env, st
 }
 
 priv fn add_source(mut p: Project, path: str, root: str, global: bool, asdf: bool) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, Problem } {
-    if !std.sys.Fs.exists(path)? { return }
+    if p.preview {
+        if !status_source(mut p, path, global)? { return }
+    } else if !std.sys.Fs.exists(path)? { return }
     for prev in p.files {
         if prev.source == path { return }
     }
-    let physical = std.path.resolve(path)?
-    if physical != path { require_trust(p, path)? }
-    if !(std.sys.Fs.stat(physical)?.kind is .File) { fail invalid("expected a regular file at $path") }
-    let text = text_file(physical)?
+    let text = if p.preview { status_text(path)? } else {
+        let physical = std.path.resolve(path)?
+        if physical != path { require_trust(p, path)? }
+        if !(std.sys.Fs.stat(physical)?.kind is .File) { fail invalid("expected a regular file at $path") }
+        text_file(physical)?
+    }
     let doc: toml.Value = if asdf { .Table([]) } else { parsed(text, path)? }
     p.files.push(Layer {
         source: path.clone(), root: root.clone(), global, doc,
@@ -90,12 +97,22 @@ priv fn suffixes(profiles: Vec<str>) -> Vec<str> {
 }
 
 priv fn fragments(mut p: Project, dir: str, root: str, global: bool, suffix: str) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, Problem } {
-    if !std.sys.Fs.exists(dir)? { return }
-    let path = std.path.resolve(dir)?
-    if !(std.sys.Fs.stat(path)?.kind is .Dir) { return }
+    let entries = if p.preview {
+        let .Some(info) = status_stat(dir)? else { return }
+        if !(info.kind is .Dir) {
+            if info.kind is .Symlink { let _ = status_source(mut p, dir, global)? }
+            return
+        }
+        status_list(dir)?
+    } else {
+        if !std.sys.Fs.exists(dir)? { return }
+        let path = std.path.resolve(dir)?
+        if !(std.sys.Fs.stat(path)?.kind is .Dir) { return }
+        std.sys.Fs.list(path)?
+    }
     let files: Vec<str> = []
     let folders: Vec<str> = []
-    for entry in std.sys.Fs.list(path)? {
+    for entry in entries {
         if entry.hidden || entry.name.starts_with(".") { continue }
         if entry.kind is .Dir || entry.kind is .Symlink && !entry.name.ends_with(".toml") {
             folders.push(entry.name.clone())
@@ -154,8 +171,9 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env, std.os.Li
     if flag_env("MISE_AUTO_ENV")? { fail invalid("automatic platform profiles require upstream mise") }
     let home = std.sys.Env.var_non_empty("HOME") ?? ""
     let config_dir = mbl.layout.config_dir()
-    let config_dir_abs = std.path.resolve(config_dir)?
-    let p = Project { cwd: cwd.clone(), config_dir: config_dir_abs.clone() }
+    let preview = cli.verb == "status"
+    let config_dir_abs = if preview { std.path.normalize(config_dir) } else { std.path.resolve(config_dir)? }
+    let p = Project { cwd: cwd.clone(), config_dir: config_dir_abs.clone(), preview }
     let separate = !mbl.layout.shared()
     if separate {
         // Never load a global file again as a project under HOME/.config.
@@ -175,6 +193,7 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env, std.os.Li
     let sys_dir = mbl.layout.value("MISE_SYSTEM_CONFIG_DIR") ??
         mbl.layout.value("MISE_SYSTEM_DIR") ?? "/etc/${mbl.layout.namespace_dir()}"
     for path in ["$sys_dir/miserc.toml", "$config_dir_abs/miserc.toml"] {
+        if preview && !status_source(mut p, path, true)? { continue }
         reject_rc(path)?
     }
     let system = mbl.layout.value("MISE_SYSTEM_CONFIG_FILE")
@@ -197,6 +216,7 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env, std.os.Li
         while !ceiling.contains(dir) {
             if separate && dir == home { break }
             for name in [".miserc.local.toml", ".miserc.toml", ".config/miserc.toml"] {
+                if preview && !status_source(mut p, std.path.join(dir, name), false)? { continue }
                 reject_rc(std.path.join(dir, name))?
             }
             if !p.global_dirs.contains(dir) { p.roots.push(dir.clone()) }
@@ -207,6 +227,7 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env, std.os.Li
         p.roots.reverse()
         let custom = std.sys.Env.var_non_empty("MISE_OVERRIDE_CONFIG_FILENAMES")
         for root in p.roots.clone() {
+            if preview { p.version_positions.push(p.reported.len()) }
             let versions = std.sys.Env.var_non_empty("MISE_OVERRIDE_TOOL_VERSIONS_FILENAMES") ?? ".tool-versions"
             for file in versions.split(":") {
                 if !file.is_empty() { add_source(mut p, std.path.join(root, file), root, false, true)? }

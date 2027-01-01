@@ -24,6 +24,7 @@ Projects and shells
   completion                      Print Bash or Zsh completion code
   capabilities                    List CLI operations and possible effects
   dirs                            Show configuration and storage directories
+  status                          Inspect project files, tools, tasks and environment names
   doctor                          Diagnose shell, trust and tool problems
 
 Tasks
@@ -157,12 +158,12 @@ upgrade --dry-run [TOOL ...] [--bump] [--pin] [--no-prune]
 Preview updates only. Use --dry-run-code to report pending changes by exit code.
 """
         "trust" | "untrust" => """
-trust [--show | --untrust] [DIRECTORY]
+trust [--show [--json] | --untrust] [DIRECTORY]
 Review the entire directory before granting approval. A grant covers all
 descendants and future changes. The default directory is the current one.
 
-  trust --show [DIRECTORY]   Inspect effective approval
-  untrust [DIRECTORY]        Remove an exact saved approval
+  trust --show [--json] [DIRECTORY]   Inspect effective approval
+  untrust [DIRECTORY]                 Remove an exact saved approval
 
 A trusted parent still applies. MISEBLOOD_TRUSTED_CONFIG_PATHS replaces all saved
 approvals for the current process. Rust mise trust records remain separate.
@@ -235,6 +236,12 @@ effects. Reads no project files. Replace uppercase placeholders with
 individual arguments. An empty effects list describes an inspection.
 """
         "dirs" => "dirs [--json]\nShow storage roots without reading project configuration or creating files.\n"
+        "status" => """
+status [--json|-J]
+Inspect trusted project declarations offline. Review skipped files and
+tasks_error before relying on the results. Paths and descriptions can be
+private. No environment values are evaluated and no task runs.
+"""
         "doctor" | "dr" => "doctor [--json]\nCheck the shell, configuration and installed tools without running them.\n"
         "version" => "version\nPrint the Blood CLI version and Rust compatibility target.\n"
         _ => return HELP
