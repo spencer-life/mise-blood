@@ -21,7 +21,7 @@ priv struct ArtifactRow {
 
 priv fn artifact_rows(base: str, identity: str, move listing: ArtifactListing, clear: bool) -> ArtifactListing
     needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError, Problem } {
-    let dir = artifact_bucket(base, identity, false) catch {
+    let dir = artifact_bucket(base, identity, false, clear) catch {
         std.os.Errno { code } if code == std.os.ENOENT => return listing,
         _ => fail invalid("cannot safely open the task artifact cache"),
     }
@@ -75,17 +75,10 @@ priv fn artifact_rows(base: str, identity: str, move listing: ArtifactListing, c
     listing
 }
 
-priv fn task_cache_command(p: Project, cli: Cli, clear: bool) -> u8
+priv fn task_cache_command(p: Project, cli: Cli, opts: CacheOptions, pattern: str) -> u8
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Random, std.os.Libc } fails { std.sys.IoError, Problem } {
     task_experimental(p, "task artifact caching")?
-    let json = false
-    let pattern = ""
-    for arg in cli.rest {
-        if arg == "--json" || arg == "-J" { json = true; continue }
-        if !pattern.is_empty() || arg.starts_with("-") { fail invalid("expected one cache task selector") }
-        pattern = arg.clone()
-    }
-    if pattern.is_empty() { fail invalid("missing cache task selector") }
+    let clear = opts.action == "clear"
     let b = task_book(p, cli)?
     let base = artifact_root()?
     let names = expand_names(b, pattern)?
@@ -109,15 +102,20 @@ priv fn task_cache_command(p: Project, cli: Cli, clear: bool) -> u8
     for i in 0..names.len() {
         let .Some(t) = b.tasks.get_view(names[i]) else { fail invalid("unknown task") }
         let row = ArtifactListing { task: task_label(t), root: targets[i].clone() }
-        let report = artifact_rows(base, artifact_identity(t, targets[i]), row, clear)?
+        let report = artifact_rows(base, artifact_identity(t, targets[i]), row, clear && !opts.dry)?
         count += report.entries.len()
         for item in report.entries { size += item.size_bytes }
         labels.push(std.text.escape_term_hazards(report.task))
         reports.push(report)
     }
     let tasks = std.text.join(labels, ", ")
-    if json { output(std.json.encode_pretty(reports))?; output("\n")? }
-    else if clear { std.sys.Stdio.eprintln("miseblood task cache cleared for $tasks: $count entries, $size B") }
+    if opts.json { output(std.json.encode_pretty(reports))?; output("\n")? }
+    else if clear {
+        if !opts.quiet {
+            let action = if opts.dry { "would clear" } else { "cleared" }
+            std.sys.Stdio.eprintln("miseblood $action task cache for $tasks: $count entries, $size B")
+        }
+    }
     else if count == 0 { output("No artifact cache entries for $tasks\n")? }
     else {
         output("Task  Key  Current  Size  Restored  Time Saved  Last Accessed  Outputs\n")?
@@ -134,23 +132,23 @@ priv fn task_cache_command(p: Project, cli: Cli, clear: bool) -> u8
 
 // A full cache clear is still restricted to valid, private miseblood
 // artifacts. Keep unrecognized entries and foreign files untouched.
-priv fn task_cache_clear_all() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
-    fails { std.sys.IoError, Problem } {
+priv fn task_cache_clear_all(opts: CacheOptions, mut report: CacheReport)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, Problem } {
     let base = artifact_root()?
-    let dir = walk_directory(base, false) catch {
-        std.os.Errno { code } if code == std.os.ENOENT => return 0,
+    let dir = store_directory(base, !opts.dry) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return,
         _ => fail invalid("cannot safely open artifact store"),
     }
     defer std.os.DirFd.close_quiet(move dir)
-    check_artifact_dir(dir, true) ?? fail invalid("unsafe permissions on artifact store")
-    let path = "/proc/self/fd/${dir.borrow().raw_fd()}"
-    let listing = std.sys.Fs.list_lossless(path)?
-    let count: u64 = 0
-    for file in listing.entries {
+    let listing = dir.list_dir() ?? fail invalid("cannot read artifact store")
+    for file in listing {
         if !artifact_key_valid(file.name) { continue }
-        let report = artifact_rows(base, file.name, ArtifactListing { task: "", root: "" }, true)?
-        count += report.entries.len()
+        check_artifact_dir(dir, true) ?? fail invalid("unsafe permissions on artifact store")
+        let bucket = artifact_rows(base, file.name, ArtifactListing { task: "", root: "" }, !opts.dry)?
+        for entry in bucket.entries {
+            report.files += 1
+            report.bytes += entry.size_bytes
+            if opts.json || opts.verbose { report.paths.push("miseblood-artifacts-v1/${file.name}/${entry.key}.json") }
+        }
     }
-    if count != 0 { std.sys.Stdio.eprintln("miseblood cleared $count task cache entries") }
-    0
 }

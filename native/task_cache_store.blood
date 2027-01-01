@@ -41,10 +41,10 @@ priv fn check_artifact_dir(dir: std.os.DirFd, private: bool)
     }
 }
 
-priv fn artifact_bucket(root: str, identity: str, create: bool) -> std.os.DirFd
+priv fn artifact_bucket(root: str, identity: str, create: bool, writing: bool = false) -> std.os.DirFd
     needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
     let base = std.path.parent(root) ?? fail std.os.Errno { code: std.os.EINVAL }
-    let parent = walk_directory(base, create)?
+    let parent = if create { walk_directory(base, true)? } else { store_directory(base, writing)? }
     defer std.os.DirFd.close_quiet(move parent)
     check_artifact_dir(parent, false)?
     let cache = state_child(parent, "miseblood-artifacts-v1", create)?

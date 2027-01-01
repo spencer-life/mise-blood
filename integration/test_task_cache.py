@@ -118,6 +118,10 @@ run="echo check"
         ]
         neighbor = entry.parent / "keep"
         neighbor.write_text("unrelated")
+        before = self.entries()
+        dry = self.call("cache", "clear", "--task=b", "--dry-run", "-J")
+        self.assertEqual(json.loads(dry.stdout)[0]["entries"], before)
+        self.assertEqual(self.entries(), before)
         self.call("cache", "clear", "--task", "b")
         self.assertEqual(self.entries(), [])
         self.assertEqual(len(self.entries("check")), 1)
@@ -226,7 +230,35 @@ run=[
         self.assertEqual(len(self.entries()), 2)
         unknown = self.cache / "keep"
         unknown.write_text("unrelated")
-        self.call("cache", "clear")
+        env = {
+            f"MISEBLOOD_{key}_DIR": self.env[f"MISE_{key}_DIR"]
+            for key in ("DATA", "STATE", "CACHE")
+        }
+        env.update({f"MISE_{key}_DIR": None for key in ("DATA", "STATE", "CACHE")})
+        for malformed in (
+            ("--task",),
+            ("--task=",),
+            ("--task", "--json"),
+            ("--task=b", "node"),
+            ("--task", "b", "--outdate"),
+            ("--task=b", "--task=b"),
+        ):
+            self.call("cache", "clear", *malformed, status=None, **env)
+        for other in (("clear", "node"), ("clear", "--outdate"), ("prune",)):
+            self.call("cache", *other, **env)
+        dry = json.loads(self.call("cache", "clear", "--dry-run", "-J", **env).stdout)
+        self.assertTrue(dry["dry_run"])
+        self.assertEqual(len(self.entries()), 2)
+        paths = sorted(
+            str(p.relative_to(self.cache.parent)) for p in self.cache.rglob("*.json")
+        )
+        self.assertEqual(dry["paths"], paths)
+        self.assertEqual(dry["files"], 2)
+        self.assertEqual(
+            dry["bytes"], sum(p.stat().st_size for p in self.cache.rglob("*.json"))
+        )
+        actual = json.loads(self.call("cache", "clear", "-J", **env).stdout)
+        self.assertEqual(actual, dry | {"dry_run": False})
         self.assertEqual(self.entries(), [])
         self.assertEqual(unknown.read_text(), "unrelated")
         self.assertEqual(self.output.read_bytes(), self.source.read_bytes())

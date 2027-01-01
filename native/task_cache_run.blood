@@ -12,7 +12,7 @@ pub struct ArtifactRun {
 
 priv fn replay_artifact(job: mbl.runner.Job, config: ArtifactConfig, key: str, opts: mbl.runner.Options) -> Option<bool>
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
-    let dir = artifact_bucket(config.root, config.identity, false) ?? return .None
+    let dir = artifact_bucket(config.root, config.identity, false, true) ?? return .None
     defer std.os.DirFd.close_quiet(move dir)
     let lock = lock_state(dir, true) ?? return .None
     defer std.os.close_quiet(move lock)

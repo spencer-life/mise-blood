@@ -3,6 +3,7 @@ namespace mbl
 priv struct CacheOptions {
     action: str,
     tools: Vec<str> = [],
+    selector: Option<str> = .None,
     dry: bool = false,
     verbose: bool = false,
     quiet: bool = false,
@@ -21,7 +22,14 @@ priv struct CacheReport {
 
 priv fn cache_options(cli: Cli) -> CacheOptions fails { Problem } {
     let o = CacheOptions { action: "", dry: cli.dry, verbose: cli.verbose, quiet: cli.silent || cli.quiet }
+    let pending = false
     for arg in cli.rest {
+        if pending {
+            if arg.is_empty() || arg.starts_with("-") { fail invalid("expected a task selector after --task") }
+            o.selector = .Some(arg.clone())
+            pending = false
+            continue
+        }
         match arg {
             "--json" | "-J" => o.json = true
             "--verbose" | "-v" | "-vv" => o.verbose = true
@@ -33,14 +41,31 @@ priv fn cache_options(cli: Cli) -> CacheOptions fails { Problem } {
                     "path" | "dir" => "path"
                     "prune" | "p" => "prune"
                     "clear" | "clean" | "c" => "clear"
-                    _ => fail invalid("expected cache path, clear or prune")
+                    "task" => "task"
+                    _ => fail invalid("expected cache path, clear, prune or task")
                 }
+            }
+            _ if arg == "--task" || arg.starts_with("--task=") => {
+                if o.action != "clear" || o.selector.is_some() { fail invalid("--task requires cache clear") }
+                if arg == "--task" { pending = true }
+                else if arg.len() == 7 || arg[7..].starts_with("-") { fail invalid("expected a task selector") }
+                else { o.selector = .Some(arg[7..].clone()) }
+            }
+            _ if o.action == "task" => {
+                if o.selector.is_some() || arg.is_empty() || arg.starts_with("-") {
+                    fail invalid("expected one cache task selector")
+                }
+                o.selector = .Some(arg.clone())
             }
             _ => {
                 let tool = mbl.tools.cache_tool(arg) ?? fail invalid("expected a tool name")
                 if !o.tools.contains(tool) { o.tools.push(tool) }
             }
         }
+    }
+    if pending || (o.action == "task" && o.selector.is_none()) { fail invalid("missing cache task selector") }
+    if o.selector.is_some() && (!o.tools.is_empty() || o.outdate) {
+        fail invalid("cannot combine task selection with tool names or --outdate")
     }
     if o.action.is_empty() { o.action = "path" }
     if o.outdate && o.action != "clear" { fail invalid("--outdate requires cache clear") }
@@ -65,7 +90,7 @@ priv fn cache_age(p: Project, now: i64) -> i64 needs { std.sys.Env } fails { Pro
 }
 
 priv fn cache_command(cli: Cli) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio }
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio, std.sys.Random }
     fails { Problem, std.sys.IoError } {
     let opts = cache_options(cli)?
     let path = mbl.layout.cache_dir()
@@ -75,6 +100,10 @@ priv fn cache_command(cli: Cli) -> u8
         return 0
     }
     let p = discover(cli)?
+    if opts.selector is .Some(pattern) {
+        check_policy(p)?
+        return task_cache_command(p, cli, opts, pattern)?
+    }
     let report = CacheReport { action: if opts.outdate { "outdate" } else { opts.action.clone() }, dry_run: opts.dry }
     let cutoff = if opts.action == "clear" { std.i64.MAX } else { cache_age(p, std.sys.Clock.wall().ns)? }
     if cutoff != std.i64.MIN {
@@ -88,6 +117,10 @@ priv fn cache_command(cli: Cli) -> u8
         if status_stat(path)?.is_some() {
             sweep_cache(path, opts, cutoff, mut report) catch {
                 std.os.Errno { .. } => fail invalid("unsafe or busy cache directory. Recheck the cache before retrying")
+            }
+            if opts.action == "clear" && opts.tools.is_empty() && !opts.outdate {
+                task_cache_clear_all(opts, mut report)?
+                report.paths.sort()
             }
         }
     }
