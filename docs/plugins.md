@@ -81,3 +81,32 @@ contacting Git. `plugins ls --outdated` contacts the recorded repositories
 and compares their refs. Local Git works offline. Remote repositories require
 network access. Archive sources, SSH, private repositories, system plugins
 and running vfox or Lua backends are outside this implementation.
+
+## Looking up tool versions
+
+For a Git plugin, review the exact checkout printed by `plugins install`
+or `plugins update`. After review, pass that full checkout directory to
+`miseblood trust`. Each replacement checkout needs separate approval.
+An environment using `MISEBLOOD_TRUSTED_CONFIG_PATHS` must include the exact
+physical checkout directory. A parent grant or the moving plugin link does
+not authorize a new revision.
+
+The following commands can run the approved plugin's `bin/list-all` script.
+
+```sh
+miseblood ls-remote demo --json
+miseblood ls-remote demo@1 --prerelease
+miseblood latest demo
+```
+
+The script supplies versions in release order. The last matching stable
+release wins by default. `--prerelease` includes the preview channels and
+marks them in JSON. Explicit minimum age and date filters require publication
+dates, which `bin/list-all` cannot supply. Offline queries return an empty list
+without running the plugin. `latest --installed` reads the local tool store.
+
+Approving a plugin means trusting it to run programs as your user and
+potentially access the network. The CLI starts each script with an isolated
+working directory, temporary home, system PATH and the plugin variables.
+It omits inherited credentials, project environment overrides and raw plugin
+diagnostics. This setup does not sandbox filesystem or network access.

@@ -183,12 +183,14 @@ Search bundled tool names. Registry coverage exceeds installer coverage.
         "backends" | "backend" | "backend-list" | "b" => "backends [ls]\nList known backend identifiers.\n"
         "latest" => """
 latest TOOL[@PREFIX] [--installed] [--before DATE]
-Find a release or restrict the search to local installations with -i.
+Find a release. Approved asdf plugins can run bin/list-all.
+Restrict the search to local installations with -i.
 Example: miseblood latest -i node
 """
         "ls-remote" | "list-remote" | "list-all" => """
 ls-remote TOOL[@PREFIX] [--json] [--prerelease] [--before DATE]
-List known public releases. Use --offline to restrict metadata access.
+List releases. Approved asdf plugins can run bin/list-all.
+Use --offline to avoid remote access and plugin execution.
 """
         "outdated" => """
 outdated [TOOL ...] [--json] [--bump] [--installed]

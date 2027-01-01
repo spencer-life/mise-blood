@@ -364,3 +364,106 @@ class Plugins(unittest.TestCase):
         self.assertEqual((self.store / "moonbeam").resolve(), old)
         self.assertEqual((old / "edition").read_text(), "first")
         self.assertEqual(len(list(old.parent.parent.iterdir())), 2)
+
+    def active(self, *args, **kwargs):
+        # Only the fixture's local scripts may supply versions. The upstream
+        # offline flag disables even a local bin/list-all script.
+        return self.call(*args, MISE_OFFLINE="0", MISE_USE_VERSIONS_HOST="0", **kwargs)
+
+    def test_remote_queries_match_mise_without_using_a_versions_host(self):
+        target = self.inert_plugin().with_name("list-all")
+        script(
+            target,
+            "#!/bin/sh\necho 'v1.0.0 1.2.3 2.0.0 2.1.0-rc.1 2.1.0.dev1 2.1.0RC2'\n",
+        )
+        for binary in (UPSTREAM, BINARY):
+            self.call("p", "ln", str(self.source), binary=binary)
+        for args in [
+            ("ls-remote", "moonbeam", "--json"),
+            ("ls-remote", "moonbeam", "--prerelease", "-J"),
+            ("list-remote", "moonbeam", "--no-versions-host"),
+            ("ls-remote", "moonbeam@1"),
+            ("latest", "moonbeam"),
+            ("latest", "moonbeam@1"),
+            ("latest", "moonbeam@9"),
+        ]:
+            with self.subTest(args=args):
+                self.assertEqual(
+                    self.active(*args).stdout,
+                    self.active(*args, binary=UPSTREAM).stdout,
+                )
+
+    def test_listing_rechecks_trust_and_never_launches_blocked_plugins(self):
+        target = self.inert_plugin().with_name("list-all")
+        script(target, f"#!/bin/sh\ntouch '{self.marker}'\necho 1.2.3\n")
+        self.call("p", "ln", str(self.source))
+        self.assertEqual(self.call("ls-remote", "moonbeam", "-J").stdout, "[]\n")
+        self.assertEqual(self.active("latest", "moonbeam", "--offline").stdout, "")
+        self.assertEqual(self.active("latest", "moonbeam", "-i").stdout, "")
+        for settings in [
+            {"MISEBLOOD_TRUSTED_CONFIG_PATHS": ""},
+            {"MISE_DISABLE_TOOLS": "moonbeam"},
+            {"MISE_DISABLE_TOOLS": "asdf:moonbeam"},
+            {"MISE_MINIMUM_RELEASE_AGE": "2d"},
+        ]:
+            self.active("latest", "moonbeam", code=1, **settings)
+        self.active("ls-remote", "moonbeam", "--before", "2024-01-01", code=1)
+        self.active("--no-config", "latest", "moonbeam", code=1)
+        self.config.write_text('[plugins]\nmoonbeam = "file:///elsewhere"\n')
+        self.active("latest", "moonbeam", code=1)
+        self.config.unlink()
+        target.rename(target.with_name("other"))
+        target.symlink_to("other")
+        self.active("ls-remote", "moonbeam", code=1)
+        self.source.rename(self.source.with_name("moved"))
+        self.inert_plugin()
+        script(target, f"#!/bin/sh\ntouch '{self.marker}'\n")
+        self.active("latest", "moonbeam", code=1)
+
+    def test_git_updates_require_approval_for_the_new_checkout(self):
+        repo, _ = self.git_source()
+        self.call("plugins", "install", repo)
+        link = self.store / "moonbeam"
+        for root in [link, link.parent, link.resolve().parent, self.root]:
+            self.active(
+                "latest", "moonbeam", code=1, MISEBLOOD_TRUSTED_CONFIG_PATHS=str(root)
+            )
+        approved = {"MISEBLOOD_TRUSTED_CONFIG_PATHS": str(link.resolve())}
+        self.assertEqual(
+            self.active("latest", "moonbeam", **approved).stdout, "1.0.0\n"
+        )
+        self.git_revision("changed")
+        self.call("plugins", "update")
+        self.active("latest", "moonbeam", code=1, **approved)
+        self.active(
+            "latest", "moonbeam", MISEBLOOD_TRUSTED_CONFIG_PATHS=str(link.resolve())
+        )
+
+    def test_plugin_execution_isolated_environment_and_sanitized_errors(self):
+        target = self.inert_plugin().with_name("list-all")
+        script(
+            target,
+            "#!/bin/sh\nset -eu\n"
+            'test "$HOME" = "$TMPDIR"\n'
+            'test "$HOME" = "$PWD"\n'
+            'test "$ASDF_PLUGIN_PATH" = "$MISE_PLUGIN_PATH"\n'
+            'test -x "$ASDF_PLUGIN_PATH/bin/list-all"\n'
+            'test "$MISE_PLUGIN_NAME" = moonbeam\n'
+            'test -z "${PRIVATE_FIXTURE_VALUE-}${MISEBLOOD_FALLBACK-}"\n'
+            'test "$PATH" = /usr/bin:/bin\n'
+            "echo 1.0.0\n",
+        )
+        self.call("plugins", "link", str(self.source))
+        self.assertEqual(
+            self.active("latest", "moonbeam", PRIVATE_FIXTURE_VALUE="hidden").stdout,
+            "1.0.0\n",
+        )
+        for body in [
+            "echo hidden >&2; exit 44",
+            "echo 1.0.0 ../hidden",
+            "printf '1.0.0\\033[2Khidden'",
+        ]:
+            script(target, f"#!/bin/sh\n{body}\n")
+            result = self.active("ls-remote", "moonbeam", code=1)
+            self.assertEqual(result.stdout, "")
+            self.assertNotIn("hidden", result.stderr)

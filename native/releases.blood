@@ -181,7 +181,13 @@ priv fn release_query(p: Project, cli: Cli) -> u8
         fail invalid("invalid tool or version request")
     }
     let tool = mbl.registry.feed(name)
-    if tool.is_none() && !name.contains(":") { fail invalid("tool not found in registry") }
+    let plugin = plugin_present(name)?
+    if plugin && !installed {
+        let request = cli.clone()
+        request.offline = offline
+        return plugin_query(p, request, name, prefix, age, prerelease, json)?
+    }
+    if !plugin && tool.is_none() && !name.contains(":") { fail invalid("tool not found in registry") }
     if installed {
         let policy = release_policy(p, name, true)?
         if mbl.tools.latest_installed(name, prefix, policy.prerelease)? is .Some(found) { output("$found\n")? }
