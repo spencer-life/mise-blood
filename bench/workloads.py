@@ -223,6 +223,12 @@ CASES = [
         ("status", "--json"),
         "trusted config, pinned Node, two env names and two visible tasks",
     ),
+    Case(
+        "shim-node",
+        "shim",
+        ("node", "--version", "a b", ""),
+        "generated launcher selects Node stand-in, preserves environment and argv",
+    ),
     Case("registry-node", "empty", ("registry", "node"), "core:node"),
     Case("registry", "empty", ("registry",), "1,106 registry rows"),
     Case("registry-json", "empty", ("registry", "--json"), "1,106 registry records"),
@@ -667,7 +673,7 @@ ROOT = "{{ [config_root, 'build'] | join_path }}"
                 (self.install / "bin/bench-npm").symlink_to("bench-node")
                 (self.install / "bin/notes").write_text("not executable\n")
             self.original = snapshot(self)
-        elif kind != "empty":
+        elif kind not in ("empty", "shim"):
             raise ValueError(kind)
 
 

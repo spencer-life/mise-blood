@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from statistics import median
 
+import command_shim
 import local_install
 import repository
 from workloads import (
@@ -57,7 +58,10 @@ def benchmark_env(fixture):
     if "MISEBLOOD_USE_MISE_DIRS" in env:
         raise ValueError("benchmarks require explicit fixture directories")
     env.setdefault("MISE_SHIMS_DIR", str(Path(env["MISE_DATA_DIR"]) / "shims"))
-    return paired_env(env)
+    env = paired_env(env)
+    if hasattr(fixture, "shim_owner"):
+        return command_shim.environment(env, fixture.shim_owner)
+    return env
 
 
 def run(binary, args, fixture, *, rss=False, expected_status=0):
@@ -148,6 +152,10 @@ def wrote_history(fixture):
 
 
 def measure(binary, case, fixtures, *, rss=False, preflight=False):
+    if case.name == "shim-node":
+        return command_shim.measure(
+            binary, case, fixtures[case.label], run, rss=rss, preflight=preflight
+        )
     if case == local_install.CASE:
         args = fixtures["empty"].install_args
         if preflight:
@@ -592,6 +600,8 @@ def main():
                     fixture.env["MISE_TASK_HISTORY"] = "0"
         for side in SIDES:
             data[side] = describe(binaries[side], fixtures[side]["empty"])
+            if shim := fixtures[side].get("shim-node"):
+                shim.shim_owner = data[side]["binary"]
             status = fixtures[side].get("status-json")
             if status is not None:
                 # Check each status report against that client's --version.
