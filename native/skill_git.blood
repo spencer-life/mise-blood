@@ -1,0 +1,89 @@
+namespace mbl
+
+priv const MAX_SKILL_FILE: u64 = 16 * 1024 * 1024
+priv const MAX_SKILL_BYTES: u64 = 64 * 1024 * 1024
+
+@derive(std.Eq, std.Json)
+priv struct SkillRequest {
+    source: str,
+    sub: str,
+    name: str,
+    reference: str = "",
+    version: str = "",
+}
+
+@derive(std.Eq, std.Json)
+priv struct SkillPin {
+    request: SkillRequest,
+    commit: str,
+    checksum: str,
+    tag: str = "",
+}
+
+priv struct SkillBlob {
+    name: str,
+    oid: str,
+    size: u64,
+    executable: bool,
+}
+
+priv struct SkillTree {
+    path: str,
+    commit: str,
+    entries: Vec<SkillBlob> = [],
+}
+
+priv fn skill_origin(source: str, reference: str) -> PluginSource fails { Problem } {
+    let repo = if (try std.text.strip_prefix(source, "github:")).ok() is .Some(name) {
+        "https://github.com/$name"
+    } else { std.text.strip_prefix(source, "git::") ?? fail invalid("expected github:OWNER/REPO or git::URL") }
+    if repo.contains("#") || repo.contains("?") { fail invalid("unexpected Git URL suffix") }
+    plugin_source(if reference.is_empty() { repo.clone() } else { "$repo#$reference" })?
+}
+
+priv fn skill_git_tree(p: Project, cli: Cli, work: str, data: str, origin: PluginSource, cutoff: i64) -> SkillTree
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc } fails { Problem, std.sys.IoError } {
+    check_plugin_source(p, cli, data, origin)?
+    let local = !origin.local.is_empty()
+    let fixed = git_plugin_commit(origin.reference)
+    let _ = plugin_git(work, local, ["init", "--bare", "--quiet", "--template=", "--", "tree"])?
+    let dir = "$work/tree"
+    let depth = if fixed || cutoff == std.i64.MAX { "1" } else { "128" }
+    let _ = plugin_git(dir, local, ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules",
+        "--depth=$depth", "--", origin.origin.clone(), origin.reference.clone()])?
+    let rev = "FETCH_HEAD^{commit}"
+    let commit = if fixed || cutoff == std.i64.MAX {
+        plugin_git(dir, local, ["rev-parse", "--verify", "--end-of-options", rev])?.trim()
+    } else {
+        let seconds = cutoff / 1_000_000_000
+        if seconds <= 0 { fail invalid("skill release cutoff precedes all supported releases") }
+        plugin_git(dir, local, ["rev-list", "-1", "--first-parent", "--until=@$seconds", rev])?.trim()
+    }
+    if !git_plugin_commit(commit) || (fixed && std.text.ascii_lower_str(origin.reference) != commit) {
+        fail invalid("no matching skill commit before the release cutoff")
+    }
+    let tree = SkillTree { path: dir.clone(), commit: commit.clone() }
+    let items = plugin_git(dir, local, ["ls-tree", "-z", "-r", "-l", "--full-tree", commit])?.split("\0")
+    if items.len() > 16385 { fail invalid("expected a smaller skill repository") }
+    for item in items {
+        if item.is_empty() { continue }
+        let pair = std.text.splitn(item, "\t", 2)
+        if pair.len() != 2 { fail invalid("invalid Git tree") }
+        let attrs = std.text.split_whitespace(pair[0])
+        if attrs.len() != 4 || !git_plugin_commit(attrs[2]) { fail invalid("invalid Git object") }
+        let file = attrs[1] == "blob" && (attrs[0] == "100755" || attrs[0] == "100644")
+        let size = if file { numeric(attrs[3])? } else { std.u64.MAX }
+        tree.entries.push(SkillBlob { name: pair[1].clone(), oid: attrs[2].clone(), size, executable: attrs[0] == "100755" })
+    }
+    tree
+}
+
+priv fn skill_blob(tree: SkillTree, file: SkillBlob) -> Vec<u8>
+    needs { std.sys.Fs, std.sys.Process, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let cmd = isolated_git(tree.path, false, ["cat-file", "blob", file.oid.clone()])?
+    let result = std.sys.run_bytes(cmd, MAX_SKILL_FILE + 1)?
+    if result.timed_out || !(result.status is .Code(0)) || result.stdout.len() != file.size {
+        fail invalid("missing skill file at selected commit")
+    }
+    result.stdout
+}

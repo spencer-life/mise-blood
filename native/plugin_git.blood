@@ -92,8 +92,8 @@ priv fn check_plugin_source(p: Project, cli: Cli, data: str, source: PluginSourc
 
 // System Git receives no user Git config, credentials, project environment,
 // hooks, submodules, replacement URLs or secondary transport protocols.
-priv fn plugin_git(cwd: str, local: bool, args: Vec<str>) -> str
-    needs { std.sys.Fs, std.sys.Process, std.os.Libc } fails { Problem } {
+priv fn isolated_git(cwd: str, local: bool, args: Vec<str>) -> std.sys.Command
+    needs { std.sys.Fs, std.os.Libc } fails { Problem } {
     let bin = store_directory("/usr/bin", false) ?? fail invalid("expected system Git in /usr/bin")
     defer std.os.DirFd.close_quiet(move bin)
     let owner = bin.borrow().fstat() ?? fail invalid("unable to inspect /usr/bin")
@@ -110,6 +110,12 @@ priv fn plugin_git(cwd: str, local: bool, args: Vec<str>) -> str
         "-c", "fetch.fsckObjects=true", "-c", "submodule.recurse=false"]
     for arg in args { cmd.args.push(arg.clone()) }
     cmd.timeout_ns = 120000000000
+    cmd
+}
+
+priv fn plugin_git(cwd: str, local: bool, args: Vec<str>) -> str
+    needs { std.sys.Fs, std.sys.Process, std.os.Libc } fails { Problem } {
+    let cmd = isolated_git(cwd, local, args)?
     let result = std.sys.Process.run(cmd) ?? fail invalid("Git failed while reading plugin revision")
     if result.timed_out || result.stdout.len() > 2097152 { fail invalid("invalid Git plugin response") }
     result.stdout
