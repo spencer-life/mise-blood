@@ -1,0 +1,75 @@
+namespace mbl
+
+priv const TEST_RELEASES: str = """
+[versions]
+"26.1.0" = { created_at = 2026-03-11T00:00:00.000Z }
+"24.2.1" = { created_at = 2026-03-12T00:00:00Z, prerelease = false }
+"26.2.0" = { created_at = 2026-03-13T00:00:00Z, prerelease = true }
+"26.3.0-rc.1" = { created_at = 2026-03-13T00:00:00Z }
+"26.4.0" = { created_at = 2026-03-13T00:00:00Z, rolling = true }
+"27.0.0" = { created_at = 2026-03-14T00:00:00Z }
+"""
+
+test "latest respects numeric prefix boundaries, stable versions and the release cutoff" {
+    let cutoff = release_cutoff("2026-03-14", 0)?
+    assert release_cutoff("24h", cutoff)? == release_cutoff("1d", cutoff)?
+    assert release_cutoff("24h", cutoff)? == release_cutoff("2026-03-13T00:00:00Z", 0)?
+    let releases = parse_releases(TEST_RELEASES, cutoff, false)?
+    assert releases.len() == 3
+    assert newest(releases, "latest", "semver") == .Some("26.1.0")
+    assert newest(releases, "", "source") == .Some("24.2.1")
+    assert newest(releases, "24", "semver") == .Some("24.2.1")
+    assert newest(releases, "2", "semver").is_none()
+    let all = parse_releases(TEST_RELEASES, std.i64.MAX, true)?
+    assert all.len() == 6
+    assert newest(all, "26", "semver") == .Some("26.1.0")
+    assert newest(all, "", "semver") == .Some("27.0.0")
+}
+
+test "malformed dates, unsafe labels, and invalid prerelease flags are rejected" {
+    for bad in ["", "bad", "18446744073709551615d", "2026-02-31", "2.5h"] {
+        assert (try release_cutoff(bad, 0)).is_err()
+    }
+    let inputs = [
+        "[invalid]", "[versions]\nv = {}", TEST_RELEASES.replace("26.1.0", "../bin"),
+        TEST_RELEASES.replace("26.1.0", "--config"),
+        TEST_RELEASES.replace("prerelease = false", "prerelease = 1"),
+        TEST_RELEASES.replace("prerelease = false", "release_url = 'http://untrusted'"),
+    ]
+    for bad in inputs { assert (try parse_releases(bad, std.i64.MAX, false)).is_err() }
+}
+
+test "remote listing accepts a canonical public feed and no user-defined URL" {
+    let .Some(gh) = mbl.registry.lookup("gh") else { assert false }
+    let cmd = version_command(gh)?
+    assert cmd.program == "/usr/bin/curl" && cmd.cwd == "/"
+    assert cmd.env == .Some(["PATH=/usr/bin:/bin", "LC_ALL=C"])
+    assert cmd.args[0] == "-q" && !cmd.args.contains("--location")
+    assert cmd.args.contains("https://mise-versions.jdx.dev/data/github-cli.toml")
+    gh.canonical = "https://other-host/"
+    assert (try version_command(gh)).is_err()
+    assert !public_backend("github:https://example.com")
+    assert !public_backend("github:owner/repo\nextra")
+}
+
+test "offline and source policies stop the versions host before a process or file lookup" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed } {
+        let p = Project { cwd: "/src", config_dir: "/config" }
+        assert latest_release(p, "node", "24", true)?.is_none()
+        std.sys.Env.Test.set("MISE_OFFLINE", "true")
+        assert latest_release(p, "node", "")?.is_none()
+        std.sys.Env.Test.unset("MISE_OFFLINE")
+        for key in ["MISE_PREFER_OFFLINE", "MISE_VERSIONS_HOST_EXCLUDE", "MISE_BACKENDS_NODE", "MISE_URL_REPLACEMENTS"] {
+            std.sys.Env.Test.set(key, "1")
+            assert !release_policy(p, "node", false)?.mirror
+            std.sys.Env.Test.unset(key)
+        }
+        std.sys.Env.Test.set("MISE_DISABLE_TOOLS", "gh,nodejs,core:go")
+        for name in ["github-cli", "node", "go"] {
+            assert !release_policy(p, name, false)?.mirror
+        }
+        std.sys.Env.Test.unset("MISE_DISABLE_TOOLS")
+        std.sys.Env.Test.set("MISE_USE_VERSIONS_HOST", "false")
+        assert !release_policy(p, "node", false)?.mirror
+    }
+}

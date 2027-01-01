@@ -182,6 +182,17 @@ class Case:
 
 CASES = [
     Case("version", "empty", ("--version",), "one version line"),
+    Case("registry-node", "empty", ("registry", "node"), "core:node"),
+    Case("registry", "empty", ("registry",), "1,106 registry rows"),
+    Case("registry-json", "empty", ("registry", "--json"), "1,106 registry records"),
+    Case("search-jq", "empty", ("search", "jq"), "five ranked results and URLs"),
+    Case("backends", "empty", ("backends",), "all built-in backend names"),
+    Case(
+        "latest-installed",
+        "tools",
+        ("latest", "-i", "node"),
+        "latest installed Node version",
+    ),
     Case("list", "small", ("tasks", "--name-only"), "all 12 names in order"),
     Case("list-500", "many", ("tasks", "--name-only"), "500 names in order"),
     Case("upstream-list", "large", ("tasks", "--name-only"), "47 upstream names"),
@@ -668,6 +679,28 @@ def validate(name: str, fixture: Fixture, stdout: str, stderr: str):
     if name == "version":
         if len(stdout.splitlines()) != 1 or not re.search(r"\d+\.\d+", stdout):
             raise ValueError("expected one line with a version number")
+    elif name in ("registry", "registry-json", "search-jq", "backends"):
+        # Compare the entire v2026.12.19 Linux x64 output, including order.
+        expected = {
+            "registry": (
+                "3473a75b4df49e0e306173201d221269d23311cc8827d21ea1cd14d992f8efa1"
+            ),
+            "registry-json": (
+                "3c9fbced583aec35a08aa5cc1d2e7f1ddb2c12a186a72bcb995d88165a4f5cb2"
+            ),
+            "search-jq": (
+                "9b1e27664726d0220aca8205d857a4c7ad4f699c90c907d9eae43b93a4add870"
+            ),
+            "backends": (
+                "65d7fe9885bb07852bd8248b0eddc73a4d61b9784c2ad7b87e9f16f567d2ef20"
+            ),
+        }
+        expect(hashlib.sha256(stdout.encode()).hexdigest(), expected[name])
+        expect(stderr, "")
+    elif name == "registry-node":
+        expect((stdout, stderr), ("core:node\n", ""))
+    elif name == "latest-installed":
+        expect((stdout, stderr), (f"{NODE}\n", ""))
     elif name == "dry-run":
         expect(stdout, "")
         expect(

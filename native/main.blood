@@ -117,6 +117,9 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         return 0
     }
     match cli.verb {
+        "latest" | "ls-remote" | "list-remote" | "list-all" => return release_query(p, cli)?
+        "backends" | "backend" | "backend-list" | "b" => return mbl.registry.backends(cli.rest)?
+        "registry" | "search" => return discover_tools(p, cli)?
         "install" | "i" | "link" | "ln" => {
             if !p.unfiltered.is_empty() { fail invalid("tool management needs the full configuration view") }
             for layer in p.files { require_trust(p, layer.source)? }

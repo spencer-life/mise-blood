@@ -1,0 +1,194 @@
+namespace mbl.registry
+
+// The registry has ASCII identifiers. Rank subsequences using a bonus for
+// word starts and adjacent matches and a cost for skipped characters.
+// Each state tracks the best sequence ending at this byte and the bonus
+// that carries over to the next adjacent match.
+@derive(Copy)
+priv struct Hit {
+    score: u64 = 0,
+    run: u64 = 0,
+}
+
+priv fn boundary(name: str, i: u64) -> u64 {
+    if !std.text.is_ascii_alnum(name.byte(i)) { return 8 }
+    if i == 0 { return 10 }
+    let prev = name.byte(i - 1)
+    if prev == '/' || prev == ':' { return 9 }
+    if !std.text.is_ascii_alnum(prev) { return 8 }
+    if !std.text.is_ascii_digit(prev) && std.text.is_ascii_digit(name.byte(i)) { return 5 }
+    0
+}
+
+priv fn fuzzy(name: str, query: str) -> Option<u64> {
+    if query.len() > name.len() { return .None }
+    let states = Vec.filled(name.len(), Hit {})
+    let top: u64 = 0
+    for q in 0..query.len() {
+        let row = Vec.filled(name.len(), Hit {})
+        top = 0
+        for pos in q..name.len() - (query.len() - q - 1) {
+            if std.text.ascii_lower(name.byte(pos)) != query.byte(q) { continue }
+            let bonus = boundary(name, pos)
+            let hit = Hit {}
+            if q == 0 { hit = Hit { score: 16 + 2 * bonus, run: bonus } }
+            else {
+                for j in (q - 1)..pos {
+                    if states[j].score == 0 { continue }
+                    let gap = pos - j - 1
+                    let score = states[j].score
+                    let run = bonus
+                    if gap == 0 {
+                        if bonus < 8 || bonus <= states[j].run { run = states[j].run }
+                        score += 16 + std.num.max(4u64, std.num.max(run, bonus))
+                    } else {
+                        score = std.num.max(score, gap + 2) - gap - 2 + 16 + bonus
+                    }
+                    if score > hit.score { hit = Hit { score, run } }
+                }
+            }
+            top = std.num.max(top, hit.score)
+            row[pos] = hit
+        }
+        if top == 0 { return .None }
+        states = row
+    }
+    .Some(top)
+}
+
+priv fn homepage(backend: str) -> str {
+    let both = std.text.splitn(backend, ":", 2)
+    if both.len() != 2 { return "" }
+    let slug = std.text.splitn(both[1], "[", 2)[0].clone()
+    if slug.starts_with("https://") || slug.starts_with("http://") { return slug }
+    match both[0] {
+        "aqua" => {
+            let path = slug.split("/")
+            if path.len() < 2 || path[0].contains(".") { return "" }
+            "https://github.com/${path[0]}/${path[1]}"
+        }
+        "packslip" => "https://$slug"
+        "asdf" | "github" | "vfox" | "spm" => "https://github.com/$slug"
+        "gitlab" => "https://gitlab.com/$slug"
+        "forgejo" => "https://codeberg.org/$slug"
+        "core" => "https://mise.jdx.dev/lang/$slug.html"
+        "cargo" => "https://crates.io/crates/$slug"
+        "conda" => "https://anaconda.org/conda-forge/$slug"
+        "dotnet" => "https://www.nuget.org/packages/$slug"
+        "gem" => "https://rubygems.org/gems/$slug"
+        "go" => "https://pkg.go.dev/$slug"
+        "npm" => "https://www.npmjs.com/package/$slug"
+        "pipx" | "pypi" => "https://pypi.org/project/$slug"
+        _ => ""
+    }
+}
+
+priv fn summary(tool: Tool) -> str {
+    let url = tool.url.clone()
+    if url.is_empty() {
+        for backend in tool.backends {
+            url = homepage(backend)
+            if !url.is_empty() { break }
+        }
+    }
+    if url.is_empty() { return tool.description.clone() }
+    "${tool.description}. $url"
+}
+
+priv fn rank(name: str, query: str, mode: str) -> Option<u64> {
+    if query.is_empty() || (mode == "equal" && name == query) ||
+        (mode == "contains" && name.contains(query)) { return .Some(0) }
+    if mode != "fuzzy" { return .None }
+    fuzzy(name, query)
+}
+
+pub fn search(args: Vec<str>, opts: Options) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let mode = "fuzzy"
+    let needle = ""
+    let all = false
+    let ids = false
+    let completion = false
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        match arg {
+            "--complete" => completion = true
+            "--all" | "-a" => all = true
+            "--complete-ids" => ids = true
+            "--no-header" | "--no-headers" => {}
+            "--match-type" | "-m" => {
+                i += 1
+                mode = args.get(i) ?? return reject("missing match type")
+            }
+            _ if arg.starts_with("--match-type=") => mode = arg[13..].clone()
+            _ if arg.starts_with("-") || !needle.is_empty() => return reject("expected search [flags] [name]")
+            _ => needle = arg.clone()
+        }
+        i += 1
+    }
+    if mode != "equal" && mode != "contains" && mode != "fuzzy" { return reject("invalid search match type") }
+    if mode == "fuzzy" { needle = std.text.ascii_lower_str(needle) }
+    let matches: Vec<Row> = []
+    let text = ""
+    if !completion && !ids {
+        let aliases = opts.aliases.keys_view().to_vec()
+        aliases.sort()
+        for name in aliases {
+            if opts.disabled.contains(name) { continue }
+            let .Some(score) = rank(name, needle, mode) else { continue }
+            let .Some(backend) = opts.aliases.lookup(name) else { continue }
+            matches.push(Row { name: name.clone(), value: "Alias for $backend", score })
+        }
+    }
+    for line in ROWS.lines() {
+        if line.is_empty() { continue }
+        let name = line[0..line.find("|") ?? 0].clone()
+        if opts.disabled.contains(name) { continue }
+        if completion { text.push(complete(decode(line))) }
+        else if ids { text.push("$name\n") }
+        else if !opts.aliases.contains(name) && rank(name, needle, mode) is .Some(score) {
+            let tool = decode(line)
+            filter_backends(mut tool, "", opts)
+            matches.push(Row { name, value: summary(tool), score })
+        }
+    }
+    if !completion && !ids {
+        if matches.is_empty() || all { aqua_matches(mut matches, needle, mode) }
+        if matches.is_empty() { return reject("tool not found in registry", 1) }
+        if mode == "fuzzy" && !needle.is_empty() {
+            matches.sort_by { a, b =>
+                if a.score == b.score { .Equal }
+                else if a.score > b.score { .Less }
+                else { .Greater }
+            }
+        }
+        text = table(matches)
+    }
+    std.sys.Stdio.write_out(text)?
+    0
+}
+
+priv fn aqua_matches(mut matches: Vec<Row>, query: str, mode: str) {
+    if query.is_empty() { return }
+    let seen: Set<str> = Set.new()
+    for line in AQUA.lines() {
+        if line.is_empty() { continue }
+        let f = std.text.splitn(line, "|", 4)
+        let id = f[0]
+        let aqua = "aqua:$id"
+        let backend = if f[1].is_empty() { aqua.clone() } else { f[1].clone() }
+        let name = if (try std.text.rsplit_once(id, "/")).ok() is .Some(parts) { parts.after.clone() } else { id.clone() }
+        let score = if query == aqua || query == backend || (mode == "equal" && id == query) ||
+            (mode == "contains" && id.contains(query)) { 0 }
+            else { rank(name, query, mode) ?? continue }
+        if !seen.insert(backend.clone()) { continue }
+        let target = if !f[2].is_empty() { "https://github.com/${f[2]}" }
+            else if !f[1].is_empty() { homepage(backend) }
+            else { homepage(aqua) }
+        let url = if target.is_empty() { backend.clone() } else { target }
+        let value = if f[3].ends_with("...") { f[3].clone() }
+            else if f[3].is_empty() { url }
+            else { "${f[3]}. $url" }
+        matches.push(Row { name: backend, value, score })
+    }
+}

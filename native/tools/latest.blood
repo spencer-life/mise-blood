@@ -1,0 +1,64 @@
+namespace mbl.tools
+
+// Use the same asdf aliases, scoped package names and local store conventions
+// as the installed-tool resolver. No configuration pin constrains latest -i.
+pub fn release_request(spec: str, other: str) -> Option<(str, str)> {
+    let (name, bound) = split_spec(spec)
+    if !valid_name(name) || spec.ends_with("@") { return .None }
+    let raw = if bound.is_empty() { other.clone() } else { bound }
+    let prefix = std.text.strip_prefix(raw, "prefix:") ?? raw.clone()
+    if prefix == "system" || (!prefix.is_empty() && !valid_version(prefix)) { return .None }
+    .Some((name, prefix))
+}
+
+pub fn latest_installed(name: str, prefix: str, prerelease: bool) -> Option<str>
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if !valid_name(name) { return .None }
+    let dirs = roots()
+    if !std.path.is_abs(dirs.installs) || dirs.installs.contains(":") {
+        fail std.sys.io(.Invalid, "MISE_INSTALLS_DIR")
+    }
+    let root = "${dirs.installs}/${folder(name)}"
+    let candidates = versions(dirs, name)?
+    let recorded = false
+    let marked: Set<str> = Set.new()
+    for version in candidates {
+        let path = "$root/$version/.mise.published-at"
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 1024) ?? continue
+        let lines = (bytes.to_str() ?? "").lines()
+        if (try std.time.parse_rfc3339(lines.get(0) ?? "")).is_ok() { recorded = true }
+        if (lines.get(1) ?? "") == "prerelease" { let _ = marked.insert(version.clone()) }
+    }
+    // A bare query can use mise's precomputed alias. A prefix, even @latest,
+    // must filter the installed list. Publication records supersede old links.
+    if prefix.is_empty() && !prerelease && !recorded {
+        if (try std.sys.Fs.read_link("$root/latest")).ok() is .Some(target) {
+            let version = std.path.file_name(target) ?? ""
+            if candidates.contains(version) && (target == "./$version" || target == "$root/$version") {
+                return .Some(version)
+            }
+        }
+    }
+    let backend = installed_backend(dirs, name)
+    let requested = unprefixed(prefix)
+    let chosen: Option<str> = .None
+    let last: Option<str> = .None
+    for candidate in candidates {
+        if candidate == "latest" { continue }
+        let version = display_version(backend, candidate)
+        let raw = unprefixed(version)
+        if !prefix.is_empty() && raw == requested { return .Some(version) }
+        if !prefix.is_empty() && prefix != "latest" && requested != "*" &&
+            !raw.starts_with("$requested.") { continue }
+        last = .Some(version.clone())
+        if !prerelease {
+            if marked.contains(candidate) { continue }
+            if (!prefix.is_empty() || recorded) && !matches("latest", version) { continue }
+            if !prefix.is_empty() && (name == "python" || name.starts_with("pipx:")) && python_prerelease(raw) {
+                continue
+            }
+        }
+        chosen = .Some(version)
+    }
+    if chosen.is_none() && prefix.is_empty() { last } else { chosen }
+}

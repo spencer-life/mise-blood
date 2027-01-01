@@ -52,6 +52,7 @@ a project run with your account's permissions.
 
 | Workflow | Examples |
 | --- | --- |
+| Find tools and versions | `search jq`, `registry node`, `latest -i node`, `ls-remote node@26 --json` |
 | Install from a lockfile | `install --dry-run`, `install --locked`, `install --locked --archive FILE node` |
 | Activate a shell | `activate bash`, `activate zsh`, `hook-env -s bash`, `deactivate` |
 | Select installed tools | `current`, `ls --current --json`, `where node`, `which python`, `bin-paths` |
@@ -61,8 +62,12 @@ a project run with your account's permissions.
 | Run in a project environment | `-E test env --dotenv`, `exec -- python -V`, `exec node@26 -- node -v` |
 | Inspect and run tasks | `tasks deps build --dot`, `tasks info build --json`, `run -j 4 --timings build` |
 
-Use `mise-blood` as the command name in front of each example. The CLI leaves
-shell startup files and your existing `mise` command alone. See the
+Use `mise-blood` as the command name in front of each example. The
+[tool registry](docs/tool-discovery.md) lists 1,106 Linux entries, including
+aliases, without a network request. A listing identifies a tool and its
+known backends. The installer supports a smaller set of release formats.
+
+The CLI leaves shell startup files and your existing `mise` command alone. See the
 [shell instructions](docs/port.md#interactive-shells) before evaluating
 shell output. By default, an explicit install writes to the same tool store
 as regular mise. See [installation and isolation](docs/port.md#installing-releases)

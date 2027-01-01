@@ -48,6 +48,11 @@ Both binaries must satisfy independent assertions in [workloads.py](workloads.py
 
 ### Environment and tool discovery
 
+- `registry` and `registry-json` compare all 1,106 Linux rows, including their
+  order, to the SHA-256 of the complete reference output. `search-jq` and
+  `backends` check full output and ordering the same way. `registry-node`
+  checks the exact backend. `latest-installed` checks the local Node version.
+  None of these cases contact the release service.
 - `path-exec` runs `printf` by name through `--no-config exec` in a project with deliberately malformed TOML. Its exact output must preserve a space, a literal dollar sign and an empty argument.
 - `env-bash` checks the complete shell text for removing an inherited variable, quoting spaces and an apostrophe, and prepending a project directory to PATH. The runner never evaluates the shell text.
 - `tool-installed` asks for installed Node versions across three major versions. It checks all 48 entries in numeric order, including double-digit minor versions.

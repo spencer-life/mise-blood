@@ -1,0 +1,170 @@
+namespace mbl.registry
+
+// The public lookup describes the bundled Linux x64 registry only. The caller
+// must apply its own installation/network policy and any explicit overrides.
+pub struct Tool {
+    pub short: str,
+    pub canonical: str,
+    pub backends: Vec<str>,
+    pub bins: Vec<str>,
+    pub description: str,
+    pub url: str,
+    pub aliases: Vec<str>,
+    pub order: str,
+}
+
+priv fn decode(row: str) -> Tool {
+    let fields = row.split("|")
+    Tool {
+        short: fields[0].clone(), canonical: fields[1].clone(),
+        backends: std.text.split_whitespace(fields[2]),
+        bins: std.text.split_whitespace(fields[3]), description: fields[4].clone(),
+        url: fields[5].clone(), aliases: std.text.split_whitespace(fields[6]), order: fields[7].clone(),
+    }
+}
+
+pub fn lookup(name: str) -> Option<Tool> {
+    if name.is_empty() || name.len() > 128 || name.contains("\n") || name.contains("|") { return .None }
+    let start: u64 = 0
+    if !ROWS.starts_with("$name|") {
+        let offset = ROWS.find("\n$name|") ?? return .None
+        start = offset + 1
+    }
+    let end = ROWS.find_from("\n", start) ?? ROWS.len()
+    .Some(decode(ROWS[start..end].clone()))
+}
+
+priv const TYPES: str = "aqua asdf cargo conda core dotnet forgejo gem github gitlab go nix npm packslip pypi spinel spm http s3 vfox"
+
+@derive(std.Json)
+priv struct Record {
+    short: str,
+    backends: Vec<str>,
+    @std.Json(omit_empty)
+    bins: Vec<str>,
+    description: str,
+    @std.Json(omit_empty)
+    url: str,
+    @std.Json(omit_empty)
+    aliases: Vec<str>,
+}
+
+priv fn record(tool: Tool) -> Record {
+    Record {
+        short: tool.short.clone(), backends: tool.backends.clone(), bins: tool.bins.clone(),
+        description: tool.description.clone(), url: tool.url.clone(), aliases: tool.aliases.clone(),
+    }
+}
+
+priv struct Row {
+    name: str,
+    value: str,
+    score: u64 = 0,
+}
+
+priv fn table(rows: Vec<Row>) -> str {
+    let width: u64 = 0
+    for row in rows { width = std.num.max(width, row.name.len()) }
+    let text = ""
+    for row in rows {
+        std.text.push_pad_end(mut text, row.name, width + 2, std.text.Char(32))
+        text.push(row.value)
+        text.push("\n")
+    }
+    text
+}
+
+priv fn reject(message: str, code: u8 = 2) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("mise-blood: $message")
+    code
+}
+
+priv fn complete(tool: Tool) -> str {
+    let description = tool.description.replace(":", "\\:")
+    "${tool.short}:$description\n"
+}
+
+pub struct Options {
+    pub disabled: Vec<str> = [],
+    pub aliases: Map<str, str> = Map.new(),
+    pub overrides: Map<str, str> = Map.new(),
+}
+
+priv fn filter_backends(mut tool: Tool, backend: str, opts: Options) {
+    if !opts.overrides.is_empty() {
+        let key = std.text.ascii_upper_str(tool.canonical).replace("-", "_").replace(".", "_")
+        if opts.overrides.lookup("MISE_BACKENDS_$key") is .Some(full) { tool.backends = [full] }
+    }
+    if !backend.is_empty() {
+        tool.backends = tool.backends.filter { s => s.starts_with("$backend:") }
+    }
+}
+
+pub fn list(args: Vec<str>, opts: Options) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let json = false
+    let hide = false
+    let completions = false
+    let security = false
+    let backend = ""
+    let name = ""
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        match arg {
+            "--json" | "-J" => json = true
+            "--hide-aliased" => hide = true
+            "--complete" => completions = true
+            "--security" => security = true
+            "--backend" | "-b" => {
+                i += 1
+                backend = args.get(i) ?? return reject("expected a backend")
+                if backend.is_empty() { return reject("expected a backend") }
+            }
+            "--backend=" => return reject("expected a backend")
+            _ if arg.starts_with("--backend=") => backend = arg[10..].clone()
+            _ if arg.starts_with("-") || !name.is_empty() => return reject("expected registry [flags] [tool]")
+            _ => name = arg.clone()
+        }
+        i += 1
+    }
+    if security {
+        if !json { return reject("registry --security requires --json") }
+        return reject("security features require live backend metadata", 1)
+    }
+    if backend == "pipx" { backend = "pypi" }
+    if !backend.is_empty() && !TYPES.split(" ").contains(backend) { return reject("unknown backend") }
+    if !name.is_empty() {
+        let .Some(tool) = lookup(name) else { return reject("tool not found in registry", 1) }
+        filter_backends(mut tool, backend, opts)
+        let line = if json { std.json.encode_pretty(record(tool)) } else { std.text.join(tool.backends, " ") }
+        std.sys.Stdio.write_out("$line\n")?
+        return 0
+    }
+    let rows: Vec<Row> = []
+    let output: Vec<Record> = []
+    let text = ""
+    for line in ROWS.lines() {
+        if line.is_empty() { continue }
+        let tool = decode(line)
+        if (hide && tool.short != tool.canonical) || opts.disabled.contains(tool.short) { continue }
+        if completions {
+            text.push(complete(tool))
+            continue
+        }
+        filter_backends(mut tool, backend, opts)
+        if tool.backends.is_empty() { continue }
+        if json { output.push(record(tool)) }
+        else { rows.push(Row { name: tool.short.clone(), value: std.text.join(tool.backends, " ") }) }
+    }
+    if !completions {
+        text = if json { "${std.json.encode_pretty(output)}\n" } else { table(rows) }
+    }
+    std.sys.Stdio.write_out(text)?
+    0
+}
+
+pub fn backends(args: Vec<str>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !args.is_empty() && args != ["ls"] && args != ["list"] { return reject("expected backends [ls]") }
+    std.sys.Stdio.write_out("${TYPES.replace(" ", "\n")}\n\n")?
+    0
+}

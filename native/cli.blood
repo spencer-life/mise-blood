@@ -17,6 +17,11 @@ Usage: mise-blood [-C DIR] [-E ENV] [--no-config] <command> [arguments]
   activate bash|zsh [--shims]             Set up shell hooks or static shims
   hook-env -s bash|zsh                    Refresh the active environment
   deactivate [bash|zsh]                   Restore the prior environment
+  registry [TOOL] [--json]                List bundled tool backends
+  search [NAME]                           Search the local registry
+  backends [ls]                           List known backend identifiers
+  latest [-i] TOOL[@PREFIX]               Find the newest release or installation
+  ls-remote TOOL[@PREFIX] [--json]        List public release metadata
   current | ls | bin-paths | which | where
                                          Inspect installed tools
   use [--pin] TOOL@X.Y.Z                 Pin an installed core version

@@ -1,0 +1,38 @@
+namespace mbl
+
+// Show only ordinary backend identifiers. A URL, credentials, plugin
+// invocation or templated value has no place in static discovery output.
+priv fn public_backend(value: str) -> bool {
+    let pair = std.text.splitn(value, ":", 2)
+    if pair.len() != 2 || pair[0].is_empty() || pair[1].is_empty() || value.contains("//") { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' && c != '.' && c != ':' &&
+            c != '/' && !(c == '@' && i == pair[0].len() + 1) { return false }
+    }
+    true
+}
+
+priv fn discover_tools(p: Project, cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Problem } {
+    let catalog = tool_catalog(p)?
+    let opts = mbl.registry.Options { disabled: catalog.disabled.clone() }
+    if std.sys.Env.var_non_empty("MISE_DISABLE_TOOLS") is .Some(s) { opts.disabled = s.split(",") }
+    for (key, value) in std.sys.Env.vars() {
+        if !key.starts_with("MISE_BACKENDS_") { continue }
+        if !public_backend(value) { fail invalid("unsupported backend override") }
+        opts.overrides.insert(key.clone(), value.clone())
+    }
+    if cli.verb == "registry" { return mbl.registry.list(cli.rest, opts)? }
+    for layer in p.files {
+        let .Some(.Table(entries)) = layer.doc.get("tool_alias") else { continue }
+        require_trust(p, layer.source)?
+        for e in entries {
+            let .Some(full) = e.value.get_str("backend") else { continue }
+            let backend = std.text.splitn(full, "[", 2)[0].clone()
+            if !public_backend(backend) || !release_label(e.key) { fail invalid("unsupported tool_alias") }
+            opts.aliases.insert(e.key.clone(), backend)
+        }
+    }
+    mbl.registry.search(cli.rest, opts)?
+}

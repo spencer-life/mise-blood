@@ -144,6 +144,12 @@ installation are outside its scope.
 
 ## Tools and writes
 
+`registry`, `search` and `backends` use a bundled snapshot. `latest -i` checks
+installed tools. `latest` and `ls-remote` can query release metadata for selected
+public tools, with offline and minimum-release-age settings. See
+[tool discovery](tool-discovery.md) for the supported feeds and how to
+reproduce the registry.
+
 `current`, `ls --current --json`, `tool`, `where`, `which` and `bin-paths` inspect
 installed tools. The resolver handles exact selections, numeric prefixes,
 selected aliases, `system`, trusted `path:` requests, supported lock bindings
