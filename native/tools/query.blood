@@ -51,13 +51,34 @@ priv fn named(r: Resolved, spec: str, runtime: bool = false) -> Option<Version> 
         }
     }
     for v in r.selected {
-        if v.name == name && (version.is_empty() || version == v.requested || version == v.version) {
+        if v.name == name && (version.is_empty() || version == v.requested ||
+            (!r.roots.identity && version == v.version)) {
             return .Some(v.clone())
         }
     }
     if version.is_empty() && r.inactive.contains(name) { return .None }
     let request = if version.is_empty() { "latest" } else { version }
-    resolve_version(r.roots, name, request, "", .None)?
+    let result = resolve_version(r.roots, name, request, "", .None)?
+    if !runtime || !r.roots.identity { return result }
+    let .Some(found) = result else { return .None }
+    // An explicit version is independent of a differently worded active
+    // request. The runtime query prints its conventional version link only
+    // when that link still names the resolved, verified installation.
+    if found.installed && request == found.version && stable_triple(request) {
+        let path = "${r.roots.installs}/${folder(name)}/$request"
+        let target = std.sys.Fs.read_link(path) ?? ""
+        let slot = std.path.file_name(found.install_path) ?? ""
+        if !target.is_empty() && (target == found.install_path || target == "../$slot") &&
+            (std.sys.Fs.resolve(path) ?? "") == found.install_path {
+            let display = found.clone()
+            for i in 0..display.bins.len() {
+                let suffix = std.text.strip_prefix(display.bins[i], found.install_path) ?? continue
+                display.bins[i] = "$path$suffix"
+            }
+            return .Some(display)
+        }
+    }
+    .Some(found)
 }
 
 priv fn inline_selector(arg: str) -> Option<str> {

@@ -81,6 +81,7 @@ priv fn inventory(r: Resolved, filtered: bool) -> Vec<InstalledTool> needs { std
     let records = root_records(r.roots)
     for dir in std.sys.Fs.list(r.roots.installs)? {
         if !(dir.kind is .Dir) || !valid_name(dir.name) { continue }
+        if r.roots.identity && (r.roots.identities.any { item => item.view.name == dir.name }) { continue }
         if read_record(r.roots, dir.name, records) is .Some(tool) {
             found.push(tool)
         } else {

@@ -84,6 +84,13 @@ with a matching lock checksum continues to use its pinned artifact. Verify
 the result with `miseblood where node` and `miseblood current node` in each
 affected project.
 
+`miseblood ls node --installed --json` shows the physical variants and marks
+the active one. `ls --current` narrows the output to active requests. Use
+`where node` to inspect the project's selection. An explicit selector such
+as `where node@24.15.1` asks about that request separately. A lock bound to
+`node@24` can select a different artifact. Strict runtime requests still
+require matching lock entries when `MISE_LOCKED=1`.
+
 The native writer uses the default private Linux x64 store. It activates
 supported stable native archive installations with matching receipts.
 Other receipts can appear in the inventory without being eligible for

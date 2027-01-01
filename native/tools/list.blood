@@ -183,6 +183,27 @@ priv fn rows(r: Resolved, o: ListOptions, info: Inspection = Inspection {}) -> V
         if separate || seen.insert(v.install_path.clone()) { list.push(v.clone()) }
     }
     if !o.current {
+        if r.roots.identity && !o.missing {
+            // Conventional ls uses the physical directories too. Show the
+            // active request first, then the default copy and any siblings.
+            for preferred in [true, false] {
+                for item in r.roots.identities {
+                    let view = item.view
+                    let name = view.requested_as.clone() ?? unalias(view.backend)
+                    if view.platform != "linux-x64" || !view.version.starts_with(o.prefix) ||
+                        !matches_filter(o, name, view.backend, info) || seen.contains(view.dir) { continue }
+                    let path = "${r.roots.installs}/${folder(name)}/${view.version}"
+                    let target = std.sys.Fs.read_link(path) ?? ""
+                    let first = view.selected || target == view.dir || target == "../${view.name}"
+                    if first != preferred { continue }
+                    let _ = seen.insert(view.dir.clone())
+                    list.push(Version {
+                        name, version: view.version.clone(), backend: view.backend.clone(),
+                        install_path: view.dir.clone(), installed: true,
+                    })
+                }
+            }
+        }
         for tool in inventory(r, !o.names.is_empty())? {
             let name = tool.name.clone()
             if !matches_filter(o, name, tool.backend, info) { continue }
@@ -190,11 +211,14 @@ priv fn rows(r: Resolved, o: ListOptions, info: Inspection = Inspection {}) -> V
             for version in versions(r.roots, name, !o.installed)? {
                 if !version.starts_with(o.prefix) { continue }
                 let path = "$root/$version"
-                if r.roots.identity && (r.selected.any { v =>
-                    v.name == name && v.version == version && v.installed
-                }) { continue }
                 if !seen.insert(path.clone()) { continue }
-                let linked = (try std.sys.Fs.read_link(path)).is_ok()
+                let link = (try std.sys.Fs.read_link(path)).ok()
+                if r.roots.identity && link is .Some(target) {
+                    if (r.roots.identities.any { item =>
+                        item.view.version == version && (target == item.view.dir || target == "../${item.view.name}")
+                    }) { continue }
+                }
+                let linked = link.is_some()
                 let installed = !linked || !broken_link(path)
                 if (o.missing && installed) || (o.installed && !installed) { continue }
                 list.push(Version {
@@ -228,16 +252,28 @@ pub fn display_source(source: str, requested: str) -> str needs { std.sys.Env } 
     source.clone()
 }
 
-priv fn text_rows(list: Vec<Version>) -> Vec<str> needs { std.sys.Env } {
+priv fn text_rows(list: Vec<Version>, identity: bool = false) -> Vec<str> needs { std.sys.Env } {
     let left: u64 = 0
     let middle: u64 = 0
     let right: u64 = 0
     let versions_text: Vec<str> = []
     let sources: Vec<str> = []
+    let multiple: Set<str> = Set.new()
+    if identity {
+        let observed: Set<str> = Set.new()
+        for v in list {
+            let key = "${v.name}@${v.version}"
+            if !observed.insert(key.clone()) { let _ = multiple.insert(key) }
+        }
+    }
     for v in list {
         let ver = if v.installed { v.version.clone() }
             else if v.linked { "${v.version} (broken symlink)" }
             else { "${v.version} (missing)" }
+        if identity && v.installed && multiple.contains("${v.name}@${v.version}") {
+            let slot = std.path.file_name(v.install_path) ?? ""
+            if identity_suffix(slot).is_some() { ver.push(" [$slot]") }
+        }
         let source = display_source(v.source, source_version(v))
         left = std.num.max(left, v.name.len())
         middle = std.num.max(middle, ver.len())
@@ -277,7 +313,7 @@ priv fn list_versions(r: Resolved, args: Vec<str>, info: Inspection) -> u8 needs
     if o.json {
         std.sys.Stdio.write_out("${json_rows(list, !o.names.is_empty())}\n")?
     } else {
-        print_lines(text_rows(list))?
+        print_lines(text_rows(list, r.roots.identity))?
     }
     0
 }

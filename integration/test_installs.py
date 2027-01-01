@@ -199,8 +199,38 @@ class Installs(unittest.TestCase):
             self.invoke("exec", "--", "node", "ok", MISE_LOCKED="1"), "tool:ok\n"
         )
         self.assertEqual(self.invoke("where", "node").strip(), first["dir"])
-        for args in (("installs", "ls", "--json"), ("where", "node")):
+        for args in (
+            ("installs", "ls", "--json"),
+            ("where", "node"),
+            ("where", "node@1"),
+            ("where", "node@1.2.3"),
+            ("where", "node", "1.2.3"),
+            ("which", "--tool", "node@1", "node"),
+            ("which", "--tool", "node@1.2.3", "node"),
+            ("bin-paths", "node@1.2.3"),
+        ):
             self.assertEqual(self.invoke(*args), self.invoke(*args, baseline=True))
+        self.invoke(
+            "which", "--tool", "node@1.2.3", "node", status=None, MISE_LOCKED="1"
+        )
+        for state in ("locked", "unlocked", "inactive"):
+            if state == "unlocked":
+                self.c.lock.unlink()
+            elif state == "inactive":
+                self.c.config.write_text("[tools]\n")
+            for args in (
+                ("ls",),
+                ("ls", "--current"),
+                ("ls", "--json"),
+                ("ls", "--installed", "node", "--json"),
+            ):
+                with self.subTest(state=state, args=args):
+                    actual = self.invoke(*args)
+                    expected = self.invoke(*args, baseline=True)
+                    if "--json" in args:
+                        self.assertEqual(json.loads(actual), json.loads(expected))
+                    else:
+                        self.assertEqual(actual, expected)
 
     def test_concurrent_choices_keep_the_selection_and_version_link_together(self):
         self.install()
