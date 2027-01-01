@@ -26,6 +26,7 @@ pub struct Job {
     pub outputs: Vec<str> = [],
     pub quiet: bool = false,
     pub silent: bool = false,
+    pub retry: u64 = 0,
     /// Step zero is a silent skip_if check. Only an ordinary exit can decide it.
     pub condition: bool = false,
     pub skip: bool = false,
@@ -277,6 +278,7 @@ priv fn execute(
     let caching = jobs.any { job => job.artifact.is_some() }
     let logs: Vec<Transcript> = if caching { Vec.filled(jobs.len(), Transcript {}) } else { [] }
     let artifacts: Vec<mbl.ArtifactRun> = if caching { Vec.filled(jobs.len(), mbl.ArtifactRun {}) } else { [] }
+    let retried: Vec<u64> = Vec.filled(jobs.len(), 0)
     let code: u8 = 0
     // This deadline spans the entire graph, including checks and children
     // still running when another command finishes. Keep-going cannot reset it.
@@ -307,7 +309,7 @@ priv fn execute(
             }
             let step = plan.step[id]
             let verbose = !(opts.quiet || opts.silent || jobs[id].quiet || jobs[id].silent)
-            let first = step == 0 && plan.stage[id] == 0
+            let first = step == 0 && plan.stage[id] == 0 && retried[id] == 0
             if first { observe_start(mut records, id, jobs[id]) }
             if jobs[id].skip || (jobs[id].commands.is_empty() && jobs[id].stages.is_empty()) {
                 if jobs[id].skip && verbose { std.sys.Stdio.eprintln("[${jobs[id].name}] skipping task") }
@@ -321,7 +323,7 @@ priv fn execute(
                 finish(mut plan, id, false)
                 continue
             }
-            let before_body = if jobs[id].condition { step == 1 } else { first }
+            let before_body = if jobs[id].condition { step == 1 && retried[id] == 0 } else { first }
             if before_body && !opts.dry_run && jobs[id].artifact is .Some(config) {
                 let keys: Vec<str> = []
                 let eligible = for dep in jobs[id].required {
@@ -440,6 +442,23 @@ priv fn execute(
             rc = 1
             std.sys.Stdio.eprintln("[${jobs[id].name}] ERROR skip_if failed")
         }
+        // Restart the whole script sequence, retaining resolved prerequisites,
+        // history identity and the run deadline. Never repeat a skip probe,
+        // a signal interruption, or work cancelled by another failure.
+        let quiet = opts.quiet || opts.silent || jobs[id].quiet || jobs[id].silent
+        if rc != 0 && rc != 130 && (done.exited || done.expired) &&
+            retried[id] < jobs[id].retry && jobs[id].stages.is_empty() &&
+            (!jobs[id].condition || plan.step[id] > 0) &&
+            (code == 0 || opts.continue_on_error || plan.cleanup[id]) {
+            retried[id] += 1
+            plan.step[id] = if jobs[id].condition { 1 } else { 0 }
+            if caching { logs[id] = Transcript {} }
+            if !quiet {
+                std.sys.Stdio.eprintln("[${jobs[id].name}] attempt ${retried[id]} of ${jobs[id].retry + 1} failed, retrying")
+            }
+            plan.ready.push(std.Reverse.new(id))
+            continue
+        }
         if rc != 0 {
             observe_end(mut records, id, .Failed, .Some(rc))
             std.sys.Stdio.eprintln("[${jobs[id].name}] ERROR task failed")
@@ -459,7 +478,12 @@ priv fn execute(
                 }
             }
             if caching { logs[id] = Transcript {} }
-            if rc == 0 { observe_end(mut records, id, .Ok, .Some(0)) }
+            if rc == 0 {
+                if retried[id] != 0 && !opts.silent && !jobs[id].silent {
+                    std.sys.Stdio.eprintln("[${jobs[id].name}] passed on attempt ${retried[id] + 1} (flaky)")
+                }
+                observe_end(mut records, id, .Ok, .Some(0))
+            }
             if opts.timings && rc == 0 {
                 std.sys.Stdio.eprintln("[${jobs[id].name}] Finished in ${elapsed(starts[id])}")
             }

@@ -35,6 +35,7 @@ priv struct Cli {
     task_dir: str = "",
     task_tags: Vec<str> = [],
     task_cache: Option<str> = .None,
+    retry: Option<u64> = .None,
     tools: Vec<str> = [],
 }
 
@@ -178,6 +179,8 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
             _ if c.verb == "run" && s.starts_with("--tag=") => c.task_tags.push(s[6..].clone())
             "--task-cache" if c.verb == "run" => c.task_cache = .Some(option_value(a, mut i)?)
             _ if c.verb == "run" && s.starts_with("--task-cache=") => c.task_cache = .Some(s[13..].clone())
+            "--retry" if c.verb == "run" => c.retry = .Some(numeric(option_value(a, mut i)?)?)
+            _ if c.verb == "run" && s.starts_with("--retry=") => c.retry = .Some(numeric(s[8..].clone())?)
             "--skip-deps" if c.verb == "run" => c.skip_deps = true
             "--timeout" if c.verb == "run" => c.timeout = .Some(option_value(a, mut i)?)
             _ if c.verb == "run" && s.starts_with("--timeout=") => c.timeout = .Some(s[10..].clone())

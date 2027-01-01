@@ -23,6 +23,7 @@ priv struct Task {
     usage: str = "",
     blocked: str = "",
     cache: CacheInfo = CacheInfo {},
+    retry: Option<u64> = .None,
     global_env: Vec<str> = [],
     extra_sources: Vec<str> = [],
     from_script: bool = false,
@@ -96,6 +97,11 @@ priv fn task_spec(name: str, raw: toml.Value, root: str, source: str, global: bo
                 }
                 "alias" | "tags" | "depends" | "depends_post" | "wait_for" | "sources" | "outputs" | "run" => {}
                 "cache" => t.cache = cache_info(e.value)?
+                "retry" => {
+                    let .Int(count) = e.value else { fail invalid("expected integer task retries") }
+                    if count < 0 || count > 4294967295 { fail invalid("task retry is out of range") }
+                    t.retry = .Some(count.to_u64())
+                }
                 "watch" => {
                     let .Table(options) = e.value else { fail invalid("expected task watch settings") }
                     for field in options {

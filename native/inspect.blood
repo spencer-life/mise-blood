@@ -83,7 +83,7 @@ priv fn info(t: Task, cwd: str) -> TaskInfo fails { Problem } {
         cache: t.cache.clone(), outputs: output_metadata(t)?, shell: doc.get_str("shell"), skip_if: doc.get_str("skip_if"),
         mise_env: doc.get_str("mise_env"), lock: doc.get_str("lock"),
         quiet: doc.get_bool("quiet") ?? false, silent: doc.get_bool("silent") ?? false,
-        tools: requested, usage: t.usage.clone(), timeout: doc.get_str("timeout"),
+        tools: requested, usage: t.usage.clone(), timeout: doc.get_str("timeout"), retry: t.retry,
         run: run_json(t)?, file: if t.file.is_empty() { .None } else { .Some(t.file.clone()) },
     }
 }

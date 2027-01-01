@@ -153,6 +153,20 @@ parents that started. A cleanup task still needs successful prerequisites. The f
 failure sets the exit code. A run-wide timeout or an interrupt stops the entire run.
 See the [cleanup tests](../integration/test_task_cleanup.py) for examples.
 
+## Limit time and retry failures
+
+`miseblood run --timeout 1m30s check` gives the whole graph a shared deadline.
+A task's own `timeout` applies to each command. Durations include integer seconds,
+fractional units such as `1.5s`, compound spans and ISO durations such as `PT30S`.
+
+With experimental features enabled, `retry = 2` permits up to two additional attempts
+for a file task or a sequence of shell commands. `miseblood run --retry 0 check`
+disables retries for the entire graph. A retry starts at the first command, leaves
+successful prerequisites intact and keeps the original run deadline. Skip checks,
+interruptions and structured run groups never repeat. A task that passes on retry
+is reported as flaky. Only the successful attempt can populate its artifact cache.
+See the [retry tests](../integration/test_task_retries.py) for examples.
+
 ## Inspect declared calls and inputs
 
 With `experimental = true` under `[settings]`, `miseblood tasks plan -J build`

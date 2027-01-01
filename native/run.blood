@@ -1,22 +1,5 @@
 namespace mbl
 
-priv fn timeout_ns(s: str) -> u64 fails { Problem } {
-    if s.is_empty() { return 0 }
-    let i: u64 = 0
-    while i < s.len() && std.text.is_ascii_digit(s.byte(i)) { i += 1 }
-    let factor: u64 = match s[i..] {
-        "ms" => 1000000
-        "s" | "" => 1000000000
-        "m" => 60000000000
-        "h" => 3600000000000
-        "d" => 86400000000000
-        _ => fail unsupported("timeout unit")
-    }
-    let count = numeric(s[0..i])?
-    if count == 0 || count > std.u64.MAX / factor { fail invalid("invalid timeout") }
-    count * factor
-}
-
 priv fn command_line(text: str, shell: str, args: Vec<str>, env: Changes, cwd: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } fails { Problem } {
     let script = text.clone()
     for arg in args {
@@ -224,6 +207,8 @@ priv fn prepare_tasks(p: Project, cli: Cli, b: Book, requested: Vec<Call>) -> Pr
     let cfg = run_settings(p, cli)?
     if cli.timeout is .Some(limit) && limit.is_empty() { fail invalid("missing timeout") }
     let budget = timeout_ns(cfg.timeout)?
+    if cli.retry is .Some(count) && count > 4294967295 { fail invalid("task retry is out of range") }
+    let retry_enabled = false
     let plan = plan_tasks(p, b, requested, cfg.skip_deps)?
     let scopes: Map<str, TaskScope> = Map.new()
     let positions: Vec<u64> = Vec.filled(plan.calls.len(), 0)
@@ -264,6 +249,15 @@ priv fn prepare_tasks(p: Project, cli: Cli, b: Book, requested: Vec<Call>) -> Pr
             } else {
                 task_job(t, call, p, cli, ctx.base, ctx.catalog, ctx.resolved, mut nested)?
             }
+        }
+        if !retry_enabled && (cli.retry.is_some() || (t.retry ?? 0) > 0) {
+            task_experimental(p, "task retries")?
+            retry_enabled = true
+        }
+        // Only retry ordinary scripts. Repeating a stage would also
+        // repeat unrelated nested tasks that have already succeeded.
+        if !job.skip && t.entries.is_empty() && !(t.spec.get_bool("interactive") ?? false) {
+            job.retry = cli.retry ?? t.retry ?? 0
         }
         if !job.skip && (t.cache.enabled || t.cache.sandbox || t.cache.audit) {
             job.artifact = task_artifact(p, cli, cfg, t, call, job)?
@@ -320,5 +314,5 @@ priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
 test "duration parsing rejects overflow without a trap" {
     assert timeout_ns("5m")? == 300000000000
     assert (try timeout_ns("18446744073709551615h")).is_err()
-    assert (try timeout_ns("1month")).is_err()
+    assert (try timeout_ns("1unknown")).is_err()
 }
