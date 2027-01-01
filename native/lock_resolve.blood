@@ -63,16 +63,30 @@ priv fn lock_resolution(p: Project, o: LockOptions, target: LockTarget, req: Loc
     }
     let platforms = request_platforms(req, keys, true)
     platforms = platforms.filter { key => !implicit_exclusion(name, key, o) }
+    let replaced = previous.clone()
+    // A changed scalar configuration may still have an old lock binding.
+    // Replace only when there is one previous and one current request.
+    if slot.is_none() && pins.len() == 1 && pins[0].specs.len() == 1 &&
+        (target.requests.filter { other => other.name == name }).len() == 1 {
+        replaced = pins[0].specs[0].clone()
+    }
     if !resolve && current == version && slot is .Some(i) {
         let row = lock_row(doc, name, i)?
         let excluded = field_list(row, "unsupported_platforms")?
         if row.get("aube").is_some() || row.get("uv").is_some() { return .None }
+        if version_only_tool(name) { return .None }
         let missing: Vec<str> = []
         for key in platforms {
             if !excluded.contains(key) && !complete_platform(name, pins[i], row, key)? { missing.push(key.clone()) }
         }
         if missing.is_empty() { return .None }
         platforms = missing
+    }
+    if version_only_tool(name) {
+        if resolve || !mbl.tools.stable_triple(version) { fail invalid("lock $name with an exact stable version") }
+        if !release_policy(p, name, o.offline)?.mirror { fail invalid("unsupported package source policy") }
+        return .Some(LockResolution { name, previous: replaced, requested: req.spec.clone(), version, current,
+            resolve: false, platforms: [] })
     }
     let backend = mbl.tools.lock_backend(name) ?? fail invalid("no reviewed release source for $name")
     if platforms.is_empty() { fail invalid("no compatible platform for the selected release source") }
@@ -97,14 +111,6 @@ priv fn lock_resolution(p: Project, o: LockOptions, target: LockTarget, req: Loc
     if !resolve && !mbl.tools.direct_tool(name) && !mbl.tools.reviewed_release(backend, version) {
         fail invalid("no reviewed GitHub archive for $name@$version")
     }
-    // A changed scalar configuration can outlive its old lock binding.
-    // Reuse that slot only if this tool has exactly one previous and one
-    // current request. The editor still checks every piece of old metadata.
-    let replaced = previous.clone()
-    if slot.is_none() && pins.len() == 1 && pins[0].specs.len() == 1 &&
-        (target.requests.filter { other => other.name == name }).len() == 1 {
-        replaced = pins[0].specs[0].clone()
-    }
     .Some(LockResolution { name, previous: replaced, requested: req.spec.clone(), version, current, resolve, platforms })
 }
 
@@ -116,6 +122,11 @@ priv fn resolve_lock_updates(p: Project, o: LockOptions, planned: Vec<LockResolu
     for work in planned {
         let name = work.name.clone()
         let version = work.version.clone()
+        if version_only_tool(name) {
+            updates.push(LockUpdate { name: name.clone(), requested: work.requested.clone(), previous: work.previous.clone(),
+                version, backend: name.clone(), release: mbl.tools.Release {}, platform: "" })
+            continue
+        }
         let backend = mbl.tools.lock_backend(name) ?? fail invalid("missing release source")
         if work.resolve {
             let tool = mbl.tools.lock_feed(name) ?? fail invalid("missing public versions feed")

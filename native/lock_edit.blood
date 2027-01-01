@@ -29,6 +29,10 @@ priv fn lock_records(doc: toml.Value, name: str) -> Vec<mbl.tools.Pin> fails { P
     for item in items {
         let record = mbl.tools.lock_record(item, revision, "mise.lock") ?? fail invalid("invalid locked version")
         if !release_label(record.version) { fail invalid("unsupported locked version label") }
+        if !record.backend.is_empty() {
+            let (_, label) = mbl.tools.lock_selector(record.backend) ?? fail invalid("invalid locked backend name")
+            if !label.is_empty() { fail invalid("unexpected version in locked backend") }
+        }
         pins.push(record)
     }
     pins
@@ -62,6 +66,14 @@ priv fn lock_key(name: str) -> str {
 }
 
 priv fn update_assets(u: LockUpdate) -> Vec<mbl.tools.LockAsset> fails { Problem } {
+    if u.platform.is_empty() {
+        if !version_only_tool(u.name) || u.backend != u.name || !mbl.tools.stable_triple(u.version) ||
+            !u.additional.is_empty() || !u.release.url.is_empty() || !u.release.sha256.is_empty() ||
+            u.release.size != 0 || u.release.wheel.is_some() || !u.release.reason.is_empty() {
+            fail invalid("only a Go module or Cargo crate can have a version-only update")
+        }
+        return []
+    }
     let assets: Vec<mbl.tools.LockAsset> = [mbl.tools.LockAsset { platform: u.platform.clone(), release: u.release.clone() }]
     for item in u.additional { assets.push(item.clone()) }
     let seen: Set<str> = Set.new()

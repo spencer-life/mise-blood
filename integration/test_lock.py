@@ -92,6 +92,62 @@ class LockCompatibility(unittest.TestCase):
             self.lock.write_text(LOCK)
             self.assertEqual(self.compare_json("--check", "-p", "linux-x64"), [])
 
+    def test_exact_source_locks_do_not_authorize_binary_installation(self):
+        self.c.env["MISE_OFFLINE"] = "1"
+        for name in ("go:github.com/cli/cli/v2", "cargo:bat"):
+            with self.subTest(package=name):
+                self.lock.unlink(missing_ok=True)
+                self.config.write_text(f'[tools]\n"{name}" = "1.2.3"\n')
+                args = ("-p", "linux-x64")
+                changes = self.compare_json("-n", "--before=1d", *args)
+                self.assertEqual(changes[0]["name"], name)
+                self.assertEqual(
+                    json.loads(self.run_lock("--json", *args).stdout), changes
+                )
+                data = tomllib.loads(self.lock.read_text())["tools"][name]
+                self.assertEqual(
+                    data,
+                    [{"backend": name, "version": "1.2.3", "specifiers": ["1.2.3"]}],
+                )
+                self.compare_json("--check")
+                self.compare_json("-n", "--before", "1d", *args)
+                self.c.assert_refused("install", "--locked", name)
+                self.run_lock(f"{name}@1.3.1", *args)
+                self.assertIn('"1.3.1"', self.config.read_text())
+                self.compare_json("--check", *args)
+                self.lock.write_text(
+                    self.lock.read_text() + 'extra = "release-specific"\n'
+                )
+                before = self.snapshot()
+                self.c.assert_refused("lock", f"{name}@1.4.0", *args)
+                self.assertEqual(self.snapshot(), before)
+                self.config.write_text(f'[tools]\n"{name}" = "latest"\n')
+                self.c.assert_refused("lock", "--bump", *args)
+
+    def test_dependency_graph_requirements_by_revision(self):
+        for name in ("npm:@scope/tool", "pipx:black", "pypi:httpie"):
+            with self.subTest(package=name):
+                self.config.write_text(f'[tools]\n"{name}"="1.2.3"\n')
+                content = (
+                    f'[[tools."{name}"]]\nversion="1.2.3"\n'
+                    f'backend="{name}"\nspecifiers=["1.2.3"]\n'
+                )
+                self.lock.write_text("lockfile_version = 1\n" + content)
+                self.compare_json("--check", "-p", "linux-x64")
+                self.lock.write_text("lockfile_version = 2\n" + content)
+                rows = json.loads(
+                    self.run_lock("--check", "--json", "-p", "linux-x64", code=1).stdout
+                )
+                self.assertEqual(len(rows), 2)
+                self.assertIn("dependency graph", rows[0]["problems"][0])
+                self.assertIsNone(rows[0]["platform"])
+                self.assertFalse(rows[1]["problems"])
+                self.lock.write_text(
+                    "lockfile_version = 5\n"
+                    + content.replace(f'backend="{name}"', 'backend="cargo:bat"')
+                )
+                self.c.assert_refused("lock", "--check")
+
     def test_bun_check_expands_platform_variants_and_qualifiers(self):
         self.config.write_text('[tools]\nbun="1.5.0"\n')
         records = [
@@ -166,6 +222,12 @@ class LockCompatibility(unittest.TestCase):
         for text in (LOCK + PIN, LOCK.replace(" = 5", " = 99"), "[broken"):
             self.lock.write_text(text)
             self.c.assert_refused("lock", "--check")
+        self.lock.write_text(
+            LOCK.replace("core:node", "github:https://user:sensitive@host/name")
+        )
+        failed = self.c.invoke(self.c.blood, "lock", "--check", "--json")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertNotIn("sensitive", failed.stdout + failed.stderr)
 
     def test_read_only_options_and_trust(self):
         self.config.write_text(CONFIG)

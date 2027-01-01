@@ -25,7 +25,7 @@ their commands.
 | `miseblood lock python node` | Limit the operation to these configured tools. |
 | `miseblood lock python@3.14.11` | Select that release. A scalar request of `"3.14"` stays unchanged. A request of `"3.13"` advances to `"3.14"`. |
 | `miseblood lock --bump --dry-run --json` | Resolve floating requests such as `"26"` and `"latest"` again. Exact requests keep their versions. |
-| `miseblood lock --minimum-release-age 7d` | Filter newly resolved floating releases by publication date. An ISO date also works. |
+| `miseblood lock --minimum-release-age 7d` | Filter newly resolved floating releases by publication date. An ISO date or the `--before` alias also works. |
 | `miseblood lock --upgrade` | Add request bindings to older locks and upgrade them to format 5. |
 | `miseblood lock --local` | Select the local override lock, such as `mise.local.lock`. |
 | `miseblood lock --global` | Select the separately approved user configuration. Writes require a dedicated miseblood directory with one `config.toml`. |
@@ -57,6 +57,8 @@ before it produces a report.
 directories and whether the expected files exist. It does not fetch tools
 or dependencies. For a uv graph, `--check` verifies the declared SHA-256
 against the local `uv.lock` and checks the package name and version.
+From lockfile format 2 on, an npm entry requires its Aube graph and a
+pipx or PyPI entry requires its uv graph.
 
 Inspection describes the provenance in a trusted lock. It does not fetch
 artifacts, reverify attestations, run hooks or prove that a particular
@@ -87,6 +89,11 @@ build. Native installation currently targets Linux x64.
   entries. Tools with a required signing workflow retain their verified
   `github-attestations` provenance. The catalog is a bounded snapshot.
   A trusted existing lock can cover additional compatible release archives.
+- An explicit Go module or Cargo crate with an exact stable version, such
+  as `"go:github.com/cli/cli/v2" = "2.108.0"` or `"cargo:bat" = "0.26.1"`,
+  can be pinned offline. These records contain a version and its request
+  bindings. They include no archive digest and cannot authorize a binary
+  install. The `go` runtime has its own verified archive support.
 
 For a maintainer review, place vendor files under
 `DIRECTORY/OWNER/REPOSITORY/TAG/`. Include each Linux x64 archive,

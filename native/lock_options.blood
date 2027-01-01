@@ -54,9 +54,9 @@ priv fn lock_options(cli: Cli) -> LockOptions needs { std.sys.Env } fails { Prob
             "--platform" | "-p" => add_platforms(mut options.platforms, option_value(cli.rest, mut i)?)?
             _ if arg.starts_with("--platform=") => add_platforms(mut options.platforms, arg[11..].clone())?
             _ if arg.starts_with("-p") => add_platforms(mut options.platforms, arg[2..].clone())?
-            "--minimum-release-age" => options.age = option_value(cli.rest, mut i)?
-            _ if arg.starts_with("--minimum-release-age=") => {
-                options.age = arg[22..].clone()
+            "--minimum-release-age" | "--before" => options.age = option_value(cli.rest, mut i)?
+            _ if arg.starts_with("--minimum-release-age=") || arg.starts_with("--before=") => {
+                options.age = std.text.splitn(arg, "=", 2)[1].clone()
                 if options.age.is_empty() { fail invalid("missing release age") }
             }
             "-j" | "--jobs" => { let _ = numeric(option_value(cli.rest, mut i)?)? }
@@ -130,7 +130,8 @@ test "lock option ownership never treats a preview as a value" {
         assert good.age == "24h" && good.selectors.lookup("node") == .Some("24.1.0")
         let bad: Vec<Vec<str>> = [["-p", "--dry-run"], ["--minimum-release-age", "-n"], ["--check", "--bump"],
             ["--check", "go@1.2.3"], ["--check", "--dry-run"], ["--sidecars", "python"], ["--verify"],
-            ["--local", "--global"], ["--upgrade", "node"], ["node@"], ["--platform", "linux-x86_64"]]
+            ["--local", "--global"], ["--upgrade", "node"], ["node@"], ["--platform", "linux-x86_64"],
+            ["--before", "--dry-run"], ["--before="], ["--before", "7d", "--check"]]
         for args in bad { assert (try lock_options(Cli { verb: "lock", rest: args.clone() })).is_err() }
     }
 }
