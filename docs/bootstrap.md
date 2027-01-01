@@ -59,3 +59,40 @@ The writer checks every target first, then publishes individual files
 atomically in dependency order. It checks each preimage again under a
 directory lock. A failure midway through a batch can leave earlier changes in
 place. Keep a copy of any local edits you want to restore before applying.
+
+## Managed shell activation
+
+```toml
+[bootstrap.mise_shell_activate]
+bash = true
+zsh = true
+fish = "auto"
+```
+
+```sh
+miseblood bootstrap mise-shell-activate status --json
+miseblood bootstrap mise-shell-activate apply --dry-run
+```
+
+The shorter `bootstrap shell` form accepts the same commands. Bash and Zsh
+select static shims in the login profile and prompt activation in the
+interactive startup file. You can choose individual targets with `bashrc`,
+`bash_profile`, `zshrc`, `zprofile` and `zshenv`. Set a target to `false` to
+skip it or choose `"activate"` or `"shims"` explicitly. Fish supports
+`"auto"`, which activates the prompt in interactive sessions and uses
+shims in other sessions.
+
+The preview lists the startup files that would change. Applying with
+`miseblood bootstrap shell apply --yes` writes one marked block per
+selected file, preserving permissions and unrelated text. It refuses
+existing activation outside the block, ambiguous markers, links and a
+new `.bash_profile` that would hide `.profile` or `.bash_login`. Ensure
+`miseblood` is already on your login shell's PATH before applying.
+
+To undo with the same configuration selected, review
+`miseblood bootstrap shell remove --dry-run`, then use
+`miseblood bootstrap shell remove --yes`. This miseblood extension
+only removes matching blocks. If the block created a new file and the
+file still contains just that block, removal restores its absence. If
+someone changed text in the block, review the changes before applying
+again or editing the startup file yourself.

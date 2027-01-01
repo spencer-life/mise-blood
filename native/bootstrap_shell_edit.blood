@@ -1,0 +1,155 @@
+namespace mbl
+
+priv const BOOTSTRAP_SHELL_BEGIN: str = "# >>> miseblood:activate >>>"
+priv const BOOTSTRAP_SHELL_END: str = "# <<< miseblood:activate <<<"
+priv const BOOTSTRAP_SHELL_NEW: str = "# miseblood created this file"
+priv const BOOTSTRAP_SHELL_SEP: str = "# miseblood added a separator before this block"
+
+// Loading a login profile and then an interactive profile is normal. A
+// static shim activation can hand control to the dynamic prompt only while
+// its PATH still matches. A second static activation must leave hooks alone.
+priv fn bootstrap_shell_script(entry: BootstrapShellEntry) -> str {
+    if entry.shell == "fish" {
+        let command = if entry.mode == "auto" {
+            "    if status is-interactive\n        command miseblood activate fish | source\n    else\n        command miseblood activate fish --shims | source\n    end\n"
+        } else if entry.mode == "shims" { "    command miseblood activate fish --shims | source\n" }
+            else { "    command miseblood activate fish | source\n" }
+        return "if command -sq miseblood\n${command}end\n"
+    }
+    let command = if entry.mode == "shims" {
+        r#"if command -v miseblood >/dev/null 2>&1 && [[ -z "${__MBL_ACTIVE+x}${__MISEBLOOD_SHIMS_BEFORE+x}" ]]; then
+    eval "$(command miseblood activate @SHELL@ --shims)"
+fi
+"#
+    } else {
+        r#"if command -v miseblood >/dev/null 2>&1; then
+    if [[ -n "${__MISEBLOOD_SHIMS_BEFORE+x}" ]]; then
+        eval "$(command miseblood deactivate @SHELL@)"
+    fi
+    if [[ -z "${__MISEBLOOD_SHIMS_BEFORE+x}" ]]; then
+        eval "$(command miseblood activate @SHELL@)"
+    fi
+fi
+"#
+    }
+    command.replace("@SHELL@", entry.shell)
+}
+
+priv fn bootstrap_shell_conflict(text: str) -> bool {
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("#") { continue }
+        if line.contains("mise activate ") || line.contains("miseblood activate ") ||
+            line.contains("mise hook-env ") || line.contains("miseblood hook-env ") { return true }
+    }
+    false
+}
+
+// Restrict edits to one complete, line-aligned managed block. A marker
+// records when appending required a separator so removal can return the
+// original file byte for byte, including an absent final newline.
+priv fn bootstrap_shell_patch(mut edit: BootstrapShellEdit, original: str, remove: bool)
+    fails { Problem } {
+    if original.contains("\0") { fail invalid("invalid startup file text") }
+    let newline = if original.contains("\r\n") { "\r\n" } else { "\n" }
+    let input = if newline == "\r\n" { original.replace("\r\n", "\n") } else { original.clone() }
+    if input.contains("\r") || (newline == "\r\n" && input.replace("\n", "\r\n") != original) {
+        fail invalid("mixed startup file line endings")
+    }
+    let prefix = input.clone()
+    let suffix = ""
+    let current = ""
+    let created = edit.file.expected.is_none()
+    let separator = !input.is_empty() && !input.ends_with("\n")
+    if input.contains(BOOTSTRAP_SHELL_BEGIN) || input.contains(BOOTSTRAP_SHELL_END) {
+        let parts = input.split(BOOTSTRAP_SHELL_BEGIN)
+        if parts.len() != 2 || (!parts[0].is_empty() && !parts[0].ends_with("\n")) || parts[0].contains(BOOTSTRAP_SHELL_END) {
+            fail invalid("ambiguous shell activation markers")
+        }
+        let rest = parts[1].split(BOOTSTRAP_SHELL_END)
+        if rest.len() != 2 || !rest[0].starts_with("\n") || !rest[0].ends_with("\n") || !rest[1].starts_with("\n") {
+            fail invalid("incomplete shell activation markers")
+        }
+        edit.managed = true
+        prefix = parts[0].clone()
+        suffix = rest[1][1..].clone()
+        current = rest[0][1..].clone()
+        created = current.starts_with("$BOOTSTRAP_SHELL_NEW\n")
+        separator = current.starts_with("$BOOTSTRAP_SHELL_SEP\n")
+        if created {
+            current = std.text.strip_prefix(current, "$BOOTSTRAP_SHELL_NEW\n") ?? fail invalid("missing activation marker")
+            edit.remove_file = remove && prefix.is_empty() && suffix.is_empty()
+        }
+        if separator {
+            prefix = std.text.strip_suffix(prefix, "\n") ?? fail invalid("missing activation separator")
+            current = std.text.strip_prefix(current, "$BOOTSTRAP_SHELL_SEP\n") ?? fail invalid("missing activation marker")
+        }
+    }
+    let expected = bootstrap_shell_script(edit.entry)
+    if edit.managed {
+        if current == expected { edit.entry.state = "applied" }
+        else {
+            edit.entry.state = "differs"
+            edit.entry.reason = "block content differs"
+        }
+    }
+    if !remove && (bootstrap_shell_conflict(prefix) || bootstrap_shell_conflict(suffix)) {
+        edit.conflict = true
+        edit.entry.state = "differs"
+        edit.entry.reason = "activation outside managed block"
+    }
+    let body = prefix.clone()
+    if !remove {
+        if separator { body.push("\n") }
+        body.push("$BOOTSTRAP_SHELL_BEGIN\n")
+        if created { body.push("$BOOTSTRAP_SHELL_NEW\n") }
+        if separator { body.push("$BOOTSTRAP_SHELL_SEP\n") }
+        body.push(expected)
+        body.push("$BOOTSTRAP_SHELL_END\n")
+    }
+    body.push(suffix)
+    edit.file.body = if newline == "\r\n" { body.replace("\n", "\r\n") } else { body }
+}
+
+priv fn bootstrap_shell_edits(p: Project, remove: bool) -> Vec<BootstrapShellEdit>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let edits: Vec<BootstrapShellEdit> = []
+    for entry in bootstrap_shell_entries(p)? {
+        let path = bootstrap_path(entry.path)?
+        let file = GeneratedFile { path: path.clone(), body: "" }
+        let edit = BootstrapShellEdit { entry: entry.clone(), file }
+        let input = if std.sys.Fs.exists(path)? {
+            let text = generation_read(path)?
+            edit.file.expected = .Some(text.clone())
+            text
+        } else { "" }
+        bootstrap_shell_patch(mut edit, input, remove)?
+        // Bash reads only the first login file it finds. Creating a new
+        // profile must never hide a user's existing login initialization.
+        if !remove && entry.target == "bash_profile" && edit.file.expected.is_none() &&
+            (std.sys.Fs.exists(bootstrap_path("~/.bash_login")?)? || std.sys.Fs.exists(bootstrap_path("~/.profile")?)?) {
+            edit.conflict = true
+            edit.entry.state = "differs"
+            edit.entry.reason = "creating .bash_profile would hide an existing login file"
+        }
+        edits.push(edit)
+    }
+    edits
+}
+
+// Undo may remove a whole file only if this exact generated block created
+// it and no other text has since been added. Never unlink arbitrary paths.
+priv fn bootstrap_shell_unlink(file: GeneratedFile)
+    needs { std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    let parent = std.path.parent(file.path) ?? fail std.os.Errno { code: std.os.EINVAL }
+    let name = std.path.file_name(file.path) ?? fail std.os.Errno { code: std.os.EINVAL }
+    let dir = store_directory(parent, true)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let lock = lock_state(dir, false)?
+    defer std.os.close_quiet(move lock)
+    if !file.body.is_empty() || file.expected.is_none() || generated_existing(dir, name)? != file.expected {
+        fail std.os.Errno { code: std.os.EAGAIN }
+    }
+    dir.unlink_at(name, 0)?
+    dir.sync()?
+}

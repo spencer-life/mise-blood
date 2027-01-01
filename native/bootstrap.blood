@@ -67,7 +67,7 @@ priv fn bootstrap_options(cli: Cli) -> BootstrapRequest fails { Problem } {
     }
     if words.len() == 1 && (words[0] == "plan" || words[0] == "status") {
         request.action = words[0].clone()
-    } else if words.len() == 2 && (words[1] == "apply" || words[1] == "status") {
+    } else if words.len() == 2 && (words[1] == "apply" || words[1] == "status" || words[1] == "remove") {
         request.part = bootstrap_part(words[0])?
         request.action = words[1].clone()
     } else if !words.is_empty() { fail invalid("expected bootstrap plan, status or PART apply|status") }
@@ -75,9 +75,10 @@ priv fn bootstrap_options(cli: Cli) -> BootstrapRequest fails { Problem } {
         (!words.is_empty() && (!request.only.is_empty() || !request.skip.is_empty())) {
         fail invalid("use --only or --skip with the top-level bootstrap run")
     }
-    if (request.json && request.action == "apply") || (request.missing && request.action != "status") ||
+    let applying = request.action == "apply" || request.action == "remove"
+    if (request.json && applying) || (request.missing && request.action != "status") ||
         ((request.unprivileged || request.detailed) && request.action != "plan") ||
-        ((request.yes || request.preview) && request.action != "apply") {
+        ((request.yes || request.preview) && !applying) {
         fail invalid("option does not apply to this bootstrap operation")
     }
     request
@@ -122,6 +123,11 @@ priv fn bootstrap_command(cli: Cli) -> u8
         let files = bootstrap_files(p)?
         return bootstrap_plan_output(bootstrap_plan(files)?, request)?
     }
+    if bootstrap_wants(request, "mise-shell-activate") &&
+        (request.part == "mise-shell-activate" || request.only.len() == 1) {
+        return bootstrap_shell_command(p, request)?
+    }
+    if request.action == "remove" { fail invalid("remove is only available for managed shell activation blocks") }
     if bootstrap_wants(request, "files") && (request.part == "files" || request.only.len() == 1) {
         let files = bootstrap_files(p)?
         if request.action == "status" { return bootstrap_files_status(files, request)? }
