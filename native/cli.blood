@@ -34,7 +34,9 @@ priv struct Cli {
 }
 
 priv fn option_value(a: Vec<str>, mut i: u64) -> str fails { Problem } {
-    if i + 1 >= a.len() {
+    // Never consume a preview, scope, policy or inspection flag as data.
+    // Use ./-name for an option-like path. Task argv is parsed separately.
+    if i + 1 >= a.len() || a[i + 1].starts_with("-") {
         fail invalid("missing value for ${a[i]}")
     }
     i += 1
@@ -195,11 +197,6 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
                     break
                 }
             }
-        }
-        // A missing option value must not consume the inspection flag and
-        // turn a request for a plan into a normal run.
-        if c.verb == "run" && s != "--json" && a[i] == "--json" {
-            fail invalid("missing value for $s before --json")
         }
         i += 1
     }

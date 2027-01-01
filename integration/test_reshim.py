@@ -68,6 +68,11 @@ exit 17
     def reshim(self, *args, **kwargs):
         return self.invoke(self.cli, "reshim", *args, **kwargs)
 
+    def test_missing_global_option_must_not_turn_a_preview_into_a_write(self):
+        for arg in ("--dry-run", "-n"):
+            self.invoke(self.cli, "-E", arg, "reshim", status=1)
+            self.assertFalse(self.shims.exists())
+
     def test_preview_concurrent_creation_and_idempotence_preserve_files(self):
         for flag in ("-n", "--dry-run"):
             self.assertEqual(self.reshim(flag).stdout, f"would create {COMMAND}\n")

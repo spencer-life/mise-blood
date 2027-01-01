@@ -30,6 +30,35 @@ class TaskPlan(unittest.TestCase):
         trap.chmod(0o700)
         self.env["MISEBLOOD_FALLBACK"] = str(trap)
 
+    def test_missing_option_values_cannot_consume_preview_or_scope_flags(self):
+        for word in (
+            "--dry-run",
+            "-n",
+            "--dry-run-code",
+            "--json",
+            "-J",
+            "--show",
+            "-g",
+            "--global",
+            "-l",
+            "--local",
+            "--offline",
+            "--locked",
+        ):
+            (self.project / word).mkdir()
+            for option in ("-C", "--cd", "-E", "--profile"):
+                with self.subTest(option=option, flag=word):
+                    self.call(
+                        option, word, "-C", ".", "run", "work", error="missing value"
+                    )
+            self.call("run", "--dir", word, "work", error="missing value")
+        self.assertEqual(
+            json.loads(self.call("-C", "./--dry-run/..", *PLAN, "work"))["tasks"][0][
+                "name"
+            ],
+            "work",
+        )
+
     def snapshot(self):
         # Include project, home, state, config, installation and cache trees.
         return {path: path.lstat().st_mtime_ns for path in self.root.rglob("*")}
