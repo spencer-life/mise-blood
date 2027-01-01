@@ -73,38 +73,40 @@ priv fn extended(child: toml.Value, template: toml.Value, script: bool) -> toml.
     .Table(result)
 }
 
-priv fn apply_templates(mut b: Book, p: Project) fails { Problem } {
-    let names: Vec<str> = []
-    for task in b.tasks.values_view() {
-        if task.spec.get("extends").is_some() { names.push(task.name.clone()) }
-    }
-    if names.is_empty() { return }
-    let templates: Map<str, Template> = Map.new()
+priv fn load_templates(mut b: Book, p: Project) fails { Problem } {
     for layer in p.files {
         let .Some(table) = layer.doc.get("task_templates") else { continue }
         let .Table(entries) = table else { fail invalid("expected [task_templates] in ${layer.source}") }
         for e in entries {
-            templates.insert(e.key.clone(), Template { source: layer.source.clone(), spec: e.value.clone() })
+            b.templates.insert(e.key.clone(), Template { source: layer.source.clone(), spec: e.value.clone() })
         }
     }
-    for name in names {
-        let .Some(task) = b.tasks.get_cloned(name) else { continue }
-        let .Some(base) = task.spec.get_str("extends") else { fail invalid("expected a template name for $name") }
-        let .Some(template) = templates.get_view(base) else { fail invalid("unknown task template $base for $name") }
-        let script = task.file == task.source
-        let doc = extended(task.spec, template.spec, script)?
-        let t = task_spec(name, doc, task.root, task.source, task.global)?
-        t.template_source = template.source.clone()
-        if script {
-            t.file = task.file.clone()
-            t.hidden = task.hidden
-            if !task.usage.is_empty() {
-                if !t.usage.is_empty() { t.usage.push("\n") }
-                t.usage.push(task.usage)
-            }
-        }
-        b.tasks.insert(name.clone(), t)
+}
+
+// Expand inherited commands before resolving file/inline precedence. A
+// template can turn an apparent metadata overlay into a replacement task.
+priv fn with_template(b: Book, move task: Task) -> Task fails { Problem } {
+    if task.spec.get("extends").is_none() { return task }
+    let name = task.name
+    let .Some(base) = task.spec.get_str("extends") else { fail invalid("expected a template name for $name") }
+    let .Some(template) = b.templates.get_view(base) else { fail invalid("unknown task template $base for $name") }
+    let script = task.file == task.source
+    let doc = extended(task.spec, template.spec, script)?
+    let t = task_spec(name, doc, task.root, task.source, task.global)?
+    t.from_script = task.from_script
+    t.extra_sources = task.extra_sources.clone()
+    if template.source != task.source && !t.extra_sources.contains(template.source) {
+        t.extra_sources.push(template.source.clone())
     }
+    if script {
+        t.file = task.file.clone()
+        t.hidden = task.hidden
+        if !task.usage.is_empty() {
+            if !t.usage.is_empty() { t.usage.push("\n") }
+            t.usage.push(task.usage)
+        }
+    }
+    t
 }
 
 test "named task template fills defaults and merges scoped settings" {

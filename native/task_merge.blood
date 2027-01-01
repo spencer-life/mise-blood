@@ -1,0 +1,186 @@
+namespace mbl
+
+// Config files are loaded from lower to higher precedence. A script and its
+// extensionless spelling share one command slot within the same project root.
+priv fn supplies_command(raw: toml.Value) -> bool {
+    if raw is .Array(items) { return !items.is_empty() }
+    if !(raw is .Table(_)) || raw.get("file").is_some() { return true }
+    for key in ["run", "run_windows"] {
+        let .Some(value) = raw.get(key) else { continue }
+        if value is .Array(items) && items.is_empty() { continue }
+        return true
+    }
+    false
+}
+
+priv fn local_scripts(b: Book, key: str, root: str, global: bool) -> Vec<str> {
+    if b.tasks.get_view(key) is .Some(t) && t.root == root && t.global == global {
+        if t.file == t.source { return [key.clone()] }
+        return []
+    }
+    let .Some(variants) = b.scripts.get_view(key) else { return [] }
+    let targets: Vec<str> = []
+    for name in variants {
+        let .Some(t) = b.tasks.get_view(name) else { continue }
+        if t.root == root && t.global == global && t.file == t.source { targets.push(name.clone()) }
+    }
+    targets
+}
+
+// Two declarations can name the same script. Resolve their priority before
+// inserting either one, including when the declarations are in reverse order.
+priv fn script_owners(b: Book, p: Project, root: str, global: bool, selected: u64) -> std.BTreeMap<str, str> fails { Problem } {
+    let owners: std.BTreeMap<str, str> = std.BTreeMap.new()
+    if b.scripts.is_empty() { return owners }
+    let i = p.files.len()
+    while i > selected {
+        i -= 1
+        let f = p.files[i]
+        if f.global != global || (!global && f.root != root) { continue }
+        let .Some(.Table(entries)) = f.doc.get("tasks") else { continue }
+        let keys: Vec<str> = []
+        for e in entries {
+            if !b.scripts.contains(e.key) && !b.tasks.contains(e.key) { continue }
+            if supplies_command(e.value) { keys.push(e.key.clone()) }
+            else if e.value.get("extends").is_some() {
+                let task = with_template(b, task_spec(e.key, e.value, f.root, f.source, global)?)?
+                if supplies_command(task.spec) { keys.push(e.key.clone()) }
+            }
+        }
+        keys.sort()
+        for key in keys {
+            if owners.contains(key) { continue }
+            for name in local_scripts(b, key, root, global) {
+                if owners.contains(name) { continue }
+                owners.insert(name.clone(), key.clone())
+                let stem = file_name(name)
+                if !owners.contains(stem) && local_scripts(b, stem, root, global).contains(name) {
+                    owners.insert(stem, key.clone())
+                }
+            }
+        }
+    }
+    owners
+}
+
+priv fn additive_values(base: toml.Value, local: toml.Value, unique: bool) -> toml.Value {
+    let values: Vec<toml.Value> = []
+    let seen: Set<str> = Set.new()
+    for part in [base.clone(), local.clone()] {
+        let items: Vec<toml.Value> = if part is .Array(a) { a.clone() } else { [part.clone()] }
+        for value in items {
+            if unique && value is .Str(s) && !seen.insert(s.clone()) { continue }
+            values.push(value.clone())
+        }
+    }
+    .Array(values)
+}
+
+// A metadata-only block retains the command and any security-sensitive
+// settings on the base. Keep each contributing file for trust and freshness.
+priv fn decorate_task(base: Task, local: Task) -> Task fails { Problem } {
+    let raw = if base.spec is .Table(_) { base.spec.clone() }
+        else { toml.Value.Table([toml.Entry { key: "run", value: base.spec.clone() }]) }
+    let .Table(fields) = overlay(raw, local.spec)? else { fail invalid("expected task metadata") }
+    let merged: Vec<toml.Entry> = []
+    for field in fields {
+        if base.file == base.source && (field.key == "run" || field.key == "file") { continue }
+        let value = field.value.clone()
+        if raw.get(field.key) is .Some(prior) && local.spec.get(field.key) is .Some(next) {
+            match field.key {
+                "env" | "vars" | "tools" => value = overlay(prior, next)?
+                "alias" | "tags" => value = additive_values(prior, next, true)
+                "depends" | "depends_post" | "wait_for" | "sources" => value = additive_values(prior, next, false)
+                "run" | "outputs" => { if next is .Array(a) && a.is_empty() { value = prior.clone() } }
+                "description" | "usage" => { if next is .Str(s) && s.is_empty() { value = prior.clone() } }
+                _ => {}
+            }
+        }
+        merged.push(toml.Entry { key: field.key.clone(), value })
+    }
+    let t = task_spec(base.name, .Table(merged), base.root, base.source, base.global)?
+    t.file = base.file.clone()
+    t.from_script = base.from_script
+    if local.usage.is_empty() { t.usage = base.usage.clone() }
+    t.extra_sources = base.extra_sources.clone()
+    if local.source != t.source && !t.extra_sources.contains(local.source) {
+        t.extra_sources.push(local.source.clone())
+    }
+    for source in local.extra_sources {
+        if source != t.source && !t.extra_sources.contains(source) { t.extra_sources.push(source.clone()) }
+    }
+    t
+}
+
+priv fn merge_scope(mut b: Book, p: Project, root: str, global: bool, selected: u64) fails { Problem } {
+    let owners = script_owners(b, p, root, global, selected)?
+    // Remove all claimed scripts while the original file index is intact.
+    // A lower-priority metadata layer must not hide a script from its winner.
+    for key in owners.keys_cloned() {
+        if b.tasks.get_view(key) is .Some(t) && t.root == root && t.global == global && t.file == t.source {
+            let _ = b.tasks.remove(key)
+        }
+    }
+    let overlays: std.BTreeMap<str, Task> = std.BTreeMap.new()
+    for index in 0..p.files.len() {
+        let f = p.files[index]
+        if f.global != global || (!global && f.root != root) { continue }
+        let .Some(tasks) = f.doc.get("tasks") else { continue }
+        let .Table(entries) = tasks else { fail invalid("expected a tasks table in ${f.source}") }
+        if b.tasks.is_empty() && owners.is_empty() {
+            insert_tasks(mut b, entries, f.root, f.source, global)?
+            continue
+        }
+        // The reference resolves ties in lexical order, so the short name
+        // takes priority over its long form regardless of TOML table order.
+        // Apply lower priority entries first. Leave ordinary projects unsorted.
+        let order: Vec<u64> = []
+        if !b.scripts.is_empty() && entries.len() > 1 {
+            for i in 0..entries.len() { order.push(i) }
+            order.sort_by { i, j => std.text.cmp(entries[j].key, entries[i].key) }
+        }
+        for i in 0..entries.len() {
+            let e = entries[if order.is_empty() { i } else { order[i] }]
+            let task = with_template(b, task_spec(e.key, e.value, f.root, f.source, global)?)?
+            let owner = owners.get_cloned(e.key)
+            // A block below the layer selecting this include can provide
+            // metadata, but its command cannot displace the chosen script.
+            // Removing an exact extensionless script may expose a sibling
+            // still owned by the file index. Its stem remains a selector.
+            let file_wins = (index < selected || (owner is .Some(key) && key == e.key)) &&
+                !local_scripts(b, e.key, root, global).is_empty()
+            if !file_wins && supplies_command(task.spec) {
+                if owner is .Some(key) && key != e.key { continue }
+                task.from_script = owner.is_some()
+            } else {
+                if !(task.spec is .Table(_)) { task.spec = .Table([]) }
+                let matched = false
+                for target in local_scripts(b, e.key, root, global) {
+                    if owners.contains(target) { continue }
+                    overlays.insert(target.clone(), task.clone())
+                    matched = true
+                }
+                if matched && (file_wins || owner.is_none()) { continue }
+                if owner is .Some(key) { task.name = key.clone() }
+                if b.tasks.get_view(task.name) is .Some(base) && base.root == root && base.global == global {
+                    if base.file != base.source && (supplies_command(base.spec) ||
+                        ((!base.depends.is_empty() || !base.post.is_empty()) && task.depends.is_empty() && task.post.is_empty())) {
+                        task = decorate_task(base, task)?
+                        // An inline base plus an inline override is addressed
+                        // under the resulting TOML key in the reference CLI.
+                        task.from_script = false
+                    }
+                }
+            }
+            b.tasks.insert(task.name.clone(), task)
+        }
+    }
+    // A script takes only its highest-precedence overlay, irrespective of
+    // which spelling was used by the lower layer.
+    for name in overlays.keys_cloned() {
+        let .Some(base) = b.tasks.get_view(name) else { continue }
+        let .Some(local) = overlays.get_view(name) else { continue }
+        let task = decorate_task(base, local)?
+        b.tasks.insert(name.clone(), task)
+    }
+}

@@ -72,17 +72,15 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
     child_profiles(mut env, cli)?
     assign(mut env, "MISE_ORIGINAL_CWD", std.path.resolve(".")?)?
     assign(mut env, "MISE_PROJECT_ROOT", t.root)?
-    assign(mut env, "MISE_TASK_NAME", t.name)?
+    assign(mut env, "MISE_TASK_NAME", task_label(t))?
     assign(mut env, "MISE_TASK_FILE", file)?
     assign(mut env, "MISE_TASK_DIR", std.path.parent(file) ?? t.root.clone())?
     let job = mbl.runner.Job {
-        name: t.name.clone(), cwd: cwd.clone(),
+        name: std.text.escape_term_hazards(task_label(t)), history_key: t.name.clone(), cwd: cwd.clone(),
         quiet: t.spec.get_bool("quiet") ?? false, silent: t.spec.get_bool("silent") ?? false,
         definitions: [t.source.clone()],
     }
-    if !t.template_source.is_empty() && t.template_source != t.source {
-        job.definitions.push(t.template_source.clone())
-    }
+    for source in t.extra_sources { job.definitions.push(source.clone()) }
     for path in t.sources { job.sources.push(render(path, t.root, p.cwd, env)?) }
     for path in t.outputs { job.outputs.push(render(path, t.root, p.cwd, env)?) }
     let timeout = timeout_ns(t.spec.get_str("timeout") ?? "")?
@@ -178,7 +176,7 @@ priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
         if !req.help { continue }
         let .Some(t) = b.tasks.get_view(canonical_name(b, req.name)) else { fail invalid("unknown task: ${req.name}") }
         if t.spec.get_bool("raw_args") ?? false { continue }
-        output("Usage: mise-blood run ${std.text.escape_term_hazards(t.name)} [-- ARGS]\n")?
+        output("Usage: mise-blood run ${std.text.escape_term_hazards(task_label(t))} [-- ARGS]\n")?
         if !t.description.is_empty() { output("${terminal_block(t.description)}\n")? }
         if !t.usage.is_empty() { output("${terminal_block(t.usage)}\n")? }
         return 0
@@ -197,12 +195,17 @@ priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
         let .Some(t) = b.tasks.get_view(call.name) else { fail invalid("unknown task: ${call.name}") }
         // Skipped definitions can still introduce dependencies and ordering.
         require_trust(p, t.source)?
-        if !t.template_source.is_empty() { require_trust(p, t.template_source)? }
+        for i in 0..t.extra_sources.len() { require_trust(p, t.extra_sources[i])? }
+        // Like mise 2026.12.19, task.skip is exact even when the request
+        // was a wildcard or an alias. File keys retain their extensions.
         let job = if cfg.skip.contains(t.name) {
             // Keep the vertex to order its dependencies. The skipped task
             // must never prepare arguments, resolve tools or run skip_if.
             if !t.file.is_empty() && t.file != t.source { require_trust(p, t.file)? }
-            mbl.runner.Job { name: t.name.clone(), skip: true, group: t.run.is_empty() && t.file.is_empty() }
+            mbl.runner.Job {
+                name: std.text.escape_term_hazards(task_label(t)), history_key: t.name.clone(),
+                skip: true, group: t.run.is_empty() && t.file.is_empty(),
+            }
         } else {
             if cfg.hash_sources && !t.sources.is_empty() && !cli.force {
                 fail unsupported("content-hash source freshness")

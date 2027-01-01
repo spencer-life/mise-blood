@@ -32,9 +32,24 @@ progress bars, interactive selection and full output modes can differ.
 Use `[settings.task]` or the corresponding environment variables to set
 `skip`, `skip_depends`, `quiet`, `timeout` and `timings`. For example,
 `MISE_TASK_SKIP=unit,lint` leaves both tasks in the graph but skips their
-commands, even with `--force`. A wildcard can match a task's own name, an
-alias or a file task's name with its extension. Dependencies run once per
-unique task and argument list.
+commands, even with `--force`. As in
+[mise 2026.12.19](https://github.com/jdx/mise/blob/0390ac454c75d81dcb838089254506834998da1c/src/task/mod.rs#L590-L594),
+the skip list compares **literal task names**. A pattern such as `deploy:*`
+or an alias such as `ship` will not skip `deploy:build`. Use the exact name
+when preventing a command from running. Dependencies can still run.
+
+For a file task at `mise-tasks/deploy/check.sh`, use
+`MISE_TASK_SKIP=deploy:check.sh`. You can run it as `deploy:check` or
+`deploy:check.sh`. A directory default such as `deploy/_default.sh` uses
+`deploy` for both purposes. If `check.py` and `check.sh` coexist, `run check`
+selects both unless an exact `check` task exists. In `run` and `depends`,
+wildcards can match names, aliases and full file names. Dependencies run
+once per unique task and argument list.
+
+A metadata-only task block can add settings to an executable script in the
+same project, using its full name or short spelling. An inline command can
+replace the script. Files without executable permissions contribute no
+script tasks or dependencies. Use `tasks --json` to inspect task sources.
 
 Freshness compares the newest source or task definition to the oldest output.
 The setting `task.source_freshness_equal_mtime_is_fresh` allows equal timestamps.

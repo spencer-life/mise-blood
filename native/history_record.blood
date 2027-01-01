@@ -80,7 +80,8 @@ priv fn write_history(root: str, jobs: Vec<mbl.runner.Job>, events: Vec<mbl.runn
     defer std.os.close_quiet(move lock)
     let ok = true
     for i in 0..events.len() {
-        if (try save_run(dir, root, jobs[i].name, events[i], limit)).is_err() { ok = false }
+        let key = if jobs[i].history_key.is_empty() { jobs[i].name.clone() } else { jobs[i].history_key.clone() }
+        if (try save_run(dir, root, key, events[i], limit)).is_err() { ok = false }
     }
     ok
 }

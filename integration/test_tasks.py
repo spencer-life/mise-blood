@@ -483,6 +483,292 @@ run = "touch marker"
         )
         self.assertFalse(self.marker.exists())
 
+    def test_skip_names_are_literal_even_when_run_accepts_globs_and_aliases(self):
+        self.config.write_text("""[tasks."deploy:build"]
+alias = "ship"
+run = "echo selected"
+""")
+        for pattern in ("deploy:*", "deploy:build", "ship", "*"):
+            with self.subTest(pattern=pattern):
+                expected = "" if pattern == "deploy:build" else "selected\n"
+                self.assertEqual(
+                    self.compare("run", "-q", "ship", MISE_TASK_SKIP=pattern), expected
+                )
+        self.config.write_text(
+            '[settings.task]\nskip=["deploy:*"]\n' + self.config.read_text()
+        )
+        self.assertEqual(self.compare("run", "-q", "deploy:*"), "selected\n")
+
+    def test_file_skip_uses_full_name_before_probes_or_argument_preparation(self):
+        folder = self.p / "mise-tasks/deploy"
+        folder.mkdir(parents=True)
+        task = folder / "check.sh"
+        task.write_text("#!/bin/sh\n#MISE skip_if='touch marker; false'\necho file\n")
+        task.chmod(0o700)
+        for arg in ("deploy:check", "deploy:check.sh", "deploy:*"):
+            with self.subTest(arg=arg):
+                self.assertEqual(
+                    self.compare("run", "-q", arg, MISE_TASK_SKIP="deploy:check.sh"), ""
+                )
+                self.assertFalse(self.marker.exists())
+        self.assertEqual(
+            self.compare("run", "-q", "deploy:check", MISE_TASK_SKIP="deploy:check"),
+            "file\n",
+        )
+        self.marker.unlink()
+        self.config.write_text('[settings.task]\nskip=["deploy:check.sh"]\n')
+        task.write_text('#!/bin/sh\n#USAGE arg "<value>"\ntouch marker\n')
+        self.assertEqual(self.compare("run", "-q", "--force", "deploy:check"), "")
+        self.assertFalse(self.marker.exists())
+        task.rename(folder / "_default.sh")
+        self.config.write_text('[settings.task]\nskip=["deploy"]\n')
+        self.assertEqual(self.compare("run", "-q", "deploy"), "")
+        self.assertFalse(self.marker.exists())
+
+    def test_same_stem_scripts_keep_distinct_names_and_skip_independently(self):
+        folder = self.p / "mise-tasks"
+        folder.mkdir()
+        for ext in ("sh", "py"):
+            task = folder / f"check.{ext}"
+            task.write_text(f'#!/bin/sh\necho "$MISE_TASK_NAME {ext}"\n')
+            task.chmod(0o700)
+        self.config.write_text(
+            '[tasks]\nci = { depends = ["check"], run = "echo done" }\n'
+        )
+        self.compare("tasks", "--name-only")
+        for name in ("check", "ci"):
+            self.compare("tasks", "deps", name)
+            self.compare("tasks", "deps", name, "--dot")
+        self.assertEqual(self.compare("run", "-q", "check.sh"), "check sh\n")
+        self.assertEqual(self.compare("run", "-q", "check.py"), "check py\n")
+        self.assertEqual(
+            self.compare("run", "-q", "-j", "1", "check"), "check py\ncheck sh\n"
+        )
+        self.assertEqual(
+            self.compare("run", "-q", "-j", "1", "ci", MISE_TASK_SKIP="check.py"),
+            "check sh\ndone\n",
+        )
+        self.config.write_text('[tasks]\ncheck = "echo inline"\n')
+        self.assertEqual(self.compare("run", "-q", "check"), "inline\n")
+        self.compare("tasks", "--name-only")
+        self.config.write_text("")
+        exact = folder / "check"
+        exact.write_text("#!/bin/sh\necho exact\n")
+        exact.chmod(0o700)
+        self.assertEqual(self.compare("run", "-q", "check"), "exact\n")
+        self.compare("tasks", "--name-only")
+        self.assertEqual(self.compare("run", "-q", "check.sh"), "check.sh sh\n")
+
+    def test_nested_inline_keeps_a_parent_script_available_by_exact_name(self):
+        path = self.p / "mise-tasks/check.sh"
+        path.parent.mkdir()
+        path.write_text("#!/bin/sh\necho parent\n")
+        path.chmod(0o700)
+        self.config.write_text("")
+        child = self.p / "nested"
+        child.mkdir()
+        (child / "mise.toml").write_text('[tasks]\ncheck = "echo child"\n')
+        self.assertEqual(
+            self.compare("-C", "nested", "tasks", "--name-only"), "check\ncheck.sh\n"
+        )
+        for name, result in (
+            ("check", "child\n"),
+            ("check.sh", "parent\n"),
+            ("check*", "child\nparent\n"),
+        ):
+            self.assertEqual(
+                self.compare("-C", "nested", "run", "-q", "-j", "1", name), result
+            )
+
+    def test_local_task_metadata_decorates_scripts_and_replacements_keep_the_stem(self):
+        path = self.p / "mise-tasks/check.sh"
+        path.parent.mkdir()
+        path.write_text("""#!/bin/sh
+#MISE alias="shell"
+#MISE env.A="header"
+#MISE depends=["setup"]
+echo "$A $B $MISE_TASK_NAME"
+""")
+        path.chmod(0o700)
+        for key in ("check", '"check.sh"'):
+            self.config.write_text(
+                '[tasks]\nsetup = "echo first"\nextra = "echo second"\n'
+                f'[tasks.{key}]\ndescription = "Run the check"\n'
+                'depends = ["extra"]\nenv.B = "overlay"\nalias = "verify"\n'
+            )
+            for name in ("check", "check.sh", "shell", "verify"):
+                with self.subTest(key=key, name=name):
+                    result = self.compare("run", "-q", "-j", "1", name)
+                    self.assertEqual(
+                        result.splitlines(), ["first", "second", "header overlay check"]
+                    )
+            self.assertEqual(
+                self.compare(
+                    "run", "-q", "-j", "1", "verify", MISE_TASK_SKIP="check.sh"
+                ),
+                "first\nsecond\n",
+            )
+        self.config.write_text('[tasks."check.sh"]\nrun = "echo replacement"\n')
+        self.assertEqual(self.compare("tasks", "--name-only"), "check\n")
+        for name in ("check", "check.sh"):
+            self.assertEqual(self.compare("run", "-q", name), "replacement\n")
+            self.assertEqual(
+                self.compare("run", "-q", name, MISE_TASK_SKIP="check.sh"), ""
+            )
+
+    def test_non_executable_cannot_add_dependencies_to_skipped_task(self):
+        folder = self.p / "mise-tasks"
+        folder.mkdir()
+        path = folder / "check.sh"
+        path.write_text('#!/bin/sh\n#MISE depends=["probe"]\nexit 9\n')
+        path.chmod(0o644)
+        self.assertEqual(
+            self.compare("tasks", "--hidden", "--name-only"), "probe\nsecond\n"
+        )
+        for binary in (self.rust, self.blood):
+            for name in ("check", "check.sh"):
+                with self.subTest(name=name, binary=binary):
+                    self.call(
+                        "run",
+                        "-q",
+                        name,
+                        binary=binary,
+                        status=None,
+                        MISE_TASK_SKIP="check.sh",
+                    )
+                    self.assertFalse(self.marker.exists())
+
+    def test_inline_command_claims_are_order_independent(self):
+        path = self.p / "mise-tasks/check.sh"
+        path.parent.mkdir()
+        path.write_text("#!/bin/sh\ntouch marker\n")
+        path.chmod(0o700)
+        local = self.p / "mise.local.toml"
+        stem, full = 'check="echo stem"\n', '"check.sh"="echo full"\n'
+        for base, override, expected in (
+            (stem + full, "", "stem"),
+            (full + stem, "", "stem"),
+            (stem, full, "full"),
+            (full, stem, "stem"),
+        ):
+            with self.subTest(base=base, override=override):
+                self.config.write_text("[tasks]\n" + base)
+                local.write_text("[tasks]\n" + override)
+                self.assertEqual(self.compare("tasks", "--name-only"), "check\n")
+                for key in ("check", "check*"):
+                    self.assertEqual(self.compare("run", "-q", key), expected + "\n")
+                if expected == "full":
+                    self.assertEqual(self.compare("run", "-q", "check.sh"), "full\n")
+                else:
+                    for binary in (self.rust, self.blood):
+                        self.call("run", "-q", "check.sh", binary=binary, status=None)
+                self.assertFalse(self.marker.exists())
+
+    def test_script_displays_short_name_and_sorts_by_canonical_name(self):
+        folder = self.p / "mise-tasks"
+        folder.mkdir()
+        self.config.write_text("")
+        for name in ("check.sh", "check-alpha.sh"):
+            path = folder / name
+            path.write_text("#!/bin/sh\necho ok\n")
+            path.chmod(0o700)
+        self.assertEqual(self.compare("tasks", "--name-only"), "check-alpha\ncheck\n")
+        for binary in (self.rust, self.blood):
+            output = self.call("run", "--timings", "check", binary=binary).stderr
+            self.assertIn("[check]", output)
+            self.assertNotIn("[check.sh]", output)
+
+    def test_script_uses_highest_overlay_and_inline_keeps_lower_command(self):
+        folder = self.p / "mise-tasks"
+        folder.mkdir()
+        path = folder / "check.sh"
+        path.write_text('#!/bin/sh\n#MISE env.A="script"\necho "$A $B"\n')
+        path.chmod(0o700)
+        self.config.write_text("""[tasks.check]
+env.A="discarded"
+[tasks.inline]
+run='echo "$C $D"'
+env.C="base"
+""")
+        (self.p / "mise.local.toml").write_text("""[tasks."check.sh"]
+env.B="metadata"
+[tasks.inline]
+env.D="local"
+""")
+        self.assertEqual(self.compare("run", "-q", "check"), "script metadata\n")
+        self.assertEqual(self.compare("run", "-q", "inline"), "base local\n")
+
+    def test_empty_run_lists_keep_commands_and_template_commands_replace_files(self):
+        script = self.p / "mise-tasks/check.sh"
+        script.parent.mkdir()
+        script.write_text("#!/bin/sh\necho script\n")
+        script.chmod(0o700)
+        for source in (
+            '[tasks."check.sh"]\nrun=[]',
+            "[tasks.check]\nrun=[]",
+            "[tasks]\ncheck=[]",
+            "[tasks.check]\nrun_windows=[]",
+        ):
+            self.config.write_text(source + "\n")
+            self.assertEqual(self.compare("run", "-q", "check"), "script\n")
+        self.config.write_text('[tasks]\ncheck=""\n')
+        self.assertEqual(self.compare("run", "-q", "check"), "")
+        self.config.write_text(
+            '[task_templates.base]\nrun="echo inherited"\n'
+            '[tasks.check]\nextends="base"\n'
+        )
+        self.assertEqual(self.compare("run", "-q", "check"), "inherited\n")
+        self.assertEqual(self.compare("run", "-q", "check", MISE_TASK_SKIP="check"), "")
+        self.config.write_text('[tasks]\ninline="echo command"\n')
+        (self.p / "mise.local.toml").write_text("[tasks.inline]\nrun=[]\n")
+        self.assertEqual(self.compare("run", "-q", "inline"), "command\n")
+
+    def test_guarded_stem_beats_same_file_long_spelling_in_either_order(self):
+        script = self.p / "mise-tasks/check.sh"
+        script.parent.mkdir()
+        script.write_text("#!/bin/sh\ntouch marker\n")
+        script.chmod(0o700)
+        stem = '[tasks.check]\nskip_if="true"\n'
+        for declaration in ('description="other"', 'run="touch marker"'):
+            full = f'[tasks."check.sh"]\n{declaration}\n'
+            for source in (stem + full, full + stem):
+                with self.subTest(source=source):
+                    self.config.write_text(source)
+                    self.compare("tasks", "--name-only")
+                    self.assertEqual(self.compare("run", "-q", "check.sh"), "")
+                    self.assertFalse(self.marker.exists())
+
+    def test_explicit_include_outranks_lower_commands_and_keeps_guard(self):
+        script = self.p / "mise-tasks/check.sh"
+        script.parent.mkdir()
+        script.write_text('#!/bin/sh\n#MISE skip_if="true"\necho "$A"\n')
+        script.chmod(0o700)
+        (self.p / "mise.local.toml").write_text(
+            '[task_config]\nincludes=["mise-tasks"]\n'
+        )
+        for key in ("check", '"check.sh"'):
+            self.config.write_text(
+                f'[tasks.{key}]\nrun="touch marker"\nenv.A="metadata"\n'
+            )
+            self.assertEqual(self.compare("run", "-q", "check"), "")
+            self.assertEqual(
+                self.compare("run", "-q", "--force", "check"), "metadata\n"
+            )
+            self.assertFalse(self.marker.exists())
+
+    def test_extensionless_command_cannot_make_a_guarded_sibling_run(self):
+        folder = self.p / "mise-tasks"
+        folder.mkdir()
+        for name in ("check", "check.sh"):
+            script = folder / name
+            script.write_text("#!/bin/sh\ntouch marker\n")
+            script.chmod(0o700)
+        self.config.write_text('[tasks.check]\nrun="touch marker"\nskip_if="true"\n')
+        self.assertEqual(self.compare("tasks", "--name-only"), "check\n")
+        for name in ("check", "check.sh", "check*"):
+            self.assertEqual(self.compare("run", "-q", name), "")
+            self.assertFalse(self.marker.exists())
+
     def test_mise_header_requires_column_zero_and_a_literal_space(self):
         check = self.p / "mise-tasks/check"
         check.parent.mkdir()

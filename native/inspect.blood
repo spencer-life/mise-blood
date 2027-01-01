@@ -72,11 +72,9 @@ priv fn info(t: Task, cwd: str) -> TaskInfo {
     }
     let dir = root_tokens(doc.get_str("dir") ?? t.root.clone(), t.root, cwd)
     let sources: Vec<str> = [t.source.clone()]
-    if !t.template_source.is_empty() && t.template_source != t.source {
-        sources.push(t.template_source.clone())
-    }
+    for source in t.extra_sources { sources.push(source.clone()) }
     TaskInfo {
-        name: t.name.clone(), aliases: t.aliases.clone(), tags: t.tags.clone(),
+        name: task_label(t), aliases: t.aliases.clone(), tags: t.tags.clone(),
         description: t.description.clone(), source: t.source.clone(), config_sources: sources,
         depends: t.depends.clone(), depends_post: t.post.clone(), wait_for: t.wait_for.clone(),
         env: entries, dir: std.path.normalize(std.path.join(t.root, dir)),
@@ -204,7 +202,7 @@ priv fn print_info(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, s
         if !t.file.is_empty() && t.file != t.source {
             if !item.usage.is_empty() { fail unsupported("combined file and inline usage specifications") }
             require_trust(p, t.source)?
-            if !t.template_source.is_empty() { require_trust(p, t.template_source)? }
+            for i in 0..t.extra_sources.len() { require_trust(p, t.extra_sources[i])? }
             require_trust(p, t.file)?
             item.usage = file_usage(t.file)?
             item.file = t.spec.get_str("file")
@@ -218,7 +216,7 @@ priv fn print_info(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, s
         output("\n")?
         return
     }
-    let result = "Task: ${std.text.escape_term_hazards(t.name)}\n"
+    let result = "Task: ${std.text.escape_term_hazards(task_label(t))}\n"
     result.push("Description: ${std.text.escape_term_hazards(t.description)}\n")
     result.push("Source: ${std.text.escape_term_hazards(t.source)}\n")
     if !t.aliases.is_empty() {
@@ -267,7 +265,8 @@ priv fn list_tasks(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, s
     if names_only {
         let text = ""
         for name in names {
-            text.push(std.text.escape_term_hazards(name))
+            if b.scripts.is_empty() { text.push(std.text.escape_term_hazards(name)) }
+            else if b.tasks.get_view(name) is .Some(t) { text.push(std.text.escape_term_hazards(task_label(t))) }
             text.push("\n")
         }
         output(text)?

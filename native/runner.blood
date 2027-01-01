@@ -4,6 +4,8 @@ namespace mbl.runner
 /// Dependency indices point to earlier jobs in the caller's topological order.
 pub struct Job {
     pub name: str,
+    /// The stable task identity can differ from the displayed label.
+    pub history_key: str = "",
     pub deps: Vec<u64> = [],
     pub commands: Vec<std.sys.Command> = [],
     pub cwd: str = ".",

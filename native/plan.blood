@@ -48,6 +48,9 @@ priv fn requests(rest: Vec<str>) -> Vec<Call> fails { Problem } {
 }
 
 priv fn expand_names(b: Book, pattern: str) -> Vec<str> from {} fails { Problem } {
+    if !b.scripts.is_empty() && !b.aliases.contains(pattern) {
+        if b.scripts.get_cloned(pattern) is .Some(keys) { return keys }
+    }
     let name = canonical_name(b, pattern)
     if b.tasks.contains(name) { return [name] }
     if pattern.contains("*") || pattern.contains("?") || pattern.contains("[") {
@@ -55,6 +58,12 @@ priv fn expand_names(b: Book, pattern: str) -> Vec<str> from {} fails { Problem 
         let names: Vec<str> = []
         for key in b.tasks.keys_view() {
             if walk.glob_at(glob, 0, key.replace(":", "/"), 0, .Sensitive) { names.push(key.clone()) }
+        }
+        for stem in b.scripts.keys_cloned() {
+            if b.aliases.contains(stem) || !walk.glob_at(glob, 0, stem.replace(":", "/"), 0, .Sensitive) { continue }
+            if b.scripts.get_view(stem) is .Some(keys) {
+                for key in keys { names.push(key.clone()) }
+            }
         }
         for alias in b.aliases.keys_view() {
             if walk.glob_at(glob, 0, alias.replace(":", "/"), 0, .Sensitive) {
@@ -163,7 +172,7 @@ priv fn graph_output(plan: Plan, dot: bool) -> str {
         for i in 0..plan.calls.len() {
             for dep in plan.calls[i].deps { text.push("    $i -> $dep [ ]\n") }
         }
-        text.push("}\n")
+        text.push("}\n\n")
     } else {
         let stack: Vec<(u64, str, str)> = []
         let seen: Set<u64> = Set.new()
@@ -191,7 +200,8 @@ priv fn show_dependencies(b: Book, args: Vec<str>) needs { std.sys.Stdio, std.sy
     for i in 1..args.len() {
         if args[i] == "--dot" && !all { continue }
         if args[i].starts_with("-") || all { fail unsupported("tasks ${args[0]} ${args[i]}") }
-        roots.push(Call { name: args[i].clone() })
+        // Inspect one named root. Dependencies still expand to all siblings.
+        roots.push(Call { name: canonical_name(b, args[i]) })
     }
     if roots.is_empty() {
         let names = b.tasks.keys()
@@ -207,7 +217,13 @@ priv fn show_dependencies(b: Book, args: Vec<str>) needs { std.sys.Stdio, std.sy
             }
         }
         output("✓ All ${b.tasks.len()} task(s) validated successfully\n")?
-    } else { output(graph_output(plan, args.contains("--dot")))? }
+    } else {
+        for i in 0..plan.calls.len() {
+            let .Some(t) = b.tasks.get_view(plan.calls[i].name) else { continue }
+            plan.calls[i].name = task_label(t)
+        }
+        output(graph_output(plan, args.contains("--dot")))?
+    }
 }
 
 test "multiple roots retain their own arguments" {
