@@ -67,6 +67,7 @@ priv fn completion_script(cli: Cli) -> u8
         "zsh" => COMPLETE_ZSH
         _ => fail invalid("expected completion bash|fish|zsh")
     }
+    if !opts.tool.is_empty() { return vendor_completion(cli, opts)? }
     let exe = std.sys.Fs.read_link("/proc/self/exe")?
     if !mbl.shell.safe_path(exe) || exe.ends_with(" (deleted)") { fail invalid("invalid completion binary") }
     let mode = if cli.no_config { " --no-config" } else { "" }

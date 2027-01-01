@@ -398,10 +398,12 @@ MISEBLOOD_BINARY_URL. The generated scripts never download during generation.
 Only --write installs a hook. Existing user scripts are preserved.
 """
         "complete" | "completion" | "completions" => """
-completion bash|fish|zsh [--no-config] [--install [--force]]
+completion bash|fish|zsh [--no-config | --tool NAME] [--install [--force]]
 Print completion code for miseblood. --no-config disables task discovery.
 --install writes only the completion script. --force permits replacing
 an existing user-owned file. Initialize Zsh completion with compinit.
+--tool prints a static script from an installed tool. Inspect it before
+installing. Repeat --install after changing tool versions.
 """
         "settings" => """
 settings get [--local] KEY

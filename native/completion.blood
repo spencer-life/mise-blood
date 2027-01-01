@@ -41,8 +41,8 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         }
         "config" if sub == "" || sub == "ls" || sub == "list" => "--json --no-header"
         "settings" if sub == "get" => "--local -l"
-        "settings" if sub == "set" || sub == "add" || sub == "unset" => "--local -l --override"
-        "settings" => "--local -l --json -J"
+        "settings" if sub == "" || sub == "ls" || sub == "list" => "--local -l --all -a --json -J --json-extended --toml -T"
+        "settings" => "--local -l --override"
         "vars" => "--json -J --json-extended --no-header"
         "plugins" | "plugin" | "plugin-list" | "p" => match sub {
             "ls-remote" | "list-remote" | "list-all" => "--only-names -u --urls"
@@ -70,7 +70,7 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         }
         "shell" | "sh" => "--unset -u --all --offline"
         "hook-env" => "--shell -s --shell-pid --reason --status --force -f --quiet -q"
-        "complete" | "completion" | "completions" => "--no-config --install --force --shell -s"
+        "complete" | "completion" | "completions" => "--no-config --install --force --shell -s --tool"
         "env" => "--json -J --json-extended --paths --dotenv -D --values --shell -s"
         "exec" => "-c --command --"
         "en" => "-s --shell"
@@ -111,7 +111,7 @@ priv fn completion_words(verb: str) -> str {
         "plugins" | "plugin" | "plugin-list" | "p" => "ls list ls-remote list-remote list-all link ln install i add a uninstall remove rm update up upgrade"
         "installs" => "ls list"
         "config" => "ls list get set unset"
-        "settings" => "ls list get set add create unset rm remove"
+        "settings" => "ls list get set add create unset rm remove del delete"
         "vars" => "ls list prompt unset"
         "backends" | "backend" | "backend-list" | "b" => "ls list"
         "activate" | "deactivate" | "complete" | "completion" | "completions" => "bash fish zsh"
@@ -155,6 +155,9 @@ priv fn completion_context(mut cli: Cli, prefix: str) -> Suggestions {
     }
     let sub = cli.rest.get_cloned(0) ?? ""
     let completing = cli.verb == "complete" || cli.verb == "completion" || cli.verb == "completions"
+    if (completing || sub == "tool-stub") && (last == "--tool" || prefix.starts_with("--tool=")) {
+        return Suggestions { tools: .Installed }
+    }
     if completing || cli.verb == "hook-env" || cli.verb == "activate" || cli.verb == "env" {
         let shells = if cli.verb == "env" { "bash fish sh zsh" } else { "bash fish zsh" }
         if last == "-s" || last == "--shell" { return Suggestions { words: shells } }

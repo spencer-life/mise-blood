@@ -86,6 +86,19 @@ binary moves. Add `--no-config` to disable project suggestions. The
 installer updates its own scripts and requires `--force` to replace a
 different user-owned text file. Links and unsafe permissions are refused.
 
+### Completions supplied by installed tools
+
+`miseblood completion bash --tool NAME` prints a static completion file
+shipped with the active executable. Review this shell code before adding
+`--install`. Bash, Fish and Zsh use the standard completion directories
+under `share` or a `completions` directory within the selected installation.
+
+An installation copies the current script. Repeat it when you switch tool
+versions. Missing files and explicit `[completions]` opt-outs return status 3.
+Project-defined generators and third-party commands never run during
+discovery or installation. An installed completion runs in your shell when
+the shell loads it.
+
 ## Fish
 
 Fish 3.7 can load the generated scripts directly. The first two commands

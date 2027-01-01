@@ -1,0 +1,67 @@
+namespace mbl
+
+// Find the selected executable first. A same-named script from another
+// installation must never be paired with a program earlier in tool order.
+priv fn vendor_completion_root(p: Project, name: str) -> Option<str>
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let tools = mbl.tools.resolve(tool_catalog(p)?)?
+    if !tools.unsupported.is_empty() { fail invalid("unsupported tool in completion selection") }
+    for dir in tools.paths {
+        let path = "$dir/$name"
+        if std.sys.which(path, .BinaryOnly).is_none() { continue }
+        let root = shim_tree(p, tools, dir)?
+        let program = std.sys.Fs.resolve(path)?
+        if !below(program, root) || (try shim_executable(program)).is_err() {
+            fail invalid("unsafe tool completion executable")
+        }
+        return .Some(root)
+    }
+    .None
+}
+
+priv fn vendor_completion_source(cli: Cli, opts: CompletionOptions) -> Option<str>
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if cli.no_config || cli.local_only || cli.global_only { fail invalid("tool completions need ordinary project discovery") }
+    let p = shell_project(cli)?
+    let name = opts.tool
+    for layer in p.files { require_trust(p, layer.source)? }
+    // Respect explicit opt-outs. No project-defined subprocess is run in
+    // order to obtain or install a completion, including at Tab time.
+    for n in 0..p.files.len() {
+        let layer = p.files[p.files.len() - n - 1]
+        let .Some(declarations) = layer.doc.get("completions") else { continue }
+        if !(declarations is .Table(_)) { fail invalid("expected a completions table") }
+        let .Some(setting) = declarations.get(name) else { continue }
+        if setting is .Bool(false) { return .None }
+        fail unsupported("project completion generators")
+    }
+    let .Some(root) = vendor_completion_root(p, name)? else { return .None }
+    let sources = match opts.shell {
+        "bash" => ["share/bash-completion/completions/$name", "share/bash-completion/completions/$name.bash", "completions/$name.bash"]
+        "fish" => ["share/fish/vendor_completions.d/$name.fish", "share/fish/completions/$name.fish", "completions/$name.fish"]
+        "zsh" => ["share/zsh/site-functions/_$name", "share/zsh/vendor-completions/_$name", "completions/_$name"]
+        _ => fail invalid("unsupported completion shell")
+    }
+    for path in sources {
+        let file = "$root/$path"
+        if !std.sys.Fs.exists(file)? { continue }
+        let body = generation_read(file)?
+        if body.trim().is_empty() || body.len() > 2 * 1024 * 1024 { fail invalid("invalid tool completion size") }
+        let visible = body.replace("\n", "").replace("\t", "")
+        if std.text.escape_term_hazards(visible) != visible { fail invalid("unsafe tool completion text") }
+        if !body.ends_with("\n") { body.push("\n") }
+        return .Some(body)
+    }
+    .None
+}
+
+priv fn vendor_completion(cli: Cli, opts: CompletionOptions) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let .Some(body) = vendor_completion_source(cli, opts)? else {
+        if !opts.quiet { std.sys.Stdio.eprintln("miseblood: no installed ${opts.shell} completion file for ${opts.tool}") }
+        return 3
+    }
+    if opts.install { install_completion(opts, body)? } else { output(body)? }
+    0
+}

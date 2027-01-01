@@ -196,6 +196,7 @@ priv fn capabilities(command: str = "") -> Capabilities {
             example("generate git-pre-commit", ["shell_code"]),
             example("generate git-pre-commit --write", ["write_git_hook"]),
             example("completion bash", ["shell_code"]),
+            example("completion bash --tool BIN", ["shell_code"]),
             example("completion bash --install", ["write_user_completions"]),
             example("shell TOOL@VERSION", ["shell_code"]),
             example("shell-alias ls --json"),
