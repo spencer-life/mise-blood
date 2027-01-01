@@ -140,7 +140,10 @@ priv fn editable_pair(p: Project, target: LockTarget, o: LockOptions) -> mbl.edi
 // be rewritten safely through this command.
 priv fn lock_override(pair: mbl.editor.LockPair, req: LockRequest, version: str, mut ops: Vec<toml.EditOp>)
     -> str fails { Problem } {
-    let .Some(next) = update_bump(req.spec, version)? else { return req.spec.clone() }
+    if version == req.spec { return req.spec.clone() }
+    let next = if version_only_release(req.name, req.spec) && version_only_release(req.name, version) {
+        version.clone()
+    } else { update_bump(req.spec, version)? ?? return req.spec.clone() }
     if !req.editable || req.task || req.source != std.path.join(pair.cwd, pair.config_file) {
         fail invalid("changing a request requires a single editable project tool")
     }

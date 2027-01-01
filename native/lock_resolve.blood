@@ -56,10 +56,12 @@ priv fn lock_resolution(p: Project, o: LockOptions, target: LockTarget, req: Loc
     let slot = lock_slot(pins, previous)?
     let current = if slot is .Some(i) { pins[i].version.clone() } else { "" }
     let version = o.selectors.lookup(name) ?? ""
-    let floating = !mbl.tools.stable_triple(std.text.strip_prefix(req.spec, "v") ?? req.spec.clone())
+    let exact = version_only_release(name, req.spec)
+    let floating = !exact && !mbl.tools.stable_triple(std.text.strip_prefix(req.spec, "v") ?? req.spec.clone())
     let resolve = version.is_empty() && floating && (o.bump || current.is_empty())
     if version.is_empty() && !resolve {
-        version = if current.is_empty() { update_prefix(req.spec)? } else { current.clone() }
+        version = if !current.is_empty() { current.clone() }
+            else if exact { req.spec.clone() } else { update_prefix(req.spec)? }
     }
     let platforms = request_platforms(req, keys, true)
     platforms = platforms.filter { key => !implicit_exclusion(name, key, o) }
@@ -83,7 +85,7 @@ priv fn lock_resolution(p: Project, o: LockOptions, target: LockTarget, req: Loc
         platforms = missing
     }
     if version_only_tool(name) {
-        if resolve || !mbl.tools.stable_triple(version) { fail invalid("lock $name with an exact stable version") }
+        if resolve || !version_only_release(name, version) { fail invalid("lock $name with an exact supported version") }
         if !release_policy(p, name, o.offline)?.mirror { fail invalid("unsupported package source policy") }
         return .Some(LockResolution { name, previous: replaced, requested: req.spec.clone(), version, current,
             resolve: false, platforms: [] })
@@ -124,7 +126,7 @@ priv fn resolve_lock_updates(p: Project, o: LockOptions, planned: Vec<LockResolu
         let version = work.version.clone()
         if version_only_tool(name) {
             updates.push(LockUpdate { name: name.clone(), requested: work.requested.clone(), previous: work.previous.clone(),
-                version, backend: name.clone(), release: mbl.tools.Release {}, platform: "" })
+                version, backend: version_only_backend(name), release: mbl.tools.Release {}, platform: "" })
             continue
         }
         let backend = mbl.tools.lock_backend(name) ?? fail invalid("missing release source")

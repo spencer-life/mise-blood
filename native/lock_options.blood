@@ -65,7 +65,7 @@ priv fn lock_options(cli: Cli) -> LockOptions needs { std.sys.Env } fails { Prob
             _ if arg.starts_with("-") => fail invalid("unsupported lock option. See miseblood help lock")
             _ => {
                 let (name, version) = mbl.tools.lock_selector(arg) ?? fail invalid("invalid tool selector")
-                if !version.is_empty() && !mbl.tools.stable_triple(version) {
+                if !version.is_empty() && !mbl.tools.stable_triple(version) && !version_only_release(name, version) {
                     fail invalid("use an exact stable version after @")
                 }
                 if options.selectors.contains(name) { fail invalid("choose one selector per tool") }

@@ -1,16 +1,28 @@
 namespace mbl
 
-// These backends pin a package version only. The lock describes the
-// requested source package, and never authorizes an archive installation.
+// These backends can pin a toolchain or package version without an archive.
+// Building from a registry still needs independent source verification.
 priv fn version_only_tool(name: str) -> bool {
+    if name == "rust" { return true }
     if name.starts_with("cargo:") {
         let crate = name[6..]
-        return release_label(crate) && !crate.contains(".") && !crate.contains("+")
+        return crate.len() <= 64 && release_label(crate) && !crate.contains(".") && !crate.contains("+")
     }
     let path = std.text.strip_prefix(name, "go:") ?? return false
     let parts = path.split("/")
     parts.len() > 1 && parts[0].contains(".") &&
         (parts.all { segment => release_label(segment) && !segment.contains("+") })
+}
+
+priv fn version_only_backend(name: str) -> str {
+    if name == "rust" { "core:rust" } else { name.clone() }
+}
+
+priv fn version_only_release(name: str, version: str) -> bool {
+    if !version_only_tool(name) { return false }
+    if name == "rust" && (version == "stable" || version == "beta" || version.starts_with("nightly-") ||
+        version.starts_with("beta-")) { return mbl.tools.rust_release(version) }
+    mbl.tools.stable_triple(std.text.strip_prefix(version, "v") ?? version.clone())
 }
 
 priv fn lock_graph_kind(backend: str) -> str {
@@ -19,10 +31,14 @@ priv fn lock_graph_kind(backend: str) -> str {
     ""
 }
 
-test "only explicit package names allow locks without release archives" {
-    for name in ["go:github.com/cli/cli/v2", "go:golang.org/x/tools", "cargo:ripgrep", "cargo:cargo-edit"] {
+test "only Rustup and explicit package names allow version-only locks" {
+    for name in ["rust", "go:github.com/cli/cli/v2", "go:golang.org/x/tools", "cargo:ripgrep", "cargo:cargo-edit"] {
         assert version_only_tool(name)
     }
+    assert version_only_backend("rust") == "core:rust"
+    assert version_only_release("rust", "stable") && version_only_release("rust", "nightly-2026-05-01")
+    assert !version_only_release("rust", "nightly") && !version_only_release("rust", "nightly-2026-02-31")
+    assert !version_only_release("cargo:bat", "stable") && version_only_release("go:github.com/cli/cli", "v2.0.0")
     for name in ["go", "core:go", "go:foo", "go:example.org/../cli", "go:https://host/name",
         "cargo:", "cargo:repo/name", "cargo:crate@1", "github:cli/cli", "npm:pnpm", "pipx:black"] {
         assert !version_only_tool(name)

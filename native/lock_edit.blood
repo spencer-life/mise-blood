@@ -67,10 +67,10 @@ priv fn lock_key(name: str) -> str {
 
 priv fn update_assets(u: LockUpdate) -> Vec<mbl.tools.LockAsset> fails { Problem } {
     if u.platform.is_empty() {
-        if !version_only_tool(u.name) || u.backend != u.name || !mbl.tools.stable_triple(u.version) ||
+        if !version_only_release(u.name, u.version) || u.backend != version_only_backend(u.name) ||
             !u.additional.is_empty() || !u.release.url.is_empty() || !u.release.sha256.is_empty() ||
             u.release.size != 0 || u.release.wheel.is_some() || !u.release.reason.is_empty() {
-            fail invalid("only a Go module or Cargo crate can have a version-only update")
+            fail invalid("invalid version-only toolchain or package update")
         }
         return []
     }
@@ -159,7 +159,7 @@ priv fn lock_edit(text: str, ops: Vec<toml.EditOp>) -> str fails { Problem } {
 
 priv fn edit_release(text: str, u: LockUpdate) -> str fails { Problem } {
     let assets = update_assets(u)?
-    let prefix = update_prefix(u.requested)?
+    let prefix = if version_only_release(u.name, u.requested) { u.requested.clone() } else { update_prefix(u.requested)? }
     if prefix != "latest" && u.version != prefix && !u.version.starts_with("$prefix.") {
         fail invalid("a lock update requires a verified release matching the request")
     }

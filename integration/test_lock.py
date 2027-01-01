@@ -148,6 +148,41 @@ class LockCompatibility(unittest.TestCase):
                 )
                 self.c.assert_refused("lock", "--check")
 
+    def test_rustup_channels_and_source_packages_share_a_version_lock(self):
+        self.c.env["MISE_OFFLINE"] = "1"
+        for version in ("stable", "1.95.0", "beta", "nightly-2026-12-01"):
+            with self.subTest(version=version):
+                self.lock.unlink(missing_ok=True)
+                self.config.write_text(f'[tools]\nrust = "{version}"\n')
+                expected = self.compare_json("--dry-run", "-p", "linux-x64")
+                actual = self.run_lock("--json", "-p", "linux-x64")
+                self.assertEqual(json.loads(actual.stdout), expected)
+                row = tomllib.loads(self.lock.read_text())["tools"]["rust"][0]
+                self.assertEqual(row["version"], version)
+                self.assertEqual(row["backend"], "core:rust")
+                self.compare_json("--check")
+        self.config.write_text(
+            '[tools]\nrust = "stable"\n"cargo:bat" = "0.26.1"\n'
+            '"go:github.com/cli/cli/v2" = "v2.108.0"\n'
+        )
+        self.lock.unlink()
+        self.run_lock()
+        doc = tomllib.loads(self.lock.read_text())
+        self.assertEqual(
+            doc["tools"]["go:github.com/cli/cli/v2"][0]["version"], "v2.108.0"
+        )
+        self.compare_json("--check", "-p", "linux-x64")
+        self.run_lock("rust@1.95.0")
+        self.assertIn('rust = "1.95.0"', self.config.read_text())
+        self.run_lock("rust@stable")
+        self.assertIn('rust = "stable"', self.config.read_text())
+        self.compare_json("--check")
+        for invalid in ("nightly", "latest", "nightly-2026-02-31"):
+            self.config.write_text(f'[tools]\nrust = "{invalid}"\n')
+            before = self.snapshot()
+            self.c.assert_refused("lock", "--bump")
+            self.assertEqual(before, self.snapshot())
+
     def test_bun_check_expands_platform_variants_and_qualifiers(self):
         self.config.write_text('[tools]\nbun="1.5.0"\n')
         records = [

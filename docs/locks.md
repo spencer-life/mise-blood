@@ -93,8 +93,13 @@ build. Native installation currently targets Linux x64.
 - An explicit Go module or Cargo crate with an exact stable version, such
   as `"go:github.com/cli/cli/v2" = "2.108.0"` or `"cargo:bat" = "0.26.1"`,
   can be pinned offline. These records contain a version and its request
-  bindings. They include no archive digest and cannot authorize a binary
-  install. The `go` runtime has its own verified archive support.
+  bindings. They include no archive digest. Installing a source package
+  still requires an independent checksum. The `go` runtime has its own
+  verified archive support.
+- Rustup supports a three-part Rust version, `stable`, `beta` and dated
+  beta or nightly channels. A channel such as `stable` tracks the local
+  toolchain with that name. Pin the compiler version itself when builds
+  must use the same release. Locking never installs a Rustup toolchain.
 
 For a maintainer review, place vendor files under
 `DIRECTORY/OWNER/REPOSITORY/TAG/`. Include each Linux x64 archive,

@@ -63,10 +63,11 @@ priv fn check_lock_request(mut rows: Vec<LockCheck>, path: str, doc: toml.Value,
     let row = lock_row(doc, name, slot)?
     let version = pins[slot].version.clone()
     let tool = "$name@$version"
-    let backend = if pins[slot].backend.is_empty() { name.clone() } else { pins[slot].backend.clone() }
+    let expected = version_only_backend(name)
+    let backend = if pins[slot].backend.is_empty() { expected.clone() } else { pins[slot].backend.clone() }
     let kind = lock_graph_kind(backend)
     let graph = row.get("uv").is_some() || row.get("aube").is_some()
-    if (version_only_tool(name) || !lock_graph_kind(name).is_empty()) && backend != name {
+    if (version_only_tool(name) || !lock_graph_kind(name).is_empty()) && backend != expected {
         fail invalid("package request differs from the locked backend")
     }
     if graph && (kind.is_empty() || row.get(kind).is_none()) { fail invalid("unexpected dependency graph") }
@@ -91,7 +92,7 @@ priv fn check_lock_request(mut rows: Vec<LockCheck>, path: str, doc: toml.Value,
         let value = asset ?? toml.Value.Table([])
         let problem = if excluded {
             "$tool has no build for platform $key, as mise.lock records; set the tool's `os` option to skip that platform (--locked mode)"
-        } else if (!kind.is_empty() || version_only_tool(backend)) && asset.is_none() {
+        } else if (!kind.is_empty() || version_only_tool(backend) || backend == "core:rust") && asset.is_none() {
             ""
         } else {
             lock_asset_problem(tool, key, value)
