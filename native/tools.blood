@@ -15,6 +15,8 @@ pub struct Catalog {
     pub unsupported: Vec<str> = [],
     pub disabled: Vec<str> = [],
     pub identity: bool = false,
+    pub management_unsupported: bool = false,
+    pub trusted_lock_roots: Vec<str> = [],
 }
 
 pub struct Version {
@@ -42,10 +44,6 @@ pub struct Resolved {
     pub selected: Vec<Version> = [],
     pub roots: Roots = Roots {},
     pub inactive: Map<str, Request> = Map.new(),
-}
-
-pub fn is_empty(c: Catalog) -> bool {
-    c.requests.is_empty() && c.unsupported.is_empty()
 }
 
 priv fn unalias(name: str) -> str {
@@ -123,6 +121,7 @@ priv fn include_version(v: toml.Value) -> bool {
 }
 
 pub fn load(mut c: Catalog, doc: toml.Value, source: str) {
+    if !local_config(doc) { c.management_unsupported = true }
     if doc.get_table("settings") is .Some(settings) {
         if settings.get_str("install_layout") is .Some(layout) { c.identity = layout == "identity" }
         if settings.get_array("disable_tools") is .Some(disabled) {
@@ -148,10 +147,12 @@ pub fn load(mut c: Catalog, doc: toml.Value, source: str) {
         let excluded: Vec<str> = []
         if entry.value is .Array(items) {
             for item in items {
+                if !local_spec(item) { c.management_unsupported = true }
                 if include_version(item) { versions.push(spec_from(item)) }
                 else { excluded.push(spec_from(item)) }
             }
         } else if include_version(entry.value) {
+            if !local_spec(entry.value) { c.management_unsupported = true }
             versions.push(spec_from(entry.value))
         } else {
             excluded.push(spec_from(entry.value))

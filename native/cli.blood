@@ -13,7 +13,12 @@ Usage: mise-blood [-C DIR] [-E ENV] <command> [arguments]
   exec [TOOL@VERSION ...] -- CMD [ARGS]  Run inside that environment
   current | ls | bin-paths | which | where
                                          Inspect installed tools
+  install [--dry-run] [TOOL@VERSION]      Check existing local installations
+  link TOOL@VERSION PATH                  Register a trusted local tool
   config ls [--json]                      List configuration sources
+  config get | set | unset                Read or edit local mise.toml
+  set KEY=VALUE | unset KEY               Update a local environment variable
+  fmt [--check | --stdin]                 Format local TOML
 
 Use MISE_TRUSTED_CONFIG_PATHS to authorize reviewed project directories.
 """
@@ -34,6 +39,7 @@ priv struct Cli {
     skip_tools: bool = false,
     keep_going: bool = false,
     output_mode: str = "",
+    shell: str = "",
     task_dir: str = "",
     tools: Vec<str> = [],
 }
@@ -50,6 +56,8 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
     let c = Cli {}
     c.profile = std.sys.Env.var("MISE_ENV") ?? ""
     c.quiet = (std.sys.Env.var("MISE_QUIET") ?? "") == "1"
+    c.silent = (std.sys.Env.var("MISE_SILENT") ?? "") == "1"
+    c.output_mode = std.sys.Env.var_non_empty("MISE_TASK_OUTPUT") ?? ""
     if std.sys.Env.var("MISE_JOBS") is .Some(n) {
         c.jobs = numeric(n)?
     }
@@ -65,12 +73,30 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
             "-C" | "--cd" => c.dir = option_value(a, mut i)?
             "-E" | "--env" => c.profile = option_value(a, mut i)?
             "-q" | "--quiet" => c.quiet = true
-            "-s" | "--silent" => c.silent = true
+            "-S" | "--silent" => c.silent = true
+            "-s" | "--shell" if c.verb == "run" => c.shell = option_value(a, mut i)?
+            s if s.starts_with("-j") && s.len() > 2 => c.jobs = numeric(s[2..].clone())?
+            s if s.starts_with("--jobs=") => c.jobs = numeric(s[7..].clone())?
             "-j" | "--jobs" => c.jobs = numeric(option_value(a, mut i)?)?
-            "-h" | "--help" | "help" => c.verb = "help"
-            "-V" | "-v" | "--version" | "version" => c.verb = "version"
+            "-h" | "--help" => {
+                c.verb = "help"
+                break
+            }
+            "help" if c.verb.is_empty() => {
+                c.verb = "help"
+                break
+            }
+            "-V" | "-v" | "--version" => {
+                c.verb = "version"
+                break
+            }
+            "version" if c.verb.is_empty() => {
+                c.verb = "version"
+                break
+            }
             "--no-color" | "--offline" | "--no-config-warnings" => {}
-            "-g" | "--global" if c.verb.is_empty() => c.global_only = true
+            "-g" | "--global" if c.verb.is_empty() || c.verb == "run" => c.global_only = true
+            "--no-global" if c.verb == "run" => c.local_only = true
             "-l" | "--local" if c.verb.is_empty() => c.local_only = true
             "-n" | "--dry-run" if c.verb == "run" => c.dry = true
             "-f" | "--force" if c.verb == "run" => c.force = true
@@ -102,7 +128,7 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
         i += 1
     }
     c.rest = a.slice(i, a.len())
-    if c.verb.is_empty() || c.rest.contains("--help") && c.verb != "run" && c.verb != "exec" {
+    if c.verb.is_empty() || (c.verb != "run" && c.verb != "exec" && c.rest.contains("--help") && !c.rest.contains("--")) {
         c.verb = "help"
     }
     if c.jobs == 0 { c.jobs = 1 }
@@ -114,5 +140,24 @@ test "run options end at the task name" {
         let c = options(["-C", "here", "r", "-q", "-j", "3", "echo", "-h", "--quiet"])?
         assert c.dir == "here" && c.jobs == 3 && c.quiet
         assert c.rest == ["echo", "-h", "--quiet"]
+    }
+}
+
+// Upstream built-ins own their names. A colliding task needs explicit "run".
+priv fn reserved(verb: str) -> bool {
+    match verb {
+        "activate" | "audit" | "backends" | "b" | "backend" | "backend-list" | "bootstrap" | "bs" |
+        "cache" | "completion" | "complete" | "completions" | "daemons" | "daemon" | "deactivate" |
+        "dep" | "deps" | "prepare" | "doctor" | "dr" | "dotfiles" | "dot" | "edit" | "en" | "fmt" |
+        "generate" | "gen" | "g" | "implode" | "install" | "i" | "install-into" | "installs" |
+        "latest" | "link" | "ln" | "lock" | "ls-remote" | "list-all" | "list-remote" | "lsp" |
+        "mcp" | "nix" | "oci" | "outdated" | "packages" | "pkg" | "packslip" | "patrons" |
+        "plugins" | "p" | "plugin" | "plugin-list" | "prune" | "registry" | "reshim" |
+        "sbom" | "search" | "secrets" | "self-update" | "set" | "ev" | "env-vars" | "settings" |
+        "shell" | "sh" | "shell-alias" | "skills" | "skill" | "sponsors" | "ssh" | "status" |
+        "sync" | "test-tool" | "token" | "tool-alias" | "tool-stub" | "trust" | "untrust" |
+        "uninstall" | "unset" | "unuse" | "upgrade" | "use" | "vars" | "watch" | "hook-env" |
+        "hook-not-found" | "exec-remote" | "cache-clear" => true
+        _ => verb.starts_with("-")
     }
 }

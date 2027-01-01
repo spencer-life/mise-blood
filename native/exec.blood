@@ -72,9 +72,12 @@ priv fn with_environment(p: Project, cli: Cli) -> u8 needs {
             if cli.rest[i].starts_with("-") { fail unsupported("exec ${cli.rest[i]}") }
             i += 1
         }
-        let start = if i == cli.rest.len() { 0 } else { i + 1 }
-        if start != 0 { request_tools(mut catalog, cli.rest.slice(0, i))? }
-        argv = cli.rest.slice(start, cli.rest.len())
+        if i + 1 >= cli.rest.len() {
+            std.sys.Stdio.eprintln("mise-blood: exec expects -- and a command")
+            return 2
+        }
+        request_tools(mut catalog, cli.rest.slice(0, i))?
+        argv = cli.rest.slice(i + 1, cli.rest.len())
     }
     let resolved = mbl.tools.resolve(catalog)?
     if cli.verb != "env" && cli.verb != "exec" {
@@ -83,6 +86,13 @@ priv fn with_environment(p: Project, cli: Cli) -> u8 needs {
         return mbl.tools.query(resolved, args)?
     }
     let changes = project_env(p)?
+    if cli.verb == "env" && cli.rest.contains("--dotenv") {
+        if !resolved.unsupported.is_empty() { fail unsupported(resolved.unsupported[0]) }
+        print_env(changes, cli.rest, resolved)?
+        return 0
+    }
+    let _ = changes.remove.remove("PATH")
+    let _ = changes.set.remove("PATH")
     activate(mut changes, resolved)?
     if cli.verb == "env" {
         print_env(changes, cli.rest, resolved)?
@@ -113,4 +123,16 @@ priv fn upstream(args: Vec<str>, path: str) -> u8 needs { std.sys.Fs, std.sys.En
         }
     }
     126
+}
+
+// Never let an unsupported directive in an untrusted file select a new engine.
+priv fn safe_to_delegate(args: Vec<str>) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let cli = options(args) ?? return false
+    let p = discover(cli) ?? return false
+    check_policy(p) ?? return false
+    if !(authorized(p, p.cwd) ?? false) { return false }
+    for f in p.files {
+        if !(authorized(p, f.source) ?? false) { return false }
+    }
+    true
 }

@@ -1,0 +1,373 @@
+namespace mbl.editor
+
+// Match the upstream 16 MiB limit, including for piped input.
+priv const LIMIT: u64 = 16 * 1024 * 1024
+
+priv struct Issue {
+    message: str,
+    status: u8 = 1,
+}
+
+priv fn usage() -> Issue {
+    Issue { message: "unsupported local configuration arguments. Use upstream mise for other forms", status: 2 }
+}
+
+@derive(Copy, std.Eq)
+priv enum Mode {
+    Get, Check, Stdin, Format, Set, Unset, ConfigSet, ConfigUnset,
+}
+
+priv struct Change {
+    section: str,
+    key: str,
+    value: str = "",
+}
+
+priv struct Request {
+    mode: Mode,
+    parts: Vec<str> = [],
+    join: bool = false,
+    changes: Vec<Change> = [],
+}
+
+priv fn simple_name(name: str, tool: bool) -> bool {
+    if name.is_empty() || (!tool && (name == "_" || name == "mise")) { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if std.text.is_ascii_alpha(b) || b == '_' { continue }
+        if (i > 0 || tool) && std.text.is_ascii_digit(b) { continue }
+        if tool && i > 0 && (b == '-' || b == ':' || b == '/' || b == '.' || b == '+') { continue }
+        return false
+    }
+    true
+}
+
+// Accept unquoted backend names such as tools.aqua:owner/repo. A quoted
+// segment gets its exact TOML meaning, including escaped characters.
+priv fn path_parts(key: str) -> Vec<str> fails { Issue } {
+    if key.is_empty() || key.starts_with("-") || key.len() > 4096 { fail usage() }
+    let parts = if key.contains("\"") || key.contains("'") {
+        toml.parse_path(key) catch { toml.Error { .. } => fail usage() }
+    } else { key.split(".") }
+    if parts.is_empty() || parts.len() > 128 { fail usage() }
+    for part in parts {
+        if part.is_empty() { fail usage() }
+    }
+    parts
+}
+
+priv fn config_request(args: Vec<str>) -> Request fails { Issue } {
+    let verb = args.get_cloned(1) ?? ""
+    if verb == "get" {
+        if args.len() == 2 { return Request { mode: .Get } }
+        if args.len() != 3 { fail usage() }
+        return Request { mode: .Get, parts: path_parts(args[2])?, join: !args[2].contains("\"") && !args[2].contains("'") }
+    }
+    if (verb != "set" && verb != "unset") || args.len() < 3 || args.len() > 4 { fail usage() }
+    let key = args[2].clone()
+    let value: str = ""
+    if verb == "unset" {
+        if args.len() != 3 { fail usage() }
+    } else if args.len() == 3 {
+        let pair = std.text.split_once(key, "=") catch { NotFound { .. } => fail usage() }
+        key = pair.before
+        value = pair.after
+    } else {
+        if args[3].starts_with("-") { fail usage() }
+        value = args[3].clone()
+    }
+    if !key.starts_with("tools.") && !key.starts_with("env.") { fail usage() }
+    let parts = path_parts(key)?
+    if parts.len() != 2 || (parts[0] != "env" && parts[0] != "tools") { fail usage() }
+    let tool = parts[0] == "tools"
+    if !simple_name(parts[1], tool) { fail usage() }
+    if tool && verb == "set" && (value.is_empty() || value == "true" || value == "false" || value.contains("\n") || value.contains("\r")) {
+        fail Issue { message: "expected one string tool version" }
+    }
+    let change = Change { section: parts[0].clone(), key: parts[1].clone(), value }
+    Request { mode: if verb == "set" { .ConfigSet } else { .ConfigUnset }, changes: [change] }
+}
+
+// Parse the entire command before opening anything. Never echo values from argv.
+priv fn request(args: Vec<str>) -> Request fails { Issue } {
+    let verb = args.get_cloned(0) ?? ""
+    if verb == "config" { return config_request(args)? }
+    if verb == "fmt" {
+        if args.len() == 1 { return Request { mode: .Format } }
+        if args.len() != 2 { fail usage() }
+        return match args[1] {
+            "--stdin" | "-s" => Request { mode: .Stdin },
+            "--check" | "-c" => Request { mode: .Check },
+            _ => fail usage(),
+        }
+    }
+    if (verb != "set" && verb != "unset") || args.len() < 2 { fail usage() }
+    let changes: Vec<Change> = []
+    for i in 1..args.len() {
+        let pair = if verb == "set" {
+            std.text.split_once(args[i], "=") catch { NotFound { .. } => fail usage() }
+        } else { std.text.Pair { before: args[i].clone(), after: "" } }
+        if !simple_name(pair.before, false) { fail usage() }
+        changes.push(Change { section: "env", key: pair.before, value: pair.after })
+    }
+    Request { mode: if verb == "set" { .Set } else { .Unset }, changes }
+}
+
+priv fn dotted(parts: Vec<str>) -> str {
+    let bytes = std.bytes.Bytes.new()
+    toml.write_toml_key_path(mut bytes, parts)
+    bytes.into_str_lossy()
+}
+
+// Prefer literal segment boundaries, then try joining unquoted names with dots.
+// This handles tasks.build.sh.run when the task is named "build.sh".
+priv fn lookup(doc: toml.Value, parts: Vec<str>, at: u64, join: bool) -> Option<toml.Value> {
+    if at == parts.len() { return .Some(doc.clone()) }
+    let key: str = ""
+    for i in at..parts.len() {
+        if i != at {
+            if !join { break }
+            key.push(".")
+        }
+        key.push(parts[i])
+        if doc.get(key) is .Some(child) {
+            if lookup(child, parts, i + 1, join) is .Some(found) { return .Some(found) }
+        }
+    }
+    .None
+}
+
+priv fn scalar(v: toml.Value, quoted: bool) -> str {
+    match v {
+        .Str(text) => if quoted { toml.format_toml_string(text) } else { text.clone() },
+        .Int(i) => "$i",
+        .Bool(b) => "$b",
+        .Float(f) => {
+            let s: str = ""
+            std.text.push_f64_shortest(mut s, f)
+            if quoted { s } else { std.text.strip_suffix(s, ".0") ?? s }
+        },
+        .DateTime { raw, .. } => raw.clone(),
+        .Array(items) => {
+            let fields: Vec<str> = []
+            for item in items {
+                if quoted { fields.push(scalar(item, true)) }
+                else {
+                    fields.push(match item {
+                        .Str(text) => "\"$text\"",
+                        .Array(_) => "[...]",
+                        .Table(_) => "{...}",
+                        _ => scalar(item, false),
+                    })
+                }
+            }
+            "[${std.text.join(fields, ", ")}]"
+        },
+        .Table(entries) => {
+            let fields: Vec<str> = []
+            for entry in entries { fields.push("${dotted([entry.key.clone()])} = ${scalar(entry.value, true)}") }
+            "{ ${std.text.join(fields, ", ")} }"
+        },
+    }
+}
+
+// config get renders a whole table as a TOML document relative to that table.
+priv fn render_table(mut out: str, node: toml.Value, prefix: Vec<str>) {
+    let .Table(entries) = node else { return }
+    let fields: str = ""
+    for entry in entries {
+        if entry.value is .Table(_) { continue }
+        fields.push("${dotted([entry.key.clone()])} = ${scalar(entry.value, true)}\n")
+    }
+    if !prefix.is_empty() && (entries.is_empty() || !fields.is_empty()) {
+        if !out.is_empty() { out.push("\n") }
+        out.push("[${dotted(prefix)}]\n")
+    }
+    out.push(fields)
+    for entry in entries {
+        if entry.value is .Table(_) {
+            let path = prefix.clone()
+            path.push(entry.key.clone())
+            render_table(mut out, entry.value, path)
+        }
+    }
+}
+
+priv fn show_value(doc: toml.Value, r: Request) -> str fails { Issue } {
+    let .Some(value) = lookup(doc, r.parts, 0, r.join) else {
+        fail Issue { message: "key not found in local mise.toml" }
+    }
+    if value is .Table(_) {
+        let s: str = ""
+        render_table(mut s, value, [])
+        return "$s\n"
+    }
+    "${scalar(value, false)}\n"
+}
+
+priv fn parse(text: str) -> toml.Value fails { Issue } {
+    toml.parse(text) catch {
+        toml.Error { line, col, .. } => fail Issue { message: "invalid TOML at $line:$col" }
+    }
+}
+
+priv fn formatted(text: str) -> str fails { Issue } {
+    let result = toml.format(text) catch {
+        toml.Error { line, col, .. } => fail Issue { message: "invalid TOML at $line:$col" }
+    }
+    if result != text && toml.encode_json(parse(text)?, true) != toml.encode_json(parse(result)?, true) {
+        fail Issue { message: "formatter changed TOML values" }
+    }
+    result
+}
+
+// Leave options, directive tables, and version arrays intact. The caller
+// must use upstream mise to replace or delete structured values.
+priv fn edited(text: str, r: Request) -> str fails { Issue } {
+    let doc = parse(text)?
+    let ops: Vec<toml.EditOp> = []
+    for change in r.changes {
+        let path = dotted([change.section.clone(), change.key.clone()])
+        let section = doc.get(change.section)
+        if section is .Some(t) {
+            let .Table(entries) = t else { fail Issue { message: "expected a single table" } }
+            if t.get(change.key) is .Some(previous) {
+                if !(previous is .Str(_)) && !(previous is .Bool(_) && change.section == "env") {
+                    fail Issue { message: "use upstream mise to edit a structured or non-string value", status: 2 }
+                }
+                if r.mode == .ConfigUnset && entries.len() == 1 {
+                    // config unset prunes the section when it deletes its last key.
+                    ops.push(.Del { path: change.section.clone(), if_exists: false })
+                    continue
+                }
+            }
+        }
+        if r.mode == .Unset || r.mode == .ConfigUnset {
+            ops.push(.Del { path, if_exists: r.mode == .Unset })
+        } else {
+            // mise set always writes a string. config set infers true/false.
+            let as_string = r.mode == .Set || !(change.value == "true" || change.value == "false")
+            ops.push(.Set { path, raw_value: change.value.clone(), as_string })
+        }
+    }
+    toml.edit(text, ops) catch {
+        toml.EditError.NotFound { .. } => fail Issue { message: "key not found in local mise.toml" }
+        toml.EditError.Conflict { .. } => fail Issue { message: "unsupported TOML edit" }
+        toml.EditError.Parse { .. } => fail Issue { message: "edit would produce invalid TOML" }
+    }
+}
+
+priv fn global_target(cwd: str, path: str) -> bool needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) {
+        if cwd == std.path.resolve(home)? { return true }
+        let user_dir = std.path.resolve("$home/.config/mise")?
+        if std.path.is_under_in(.Posix, path, user_dir) { return true }
+    }
+    if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(xdg) {
+        if std.path.is_under_in(.Posix, path, std.path.resolve("$xdg/mise")?) { return true }
+    }
+    if std.path.is_under_in(.Posix, path, "/etc/mise") { return true }
+    for name in ["MISE_CONFIG_DIR", "MISE_SYSTEM_CONFIG_DIR"] {
+        if std.sys.Env.var_non_empty(name) is .Some(dir) {
+            if std.path.is_under_in(.Posix, path, std.path.resolve(dir)?) { return true }
+        }
+    }
+    for name in ["MISE_GLOBAL_CONFIG_FILE", "MISE_SYSTEM_CONFIG_FILE", "MISE_OVERRIDE_CONFIG_FILE"] {
+        if std.sys.Env.var_non_empty(name) is .Some(file) {
+            if path == std.path.resolve(file)? { return true }
+        }
+    }
+    false
+}
+
+priv fn authorize(cwd: str, trusted: Vec<str>) needs { std.sys.Env, std.sys.Fs } fails { Issue, std.sys.IoError } {
+    let path = std.path.join(cwd, "mise.toml")
+    for root in trusted {
+        if root.starts_with("/") && (path == root || std.path.is_under_in(.Posix, path, root)) && root == std.path.resolve(root)? {
+            if global_target(cwd, path)? { fail Issue { message: "refusing to modify a global configuration" } }
+            return
+        }
+    }
+    fail Issue { message: "untrusted local configuration. Review the project and set MISE_TRUSTED_CONFIG_PATHS before editing" }
+}
+
+priv fn snapshot(path: str, writing: bool) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { Issue, std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { return .None }
+    let st = std.sys.Fs.lstat(path)?
+    if !(st.kind is .File) || st.len > LIMIT {
+        fail Issue { message: "expected a regular, non-symlink mise.toml of at most 16 MiB" }
+    }
+    if writing && (st.nlink != 1 || (st.mode & 0o222u16) == 0 || (st.mode & 0o7000u16) != 0) {
+        fail Issue { message: "refusing to replace a read-only, linked or special-mode file" }
+    }
+    .Some(st)
+}
+
+priv fn utf8(move bytes: std.bytes.Bytes) -> str fails { Issue } {
+    bytes.into_str() catch { std.Malformed { .. } => fail Issue { message: "invalid UTF-8 in TOML input" } }
+}
+
+priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Issue, std.sys.IoError } {
+    let r = request(args)?
+    if r.mode == .Stdin {
+        let input = utf8(std.sys.Stdio.read_all_bytes(LIMIT)?)?
+        std.sys.Stdio.write_out(formatted(input)?)?
+        return
+    }
+    if !cwd.starts_with("/") || std.path.resolve(cwd)? != cwd {
+        fail Issue { message: "expected a canonical project directory" }
+    }
+    let writing = r.mode != .Get && r.mode != .Check
+    if writing { authorize(cwd, trusted)? }
+
+    // Pin the Linux project directory even across renames. A lock on its
+    // descriptor serializes cooperating editors across atomic replacements.
+    let dir = std.sys.Fs.open(cwd, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move dir)
+    let pinned = "/proc/self/fd/${dir.borrow().raw_fd()}"
+    if std.path.resolve(pinned)? != cwd { fail Issue { message: "project directory changed" } }
+    if writing {
+        std.sys.Fs.lock(dir, .ExclusiveNonBlocking) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => fail Issue { message: "another editor holds the project lock. Retry the command" }
+            std.sys.IoError { kind, .. } => fail std.sys.IoError { kind, path: cwd.clone() }
+        }
+    }
+    let path = "$pinned/mise.toml"
+    let before = snapshot(path, writing)?
+    let text: str = ""
+    if before.is_some() {
+        text = utf8(std.sys.Fs.read_regular_bounded_nofollow(path, LIMIT)?)?
+    } else if r.mode == .Unset {
+        return
+    } else if r.mode != .Set {
+        fail Issue { message: "no mise.toml in current directory" }
+    }
+    if r.mode == .Get {
+        std.sys.Stdio.write_out(show_value(parse(text)?, r)?)?
+        return
+    }
+    let next = if r.mode == .Check || r.mode == .Format { formatted(text)? } else { edited(text, r)? }
+    if next == text { return }
+    if r.mode == .Check { fail Issue { message: "mise.toml needs formatting" } }
+    if next.len() > LIMIT { fail Issue { message: "edited document exceeds 16 MiB" } }
+    if std.path.resolve(pinned)? != cwd || snapshot(path, true)? != before {
+        fail Issue { message: "mise.toml changed during editing. Retry the command" }
+    }
+    // SystemFs writes and syncs a sibling temp file, renames it over the old
+    // entry, and syncs the directory. Existing permissions survive, new files
+    // are private (0600 before umask). The original stays intact on parse errors.
+    std.sys.write_text(path, next)?
+}
+
+/// Reads and edits only cwd/mise.toml. The caller passes the command first,
+/// a canonical directory, and canonical trusted paths. No shell or installer.
+pub fn run(cwd: str, args: Vec<str>, trusted: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    execute(cwd, args, trusted) catch {
+        Issue { message, status } => {
+            std.sys.Stdio.write_err_bytes("mise-blood: $message\n")?
+            return status
+        }
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+    }
+    0
+}

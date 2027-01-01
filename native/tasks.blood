@@ -160,6 +160,7 @@ priv fn tasks_at(mut b: Book, p: Project, root: str, global: bool) needs { std.s
         if f.global != global || (!global && f.root != root) { continue }
         if f.doc.get_table("task_config") is .Some(cfg) {
             if cfg.get("includes").is_some() {
+                require_trust(p, f.source)?
                 includes = field_list(cfg, "includes")?
             }
             if cfg.get("excludes").is_some() { fail unsupported("task_config.excludes") }

@@ -4,6 +4,7 @@ priv struct Pin {
     pub version: str,
     pub backend: str,
     pub specs: Vec<str>,
+    pub versioned: bool,
     pub graph: str = "",
     pub digest: str = "",
 }
@@ -36,34 +37,81 @@ priv fn lock_path(source: str) -> str {
 }
 
 priv fn read_toml(path: str) -> toml.Value needs { std.sys.Fs } fails { std.sys.IoError } {
-    let bytes = std.sys.Fs.read_regular_bounded(path, 16 * 1024 * 1024)?
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 16 * 1024 * 1024)?
     let text = bytes.to_str() catch { std.Malformed { .. } => fail std.sys.io(.Invalid, path) }
     toml.parse(text) catch { toml.Error { .. } => fail std.sys.io(.Invalid, path) }
 }
 
+priv fn lock_fields_supported(item: toml.Value, revision: i64) -> bool {
+    if item is .Str(_) { return true }
+    let .Table(fields) = item else { return false }
+    for field in fields {
+        if field.key == "backend" && !(field.value is .Str(_)) { return false }
+        if field.key == "uv" && revision < 2 { return false }
+        if field.key == "provenance" && revision < 4 { return false }
+        if revision < 3 && field.key.starts_with("platforms.") && field.value.get("repository_ids").is_some() {
+            return false
+        }
+        if revision < 3 && field.key == "platforms" {
+            let .Table(platforms) = field.value else { return false }
+            for platform in platforms {
+                if platform.value.get("repository_ids").is_some() { return false }
+            }
+        }
+    }
+    true
+}
+
 // Parse each lockfile once per invocation and keep only resolution metadata.
-priv fn pins(path: str) -> Map<str, Vec<Pin>> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn pins(path: str, trusted: Vec<str>) -> Map<str, Vec<Pin>> needs { std.sys.Fs } fails { std.sys.IoError } {
     let map: Map<str, Vec<Pin>> = Map.new()
-    if !std.sys.Fs.exists(path)? { return map }
-    let doc = read_toml(path)?
+    let info = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { return map }
+            fail std.sys.io(kind, path)
+        },
+    }
+    let physical = std.sys.Fs.resolve(path)?
+    if (info.kind is .Symlink || physical != path) && !trusted_path(physical, trusted) {
+        fail std.sys.io(.Denied, path)
+    }
+    let doc = read_toml(physical)?
+    let revision = if doc.get("lockfile_version").is_some() { doc.get_int("lockfile_version") ?? -1 } else { 0 }
+    if revision < 0 || revision > 8 { fail std.sys.io(.Invalid, path) }
+    if revision < 7 && doc.get("native-packages").is_some() { fail std.sys.io(.Invalid, path) }
+    if revision < 5 && (doc.get("package-pins").is_some() || doc.get("package-pin-conflicts").is_some()) {
+        fail std.sys.io(.Invalid, path)
+    }
     let .Some(table) = doc.get("tools") else { return map }
     let .Table(entries) = table else { fail std.sys.io(.Invalid, path) }
     for entry in entries {
         let .Array(items) = entry.value else { fail std.sys.io(.Invalid, path) }
         for item in items {
-            let .Some(v) = item.get_str("version") else { fail std.sys.io(.Invalid, path) }
+            if !lock_fields_supported(item, revision) { fail std.sys.io(.Invalid, path) }
+            let v = if item is .Str(label) { label.clone() } else { item.get_str("version") ?? "" }
+            if v.is_empty() { fail std.sys.io(.Invalid, path) }
             let backend = item.get_str("backend") ?? ""
             let specs: Vec<str> = []
-            if item.get_array("specifiers") is .Some(requested) {
+            if item.get("specifiers") is .Some(raw) {
+                let .Array(requested) = raw else { fail std.sys.io(.Invalid, path) }
                 for spec in requested {
-                    if spec is .Str(s) { specs.push(s.clone()) }
+                    let .Str(s) = spec else { fail std.sys.io(.Invalid, path) }
+                    if revision > 0 { specs.push(s.clone()) }
                 }
             }
-            let pin = Pin { version: v, backend, specs }
+            let pin = Pin { version: v, backend, specs, versioned: revision > 0 }
             for kind in ["aube", "uv"] {
-                if item.get_table(kind) is .Some(graph) {
+                if item.get(kind) is .Some(graph) {
+                    let .Table(fields) = graph else { fail std.sys.io(.Invalid, path) }
+                    let sidecar = graph.get_str("path") ?? ""
+                    let digest = graph.get_str("digest") ?? ""
+                    if fields.len() != 2 || !valid_label(digest) || sidecar.contains("\\") ||
+                        std.path.is_abs(sidecar) || !std.path.is_normalized(sidecar) ||
+                        sidecar == "." || sidecar == ".." || sidecar.starts_with("../") {
+                        fail std.sys.io(.Invalid, path)
+                    }
                     pin.graph = kind.clone()
-                    pin.digest = graph.get_str("digest") ?? ""
+                    pin.digest = digest
                 }
             }
             map.push_entry(unalias(entry.key), pin)
@@ -171,16 +219,36 @@ priv fn bin_dirs(path: str, backend: str) -> Vec<str> needs { std.sys.Fs } {
     paths
 }
 
-// A lockfile can name several versions of one tool. Match the request that
-// produced the entry; a missing pinned install must never float to a newer one.
-priv fn select_pin(pins_for_tool: Vec<Pin>, spec: str) -> Option<Pin> {
+// Legacy lockfiles use raw prefix matching. Only an explicit prefix: request
+// requires a component boundary, so "prefix:1" must not select "10.0".
+priv fn lock_matches(spec: str, version: str) -> bool {
+    if spec == "latest" { return true }
+    let prefix = unprefixed(std.text.strip_prefix(spec, "prefix:") ?? spec.clone())
+    let value = unprefixed(version)
+    if prefix.is_empty() || !value.starts_with(prefix) { return false }
+    if !spec.starts_with("prefix:") || value == prefix || prefix.ends_with("-") { return true }
+    let sep = value.byte(prefix.len())
+    sep == '.' || sep == '-' || sep == '+'
+}
+
+// Bindings take precedence over unbound legacy rows. A missing pinned install
+// must never float to a different local version, even when the latter exists.
+priv fn select_pin(pins_for_tool: Vec<Pin>, spec: str, source: str) -> Option<Pin> fails { std.sys.IoError } {
+    let bound: Option<Pin> = .None
+    let fallback: Option<Pin> = .None
     for pin in pins_for_tool {
-        if pin.specs.contains(spec) || pin.version == spec { return .Some(pin.clone()) }
+        if pin.specs.contains(spec) {
+            if bound.is_some() { fail std.sys.io(.Invalid, source) }
+            bound = .Some(pin.clone())
+        } else if pin.specs.is_empty() && lock_matches(spec, pin.version) {
+            if fallback is .Some(prior) {
+                if !pin.versioned && spec != "latest" { continue }
+                if !(compare_versions(pin.version, prior.version) is .Greater) { continue }
+            }
+            fallback = .Some(pin.clone())
+        }
     }
-    for pin in pins_for_tool {
-        if pin.specs.is_empty() && matches(spec, pin.version) { return .Some(pin.clone()) }
-    }
-    .None
+    if bound.is_some() { bound } else { fallback }
 }
 
 priv fn resolve_version(
@@ -278,13 +346,13 @@ pub fn resolve(c: Catalog) -> Resolved needs { std.sys.Fs, std.sys.Env } fails {
         }
         if std.path.is_abs(source) {
             let path = lock_path(source)
-            if !locks.contains(path) { locks.insert(path.clone(), pins(path)?) }
+            if !locks.contains(path) { locks.insert(path.clone(), pins(path, c.trusted_lock_roots)?) }
             if locks.get_view(path) is .Some(lock) {
                 table = lock.lookup(key) ?? []
                 if (table.any { pin => pin.graph == "uv" }) {
                     if requests.get_view("python") is .Some(py) {
                         let spec = py.versions.get(0) ?? ""
-                        if select_pin(lock.lookup("python") ?? [], spec) is .Some(interpreter) {
+                        if select_pin(lock.lookup("python") ?? [], spec, path)? is .Some(interpreter) {
                             if interpreter.backend == "core:python" { python = interpreter.version.clone() }
                         }
                     }
@@ -292,9 +360,14 @@ pub fn resolve(c: Catalog) -> Resolved needs { std.sys.Fs, std.sys.Env } fails {
             }
         }
         for spec in req.versions {
-            let pinned = select_pin(table, spec)
+            let pinned = select_pin(table, spec, source)?
             let .Some(v) = resolve_version(dirs, key, spec, req.source, pinned, python)? else {
                 r.unsupported.push("unsupported version request for $key")
+                continue
+            }
+            if !v.installed && pinned.is_none() && spec.starts_with("prefix:") {
+                r.missing.push("$key@$spec")
+                r.inactive.insert(key.clone(), req.clone())
                 continue
             }
             if !v.installed { r.missing.push("$key@${v.version}") }

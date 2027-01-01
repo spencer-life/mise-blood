@@ -2,10 +2,8 @@ namespace mbl.tools
 
 test "nearer configuration replaces all inherited versions" {
     let c = Catalog {}
-    assert is_empty(c)
     asdf(mut c, "nodejs 20 22 # old\n\n golang 1.23\n", "/parent/.tool-versions")
     load(mut c, toml.parse("[tools]\nnode = { version = \"26\" }\npython = [\"3.13\", \"3.12\"]")?, "/parent/app/mise.toml")
-    assert !is_empty(c)
     assert c.requests.get("node")?.versions == ["26"]
     assert c.requests.get("node")?.source == "/parent/app/mise.toml"
     assert c.requests.get("python")?.versions == ["3.13", "3.12"]
@@ -38,7 +36,7 @@ test "a lock pins a missing install and never silently falls back" {
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
         std.sys.Fs.make_dir_all("/tools/node/26.18.1/bin")?
         std.sys.Fs.make_dir_all("/project")?
-        std.sys.write_text("/project/mise.lock", "[[tools.node]]\nversion = \"26.15.0\"\nbackend = \"core:node\"\nspecifiers = [\"26\"]\n")?
+        std.sys.write_text("/project/mise.lock", "lockfile_version = 3\n[[tools.node]]\nversion = \"26.15.0\"\nbackend = \"core:node\"\nspecifiers = [\"26\"]\n")?
         let c = Catalog {}
         load(mut c, toml.parse("[tools]\nnode = \"26\"")?, "/project/mise.toml")
         let missing = resolve(c)?
@@ -122,7 +120,6 @@ test "listing differentiates inactive, active and missing installations" {
     }
 }
 
-
 test "shell-only versions and nearer tool declarations have PATH priority" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
@@ -156,7 +153,6 @@ test "invalid lock metadata and unsupported install layouts cannot select a tool
     }
 }
 
-
 test "a locked npm graph selects its own directory, never the plain sibling" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
@@ -175,5 +171,86 @@ test "a locked npm graph selects its own directory, never the plain sibling" {
         let r = resolve(c)?
         assert r.paths == [path]
         assert r.selected[0].version == "3.7.1"
+    }
+}
+
+test "linked lockfiles require a canonical target inside an explicit trusted root" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
+        std.sys.Fs.make_dir_all("/tools/node/26.15.0/bin")?
+        std.sys.Fs.make_dir_all("/tools/node/24.9.0/bin")?
+        std.sys.Fs.make_dir_all("/project")?
+        std.sys.Fs.make_dir_all("/project-other")?
+        let lock = "lockfile_version = 3\n[[tools.node]]\nversion = \"24.9.0\"\nspecifiers = [\"26.15.0\"]\n"
+        std.sys.write_text("/project-other/selected.lock", lock)?
+        std.sys.Fs.symlink("../project-other/selected.lock", "/project/mise.lock")?
+        let c = Catalog {}
+        asdf(mut c, "node 26.15.0", "/project/.tool-versions")
+        assert (try resolve(c)).is_err()
+        c.trusted_lock_roots = ["/project"]
+        assert (try resolve(c)).is_err()
+        c.trusted_lock_roots.push("/project-other")
+        assert resolve(c)?.paths == ["/tools/node/24.9.0/bin"]
+    }
+}
+
+test "only supported positive lock revisions honor request bindings" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
+        std.sys.Fs.make_dir_all("/project")?
+        let c = Catalog {}
+        asdf(mut c, "node 26.15.0", "/project/.tool-versions")
+        let lock = "[[tools.node]]\nversion = \"24.9.0\"\nspecifiers = [\"26.15.0\"]\n"
+        for header in ["", "lockfile_version = 0\n"] {
+            std.sys.write_text("/project/mise.lock", "$header$lock")?
+            assert resolve(c)?.missing == ["node@26.15.0"]
+        }
+        for version in 1..=8 {
+            std.sys.write_text("/project/mise.lock", "lockfile_version = $version\n$lock")?
+            assert resolve(c)?.missing == ["node@24.9.0"]
+        }
+        for version in ["-1", "9", "\"3\""] {
+            std.sys.write_text("/project/mise.lock", "lockfile_version = $version\n$lock")?
+            assert (try resolve(c)).is_err()
+        }
+        std.sys.write_text("/project/mise.lock", "lockfile_version = 3\n$lock$lock")?
+        assert (try resolve(c)).is_err()
+    }
+}
+
+test "unbound lock entries use version ordering and explicit prefix boundaries" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
+        std.sys.Fs.make_dir_all("/project")?
+        let c = Catalog {}
+        asdf(mut c, "node 26", "/project/.tool-versions")
+        let lock = "[tools]\nnode = [\"26.9.9\", \"26.10.0\"]\n"
+        std.sys.write_text("/project/mise.lock", lock)?
+        assert resolve(c)?.missing == ["node@26.9.9"]
+        std.sys.write_text("/project/mise.lock", "lockfile_version = 3\n$lock")?
+        assert resolve(c)?.missing == ["node@26.10.0"]
+        assert lock_matches("prefix:26", "26.10.0")
+        assert !lock_matches("prefix:2", "26.10.0")
+    }
+}
+
+
+test "lock revisions reject incompatible metadata and escaping graph pointers" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
+        std.sys.Fs.make_dir_all("/project")?
+        let c = Catalog {}
+        asdf(mut c, "node 26", "/project/.tool-versions")
+        let lock = "lockfile_version = 2\n[[tools.node]]\nversion = \"26.0.0\"\n"
+        let digest = std.text.repeat("c", 64)
+        for row in [
+            "backend = 1",
+            "specifiers = \"26\"",
+            "platforms.linux-x64.repository_ids = { repository = \"123\" }",
+            "aube = { path = \"../outside\", digest = \"sha256:$digest\" }",
+        ] {
+            std.sys.write_text("/project/mise.lock", "$lock$row\n")?
+            assert (try resolve(c)).is_err()
+        }
     }
 }

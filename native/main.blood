@@ -18,10 +18,8 @@ priv fn output(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
 }
 
 priv fn text_file(path: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
-    std.sys.Fs.read_text(path) catch {
-        std.Malformed { .. } => fail invalid("invalid UTF-8 in $path")
-        std.sys.IoError { kind, .. } => fail std.sys.IoError { kind, path: path.clone() }
-    }
+    let bytes = std.sys.Fs.read_regular_bounded(path, 16 * 1024 * 1024)?
+    bytes.to_str() ?? fail invalid("invalid UTF-8 in $path")
 }
 
 priv fn parsed(text: str, source: str) -> toml.Value fails { Problem } {
@@ -37,6 +35,12 @@ priv fn numeric(s: str) -> u64 fails { Problem } {
     }
 }
 
+priv fn args_for(cli: Cli) -> Vec<str> {
+    let result = [cli.verb.clone()]
+    for arg in cli.rest { result.push(arg.clone()) }
+    result
+}
+
 priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random,
     std.sys.Process, std.sys.ProcSys, std.sys.Signals, std.os.EpollSys, std.os.Libc, std.sys.Clock } fails { Problem, std.sys.IoError } {
     let cli = options(args)?
@@ -48,17 +52,38 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         output(HELP)?
         return 0
     }
+    let sub = cli.rest.get_cloned(0) ?? ""
+    let editing = cli.verb == "set" || cli.verb == "unset" || cli.verb == "fmt" ||
+        (cli.verb == "config" && (sub == "get" || sub == "set" || sub == "unset"))
+    if editing && cli.verb == "fmt" && (cli.rest.contains("-s") || cli.rest.contains("--stdin")) {
+        return mbl.editor.run("", args_for(cli), [])?
+    }
     let p = discover(cli)?
+    check_policy(p)?
+    if editing {
+        if cli.global_only || !cli.profile.is_empty() || std.sys.Env.var_non_empty("MISE_CONFIG_FILE").is_some() ||
+            std.sys.Env.var_non_empty("MISE_OVERRIDE_CONFIG_FILENAMES").is_some() {
+            fail invalid("editing is limited to the local mise.toml without profile or filename overrides")
+        }
+        return mbl.editor.run(p.cwd, args_for(cli), p.trusted)?
+    }
     if cli.verb == "config" {
         show_sources(p, cli.rest)?
         return 0
     }
     match cli.verb {
+        "install" | "i" | "link" | "ln" => {
+            let catalog = tool_catalog(p)?
+            let result = mbl.tools.manage(catalog, args_for(cli), p.cwd, p.trusted)?
+            if result is .Some(code) { return code }
+            fail unsupported("${cli.verb} with this request or installation layout")
+        }
         "env" | "exec" | "bin-paths" | "where" | "current" | "which" | "ls" | "list" | "tool" => {
             return with_environment(p, cli)?
         }
         _ => {}
     }
+    if cli.verb != "tasks" && cli.verb != "run" && reserved(cli.verb) { fail unsupported(cli.verb) }
     let b = task_book(p, cli)?
     if cli.verb == "run" { return run_tasks(p, cli, b, cli.rest)? }
     if cli.verb != "tasks" {
@@ -67,7 +92,6 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         rest.insert(0, cli.verb.clone()) ?? return 2
         return run_tasks(p, cli, b, rest)?
     }
-    let sub = cli.rest.get_cloned(0) ?? ""
     if sub == "deps" || sub == "validate" {
         show_dependencies(b, cli.rest)?
     } else if sub == "info" {
@@ -87,7 +111,7 @@ pub fn main() -> u8 {
         }
         dispatch(args) catch {
             Problem { message, unsupported: can_delegate } => {
-                if can_delegate && !fallback.is_empty() {
+                if can_delegate && !fallback.is_empty() && safe_to_delegate(args) {
                     std.sys.Stdio.eprintln("mise-blood: $message")
                     return upstream(args, fallback)
                 }
@@ -95,8 +119,8 @@ pub fn main() -> u8 {
                 1
             }
             std.sys.IoError { kind: .BrokenPipe, .. } => 0
-            std.sys.IoError { path, .. } => {
-                std.sys.Stdio.eprintln("mise-blood: I/O error: $path")
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("mise-blood: $path: ${kind.message()}")
                 1
             }
         }

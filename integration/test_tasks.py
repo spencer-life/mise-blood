@@ -1,0 +1,293 @@
+"""Exercise argument boundaries, graph execution and isolated project scopes."""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from bench.workloads import Fixture
+
+ROOT = Path(__file__).resolve().parents[1]
+PROBE = """[tasks]
+probe = 'echo ran >> marker'
+second = 'echo second >> marker'
+"""
+
+
+class NativeTasks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.blood = Path(
+            os.getenv("MISE_BLOOD_BIN", ROOT / "build/mise-blood")
+        ).resolve()
+        cls.rust = Path(shutil.which(os.getenv("MISE_ORIGINAL_BIN", "mise"))).resolve()
+        if cls.blood.samefile(cls.rust):
+            raise ValueError("Two distinct executables are required")
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix="mise-tasks-")
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+        fixture = Fixture(self.root, "empty")
+        self.env, self.p = fixture.env, fixture.project
+        self.config = self.p / "mise.toml"
+        self.marker = self.p / "marker"
+        self.config.write_text(PROBE)
+
+    def call(self, *args, binary=None, status=0, **env):
+        result = subprocess.run(
+            [binary or self.blood, *args],
+            env={k: v for k, v in (self.env | env).items() if v is not None},
+            cwd=self.p,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+        )
+        if status is None:
+            self.assertGreater(result.returncode, 0, args)
+        else:
+            self.assertEqual(result.returncode, status, (args, result.stderr))
+        return result
+
+    def compare(self, *args, **kwargs):
+        before = self.call(*args, binary=self.rust, **kwargs).stdout
+        after = self.call(*args, **kwargs).stdout
+        if "--json" in args:
+            self.assertEqual(json.loads(before), json.loads(after), args)
+        else:
+            self.assertEqual(before, after, args)
+        return after
+
+    def test_help_is_read_only_and_double_dash_stops_parsing(self):
+        self.config.write_text(PROBE + "args = \"printf '<%s>\\\\n'\"\n")
+        for flag in ("-h", "--help"):
+            self.assertIn("Usage", self.call("run", "probe", "a", flag).stdout)
+        self.call("run", "probe", ":::", "second", "--help")
+        quoted = self.call(
+            "run", "-q", "args", "leading", "--", "--help", ":::", "probe"
+        )
+        self.assertEqual(quoted.stdout, "<leading>\n<--help>\n<:::>\n<probe>\n")
+        self.assertFalse(self.marker.exists())
+
+    def test_task_args_never_become_shell_code(self):
+        self.config.write_text("[tasks]\nshow = \"printf '<%s>\\\\n'\"\n")
+        args = [
+            "a b",
+            "",
+            "'quoted'",
+            "☃",
+            "$(touch marker)",
+            "; touch marker",
+            "$HOME",
+        ]
+        out = self.call("run", "-q", "show", "--", *args).stdout
+        self.assertEqual(out, "".join(f"<{s}>\n" for s in args))
+        self.assertFalse(self.marker.exists())
+
+    def test_builtin_collision_and_explicit_names(self):
+        self.config.write_text(
+            PROBE
+            + """install = "touch marker"
+version = "echo local-version"
+help = "echo local-help"
+default = "echo default-task"
+"""
+        )
+        self.call("install")
+        self.assertFalse(self.marker.exists())
+        for name in ("help", "version"):
+            self.assertEqual(self.call("run", "-q", name).stdout, f"local-{name}\n")
+        self.assertEqual(self.compare("run", "-q"), "default-task\n")
+
+    def test_invalid_exec_requires_delimiter_and_command(self):
+        for args in (("/usr/bin/touch", "marker"), ("--",), ()):
+            self.call("exec", *args, status=2)
+        self.assertFalse(self.marker.exists())
+        self.compare("exec", "--", "/bin/sh", "-c", "exit 9", status=9)
+        self.call("exec", "--", "missing-command", status=127)
+
+    def test_shell_fails_early_and_propagates_status(self):
+        self.config.write_text("""[tasks]
+fail = "false; touch marker"
+explicit = "exit 42"
+later = { depends = ["explicit"], run = "touch marker" }
+""")
+        self.call("run", "-q", "fail", status=1)
+        self.call("run", "-q", "later", status=42)
+        self.assertFalse(self.marker.exists())
+        self.call("run", "-q", "-s", "sh -c", "fail")
+        self.assertTrue(self.marker.exists())
+
+    def test_cycles_unknown_dependencies_and_malformed_toml_are_atomic(self):
+        for extra in (
+            'a = { depends = ["probe","b"] }\nb = { depends = ["a"] }\n',
+            'a = { depends = ["probe","missing"] }\n',
+            'a = { depends = ["probe"], run = "echo {{ unknown() }}" }\n',
+            'a = { depends = ["probe"], run = ',
+        ):
+            self.config.write_text(PROBE + extra)
+            self.call("run", "a", status=None)
+            self.assertFalse(self.marker.exists())
+
+    def test_restricted_modes_and_explicit_fallback(self):
+        self.env["MISE_BLOOD_FALLBACK"] = "/bin/echo"
+        for key, value in {
+            "MISE_SAFE": "1",
+            "MISE_PARANOID": "true",
+            "MISE_SANDBOX_DENY_ENV": "1",
+            "MISE_SANDBOX_DENY_NET": "1",
+            "MISE_IGNORED_CONFIG_PATHS": str(self.p),
+            "MISE_TASK_DISABLE_PATHS": str(self.p),
+            "MISE_ENABLE_TOOLS": "",
+            "MISE_ENABLE_BACKENDS": "core",
+            "MISE_DISABLE_BACKENDS": "core",
+        }.items():
+            with self.subTest(key=key):
+                p = self.call(
+                    "run", "--skip-tools", "probe", status=None, **{key: value}
+                )
+                self.assertNotIn("probe", p.stdout)
+                self.call(
+                    "exec",
+                    "--",
+                    "/usr/bin/touch",
+                    "marker",
+                    status=None,
+                    **{key: value},
+                )
+        for options in (
+            "[settings.sandbox]\ndeny_env = true\n",
+            '[settings.task]\ndisable_paths = ["mise-tasks"]\n',
+        ):
+            self.config.write_text(options + PROBE)
+            self.call("run", "--skip-tools", "probe", status=None)
+        self.assertFalse(self.marker.exists())
+
+    def test_unsupported_work_is_delegated_once_before_start_only(self):
+        self.env["MISE_BLOOD_FALLBACK"] = "/bin/echo"
+        self.config.write_text(
+            PROBE
+            + """[tasks.unsupported]
+depends = ["probe"]
+confirm = "prompt"
+run = "touch marker"
+[tasks.fail]
+run = "echo once >> marker; exit 8"
+"""
+        )
+        self.assertEqual(self.call("run", "unsupported").stdout, "run unsupported\n")
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.call("run", "fail", status=8).stdout, "")
+        self.assertEqual(self.marker.read_text(), "once\n")
+        self.call("--upstream", "test", MISE_BLOOD_FALLBACK="echo", status=2)
+        self.call("--upstream", "test", MISE_BLOOD_FALLBACK=str(self.blood), status=2)
+        self.assertEqual(self.call("--upstream", "a b", "c").stdout, "a b c\n")
+
+    def test_no_untrusted_execution_through_includes_or_fallback(self):
+        other = self.root / "elsewhere"
+        other.mkdir()
+        (other / "tasks.toml").write_text(PROBE)
+        self.config.write_text('[task_config]\nincludes=["../elsewhere/tasks.toml"]')
+        self.call("run", "probe", MISE_TRUSTED_CONFIG_PATHS=str(other), status=None)
+        self.call("run", "probe", status=None)
+        self.config.write_text("[hooks]\n" + PROBE)
+        self.call(
+            "run",
+            "probe",
+            MISE_TRUSTED_CONFIG_PATHS="",
+            MISE_BLOOD_FALLBACK="/bin/echo",
+            status=None,
+        )
+        self.assertFalse(self.marker.exists())
+
+    def test_canonical_trust_and_ceiling_boundaries(self):
+        self.config.write_text('[env]\nVISIBLE="secret-marker"\n')
+        self.call(
+            "env", "--json", HOME=None, MISE_TRUSTED_CONFIG_PATHS="~/", status=None
+        )
+        (self.p / "sub").mkdir()
+        result = self.call(
+            "-C", "sub", "env", "--json", MISE_CEILING_PATHS=f"{self.p}/:{self.root}"
+        )
+        self.assertNotIn("VISIBLE", json.loads(result.stdout))
+        (self.root / "external.env").write_text("VISIBLE=secret-marker\n")
+        (self.p / "alias.env").symlink_to(self.root / "external.env")
+        self.config.write_text('[env]\n_.file = "alias.env"\n')
+        self.call("env", "--json", status=None)
+        self.config.rename(self.root / "external.toml")
+        self.config.symlink_to(self.root / "external.toml")
+        self.call("env", "--json", status=None)
+
+    def test_nearer_path_groups_and_parent_task_scope(self):
+        self.config.write_text("""[env]
+_.path = ["first", "second"]
+LAYER = "parent"
+[tasks.probe]
+run = 'echo "$PATH:$LAYER"'
+[tasks.probe.env]
+_.path = ["task"]
+""")
+        (self.p / "sub").mkdir()
+        (self.p / "sub/mise.toml").write_text(
+            '[env]\n_.path = ["near", "next"]\nLAYER="child"\n'
+        )
+        self.compare("-C", "sub", "env", "--json")
+        self.compare("-C", "sub", "run", "-q", "probe")
+        self.compare("run", "-q", "probe")
+
+    def test_dotenv_has_one_assignment_per_line_and_no_inherited_secrets(self):
+        self.config.write_text(
+            '[env]\nPATH=false\nA="line one\\nOTHER=two"\nB="literal$UNSET"\n'
+        )
+        self.env["HIDDEN"] = "not-in-config"
+        out = self.compare("env", "--dotenv")
+        self.assertEqual(len(out.splitlines()), 2)
+        self.assertNotIn("HIDDEN", self.compare("env", "--json"))
+
+    def test_dependency_order_multiple_roots_and_wait_for(self):
+        self.config.write_text("""[tasks]
+base = 'echo base >> marker'
+a = { depends = ["base"], run = "echo a >> marker" }
+b = { depends = ["base"], wait_for = ["a"], run = "echo b >> marker" }
+end = { depends = ["a", "b"], depends_post = ["post"], run = "echo end >> marker" }
+post = 'echo post >> marker'
+""")
+        self.call("run", "-q", "-j2", "end", ":::", "a")
+        self.assertEqual(self.marker.read_text(), "base\na\nb\nend\npost\n")
+        self.marker.unlink()
+        self.call("run", "-q", "b")
+        self.assertEqual(self.marker.read_text(), "base\nb\n")
+
+    def test_fresh_globs_skip_until_a_source_changes(self):
+        self.config.write_text("""[tasks.build]
+sources = ["src/*.txt"]
+outputs = ["out.txt"]
+run = "echo ran >> marker; touch out.txt"
+""")
+        (self.p / "src").mkdir()
+        for name in ("a", "b"):
+            (self.p / f"src/{name}.txt").touch()
+        self.call("run", "-n", "build")
+        self.assertFalse(self.marker.exists())
+        self.call("run", "-q", "build")
+        t = self.config.stat().st_mtime + 30
+        os.utime(self.p / "out.txt", (t, t))
+        self.call("run", "-q", "build")
+        self.assertEqual(self.marker.read_text(), "ran\n")
+        os.utime(self.p / "src/b.txt", (t + 1, t + 1))
+        self.call("run", "-q", "build")
+        self.call("run", "-q", "--force", "build")
+        self.assertEqual(self.marker.read_text(), "ran\nran\nran\n")
+
+    def test_timeout_cancels_children_and_prevents_later_steps(self):
+        self.config.write_text("""[tasks.slow]
+timeout = "50ms"
+run = ["sleep 5", "touch marker"]
+""")
+        self.call("run", "-q", "slow", status=None)
+        self.assertFalse(self.marker.exists())

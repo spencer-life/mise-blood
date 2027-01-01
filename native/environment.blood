@@ -87,14 +87,19 @@ priv fn env_directives(mut changes: Changes, value: toml.Value, p: Project, root
     let .Table(fields) = value else { fail unsupported("environment directives") }
     for f in fields {
         if f.key != "file" && f.key != "path" { fail unsupported("env._.${f.key}") }
+        let paths: Vec<str> = []
         for v in as_list(f.value, f.key)? {
             let path = env_path(v, root, p.cwd, changes)?
             if f.key == "file" {
                 dotenv(mut changes, p, path)?
             } else {
                 if path.contains(":") { fail invalid("a PATH entry contains a colon") }
-                if !changes.paths.contains(path) { changes.paths.push(path) }
+                if !paths.contains(path) { paths.push(path) }
             }
+        }
+        if !paths.is_empty() {
+            for path in changes.paths { if !paths.contains(path) { paths.push(path.clone()) } }
+            changes.paths = paths
         }
     }
 }
@@ -149,7 +154,7 @@ priv fn project_env(p: Project) -> Changes needs { std.sys.Env, std.sys.Fs } fai
 }
 
 priv fn tool_catalog(p: Project) -> mbl.tools.Catalog needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
-    let c = mbl.tools.Catalog {}
+    let c = mbl.tools.Catalog { trusted_lock_roots: p.trusted.clone() }
     for f in p.files {
         if f.doc.get("tools").is_some() || !f.asdf.is_empty() || f.doc.get("settings").is_some() {
             require_trust(p, f.source)?
@@ -173,6 +178,7 @@ priv fn activate(mut changes: Changes, tools: mbl.tools.Resolved) needs { std.sy
     }
     let parts = changes.paths.clone()
     for item in tools.paths { if !parts.contains(item) { parts.push(item.clone()) } }
+    if parts.is_empty() && changes.remove.contains("PATH") { return }
     let existing = lookup(changes, "PATH") ?? ""
     if !existing.is_empty() { parts.push(existing) }
     let path = std.text.join(parts, ":")
@@ -190,6 +196,16 @@ priv fn child_env(changes: Changes) -> Vec<str> needs { std.sys.Env } {
         if changes.set.get_view(key) is .Some(value) { entries.push("$key=$value") }
     }
     entries
+}
+
+// Keep one assignment per line and prevent variable expansion by readers.
+priv fn dotenv_literal(value: str) -> str from {} {
+    if value.trim() == value && !value.contains("\n") && !value.contains("\r") &&
+        !value.contains("\t") && !value.contains("'") && !value.contains("\"") &&
+        !value.contains("\\") && !value.contains("#") && !value.contains("$") {
+        return value.clone()
+    }
+    std.json.encode(value).replace("$", "\\$")
 }
 
 priv fn print_env(changes: Changes, args: Vec<str>, tools: mbl.tools.Resolved) needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
@@ -220,9 +236,9 @@ priv fn print_env(changes: Changes, args: Vec<str>, tools: mbl.tools.Resolved) n
         for key in changes.remove.items_view() { output("unset $key\n")? }
     }
     for key in changes.set.keys_view() {
-        let .Some(value) = changes.set.get_view(key) else { continue }
+        let .Some(value) = changes.set.lookup(key) else { continue }
         if format == "--dotenv" {
-            if key != "PATH" { output("$key=$value\n")? }
+            output("$key=${dotenv_literal(value)}\n")?
         } else { output("export $key=${std.os.shell_quote(value)}\n")? }
     }
 }

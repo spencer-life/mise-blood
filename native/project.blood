@@ -24,10 +24,14 @@ priv fn below(path: str, root: str) -> bool {
 
 priv fn authorized(p: Project, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let resolved = std.path.resolve(path)?
+    let logical = std.path.normalize(path)
+    let target_ok = false
+    let origin_ok = false
     for root in p.trusted {
-        if below(resolved, root) { return true }
+        if below(resolved, root) { target_ok = true }
+        if below(logical, root) { origin_ok = true }
     }
-    false
+    target_ok && origin_ok
 }
 
 priv fn require_trust(p: Project, file: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
@@ -41,8 +45,10 @@ priv fn add_source(mut p: Project, path: str, root: str, global: bool, asdf: boo
     for prev in p.files {
         if prev.source == path { return }
     }
-    if !(std.sys.Fs.stat(path)?.kind is .File) { return }
-    let text = text_file(path)?
+    let physical = std.path.resolve(path)?
+    if physical != path { require_trust(p, path)? }
+    if !(std.sys.Fs.stat(physical)?.kind is .File) { fail invalid("expected a regular file at $path") }
+    let text = text_file(physical)?
     let doc: toml.Value = if asdf { .Table([]) } else { parsed(text, path)? }
     p.files.push(Layer {
         source: path.clone(), root: root.clone(), global, doc,
@@ -75,6 +81,9 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env } fails { 
     let trusted = std.sys.Env.var_non_empty("MISE_TRUSTED_CONFIG_PATHS") ?? ""
     for value in trusted.split(":") {
         if value.is_empty() { continue }
+        if value.starts_with("~/") && !std.path.is_abs(home) {
+            fail invalid("absolute HOME required to expand a trusted directory")
+        }
         let path = if value.starts_with("~/") { "$home/${value[2..]}" } else { value.clone() }
         if !path.starts_with("/") { fail invalid("trust paths must be absolute") }
         p.trusted.push(std.path.resolve(path)?)
@@ -88,8 +97,8 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env } fails { 
         let sys_path = std.sys.Env.var_non_empty("MISE_SYSTEM_CONFIG_FILE") ?? "$sys_dir/config.toml"
         let user_path = std.sys.Env.var_non_empty("MISE_GLOBAL_CONFIG_FILE") ?? "$config_dir_abs/config.toml"
         let user_root = std.sys.Env.var_non_empty("MISE_GLOBAL_CONFIG_ROOT") ?? home.clone()
-        add_source(mut p, std.path.resolve(sys_path)?, sys_dir, true, false)?
-        add_source(mut p, std.path.resolve(user_path)?, user_root, true, false)?
+        add_source(mut p, sys_path, sys_dir, true, false)?
+        add_source(mut p, user_path, user_root, true, false)?
         add_conf_dir(mut p, "$config_dir_abs/conf.d", user_root, true)?
         add_source(mut p, "$config_dir_abs/config.local.toml", user_root, true, false)?
         for profile in profiles {
@@ -100,7 +109,10 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env } fails { 
         }
     }
     if !global {
-        let ceiling = (std.sys.Env.var("MISE_CEILING_PATHS") ?? "").split(":")
+        let ceiling: Vec<str> = []
+        for path in (std.sys.Env.var("MISE_CEILING_PATHS") ?? "").split(":") {
+            if !path.is_empty() { ceiling.push(std.path.resolve(std.path.join(cwd, path))?) }
+        }
         let dir = cwd.clone()
         while !ceiling.contains(dir) {
             p.roots.push(dir.clone())

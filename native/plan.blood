@@ -5,6 +5,7 @@ namespace mbl
 priv struct Call {
     name: str,
     args: Vec<str> = [],
+    help: bool = false,
     deps: Vec<u64> = [],
 }
 
@@ -16,17 +17,28 @@ priv struct Plan {
 }
 
 priv fn requests(rest: Vec<str>) -> Vec<Call> fails { Problem } {
-    if rest.is_empty() { fail invalid("run expects a task name") }
+    if rest.is_empty() { return [Call { name: "default" }] }
     let result: Vec<Call> = []
     let i: u64 = 0
     while i < rest.len() {
         let name = rest[i]
         if name == ":::" { fail invalid("empty task before :::") }
         i += 1
-        if i < rest.len() && rest[i] == "--" { i += 1 }
-        let start = i
-        while i < rest.len() && rest[i] != ":::" { i += 1 }
-        result.push(Call { name: name.clone(), args: rest.slice(start, i) })
+        let request = Call { name: name.clone() }
+        while i < rest.len() && rest[i] != ":::" {
+            if rest[i] == "--" {
+                i += 1
+                while i < rest.len() {
+                    request.args.push(rest[i].clone())
+                    i += 1
+                }
+                break
+            }
+            if rest[i] == "--help" || rest[i] == "-h" { request.help = true }
+            request.args.push(rest[i].clone())
+            i += 1
+        }
+        result.push(request)
         if i < rest.len() {
             i += 1
             if i == rest.len() { fail invalid("missing task after :::") }
@@ -183,7 +195,10 @@ priv fn show_dependencies(b: Book, args: Vec<str>) needs { std.sys.Stdio, std.sy
 }
 
 test "multiple roots retain their own arguments" {
-    let req = requests(["one", "--", "hi", ":::", "two", "a b"])?
+    let req = requests(["one", "hi", ":::", "two", "--", "a b"])?
     assert req.len() == 2 && req[1].args == ["a b"]
     assert req[0].args == ["hi"]
+    let literal = requests(["one", "first", "--", "--help", ":::", "two"])?
+    assert literal.len() == 1 && !literal[0].help && literal[0].args == ["first", "--help", ":::", "two"]
+    assert requests(["one", "example", "-h"])?[0].help
 }
