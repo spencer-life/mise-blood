@@ -53,6 +53,52 @@ class ToolSelections(ShellFixture):
                     self.assertEqual(result.stdout, "")
                     self.assertIn("deactivate before changing", result.stderr)
 
+    def test_protected_profile_target_cannot_start_a_different_task(self):
+        self.config.write_text('[tasks]\nprobe="touch wrong-project"\n')
+        (self.project / "mise.qa.toml").write_text('[settings.task]\nskip=["probe"]\n')
+        for shell in self.dynamic_shells():
+            protections = [
+                "export MISE_ENV=main; readonly MISE_ENV",
+                "typeset -i MISE_ENV=1",
+            ]
+            if shell == "bash":
+                protections.append(
+                    "shopt -s localvar_inherit; export destination=main; "
+                    "declare -n MISE_ENV=destination"
+                )
+            for protection in protections:
+                with self.subTest(shell=shell, protection=protection):
+                    code = (
+                        protection
+                        + r"""
+                    eval "$("$1" -E qa activate "$2")"
+                    if mise-blood run -q probe; then exit 18; fi
+                    mise-blood deactivate
+                    """
+                    )
+                    result = self.active(shell, code)
+                    self.assertIn("protected MISE_ENV", result.stderr)
+                    self.assertFalse((self.project / "wrong-project").exists())
+
+    def test_leading_global_options_do_not_print_unevaluated_exports(self):
+        code = r"""
+        eval "$("$1" activate "$2")"
+        mise-blood -v shell node@24
+        [[ "$MISE_NODE_VERSION" == 24.15.1 ]]
+        mise-blood --jobs 2 sh --unset node
+        [[ -z "${MISE_NODE_VERSION+x}" ]]
+        if mise-blood -E other shell node@24; then exit 17; fi
+        [[ -z "${MISE_NODE_VERSION+x}" ]]
+        mise-blood exec -- /usr/bin/printf '%s\n' shell deactivate
+        mise-blood -q deactivate
+        [[ -z "${__MBL_ACTIVE+x}" ]]
+        """
+        for shell in self.dynamic_shells():
+            with self.subTest(shell=shell):
+                result = self.active(shell, code)
+                self.assertIn("use the active directory", result.stderr)
+                self.assertEqual(result.stdout, "shell\ndeactivate\n")
+
     def test_preexisting_path_entries_cannot_shadow_the_selected_tool(self):
         code = r"""
         eval "$("$1" activate "$2")"

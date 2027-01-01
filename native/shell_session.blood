@@ -9,15 +9,37 @@ priv const SESSION_REGISTER: str = r#"    if ! builtin alias mise-blood >/dev/nu
             @LOCAL@
             local -a __mb_binding
             __mb_binding=(@EXE@)
-            local __mb_verb='' __mb_arg
+            local __mb_verb='' __mb_arg __mb_skip='' __mb_scope='' __mb_tail=0 __mb_last=''
+            # Inspect only global options. Never handle a task or child
+            # argument named "shell" or "deactivate" as a shell operation.
             for __mb_arg in "$@"; do
+                if [[ -n "$__mb_verb" ]]; then
+                    __mb_last="$__mb_arg"; __mb_tail=$((__mb_tail + 1)); continue
+                fi
+                if [[ -n "$__mb_skip" ]]; then __mb_skip=''; continue; fi
                 case "$__mb_arg" in
-                    -q|--quiet|-S|--silent|--offline|--no-color|--no-config-warnings) continue ;;
-                    *) __mb_verb="$__mb_arg"; break ;;
+                    -q|--quiet|-S|--silent|--offline|--no-color|--no-config-warnings) ;;
+                    -v|-vv|--verbose|--debug|--trace|-j?*|--jobs=*) ;;
+                    -j|--jobs) __mb_skip=yes ;;
+                    -C|--cd|-E|-P|--env|--profile) __mb_skip=yes; __mb_scope=yes ;;
+                    -C?*|--cd=*|-E?*|-P?*|--env=*|--profile=*|-g|-l|--local|--global|--no-env|--no-config)
+                        __mb_scope=yes ;;
+                    *) __mb_verb="$__mb_arg" ;;
+                esac
+                case "$__mb_verb" in
+                    shell|sh|deactivate) ;;
+                    ?*) break ;;
                 esac
             done
+            if [[ -n "$__mb_scope" ]]; then
+                case "$__mb_verb" in
+                    shell|sh|deactivate)
+                        builtin printf '%s\n' 'mise-blood: use the active directory and profile for shell changes' >&2
+                        return 1 ;;
+                esac
+            fi
             if builtin test "$__mb_verb" = deactivate && (( @DEPTH@ == 0 )) &&
-               { (( $# == 1 )) || { (( $# == 2 )) && builtin test "$2" = @SHELL@; }; }; then
+               { (( __mb_tail == 0 )) || { (( __mb_tail == 1 )) && builtin test "$__mb_last" = @SHELL@; }; }; then
                 \__mise_blood_remove
                 return $?
             fi
@@ -25,7 +47,12 @@ priv const SESSION_REGISTER: str = r#"    if ! builtin alias mise-blood >/dev/nu
                 # Match the profile bound at activation without consuming
                 # argv. A per-command -E still takes precedence.
                 if (( ${#__mb_binding[@]} == 3 )) && ! builtin test "$__mb_verb" = --upstream; then
-                    MISE_ENV="@PROFILE@" command "@BINARY@" "$@"
+                    if builtin typeset -p -- MISE_ENV >/dev/null 2>&1 && ! @ENV_SCALAR@; then
+                        builtin printf '%s\n' 'mise-blood: protected MISE_ENV prevents profile selection' >&2
+                        return 1
+                    fi
+                    builtin local -x MISE_ENV="@PROFILE@" || return 1
+                    command "@BINARY@" "$@"
                 else
                     command "@BINARY@" "$@"
                 fi
@@ -134,6 +161,7 @@ priv const SESSION_REMOVE: str = r#"        if [[ -n "${__MBL_WRAPPER-}" ]]; the
 
 priv fn session_script(text: str, bash: bool) -> str {
     text.replace("@BINARY@", if bash { r"${__mb_binding[0]}" } else { r"${__mb_binding[1]}" })
+        .replace("@ENV_SCALAR@", shell_scalar(if bash { "bash" } else { "zsh" }, "MISE_ENV"))
         .replace("@PROFILE@", if bash { r"${__mb_binding[2]}" } else { r"${__mb_binding[3]}" })
         .replace("@DEPTH@", if bash { "BASH_SUBSHELL" } else { "ZSH_SUBSHELL" })
         .replace("@NEW_KEYS@", if bash { r"${!__mb_next[@]}" } else { r"${(@k)__mb_next}" })
