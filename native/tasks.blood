@@ -11,9 +11,9 @@ priv struct Task {
     file: str = "",
     description: str = "",
     aliases: Vec<str> = [],
-    depends: Vec<str> = [],
-    post: Vec<str> = [],
-    wait_for: Vec<str> = [],
+    depends: Vec<Dependency> = [],
+    post: Vec<Dependency> = [],
+    wait_for: Vec<Dependency> = [],
     run: Vec<str> = [],
     entries: Map<u64, toml.Value> = Map.new(),
     sources: Vec<str> = [],
@@ -345,7 +345,7 @@ priv fn canonical_name(b: Book, name: str) -> str {
 test "short and long task definitions" {
     let doc = parsed("alias = ['b']\nrun = ['one', 'two']\ndepends = 'fetch'", "test")?
     let t = task_spec("build", doc, "/p", "/p/mise.toml", false)?
-    assert t.aliases == ["b"] && t.run == ["one", "two"] && t.depends == ["fetch"]
+    assert t.aliases == ["b"] && t.run == ["one", "two"] && dependency_labels(t.depends) == ["fetch"]
     assert file_name("lint.sh") == "lint"
     assert file_name("test.unit") == "test.unit"
     assert task_spec("a", .Str("true"), "/", "/mise.toml", false)?.run == ["true"]

@@ -111,15 +111,15 @@ priv fn append_group(
 }
 
 priv fn prepare_groups(
-    b: Book, mut plan: Plan, mut positions: Vec<u64>, mut jobs: Vec<mbl.runner.Job>,
+    p: Project, b: Book, mut plan: Plan, mut positions: Vec<u64>, mut jobs: Vec<mbl.runner.Job>,
     owner: u64, groups: Vec<RunGroup>, skip_deps: bool,
-) needs { std.sys.Random } fails { std.sys.IoError, Problem } {
+) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, Problem } {
     let done = prerequisites(plan, owner)
     let position = positions[owner]
     for index in 0..groups.len() {
         let group = groups[index]
         if !group.calls.is_empty() {
-            let part = plan_tasks(b, group.calls, skip_deps)?
+            let part = plan_tasks(p, b, group.calls, skip_deps)?
             append_group(mut plan, mut positions, mut done, part, owner, index)?
         }
         for script in group.scripts {

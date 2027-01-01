@@ -1,0 +1,163 @@
+namespace mbl
+
+// Keep argv and dependency-local environment values as data, including when
+// a selector matches several tasks or the same name is called repeatedly.
+@derive(std.Json)
+priv struct Dependency {
+    @std.Json(omit_empty)
+    task: str = "",
+    @std.Json(omit_empty)
+    tag: Vec<str> = [],
+    @std.Json(omit_empty)
+    args: Vec<str> = [],
+    @std.Json(omit_empty)
+    env: Map<str, str> = Map.new(),
+    @std.Json(omit_empty)
+    optional: Option<bool> = .None,
+}
+
+priv fn parse_dependency(value: toml.Value) -> Dependency fails { Problem } {
+    let dep = Dependency {}
+    if value is .Str(s) {
+        dep.task = s.clone()
+    } else if value is .Array(_) {
+        let words = as_list(value, "dependency")?
+        if words.is_empty() { fail invalid("empty dependency") }
+        dep.task = words[0].clone()
+        dep.args = words.slice(1, words.len())
+    } else if value is .Table(entries) {
+        for e in entries {
+            match e.key {
+                "task" => dep.task = value.get_str("task") ?? fail invalid("expected a task name in dependency")
+                "tag" => dep.tag = as_list(e.value, "tag")?
+                "args" => {
+                    if !(e.value is .Array(_)) { fail invalid("expected a list of dependency arguments") }
+                    dep.args = as_list(e.value, "args")?
+                }
+                "optional" => {
+                    let .Bool(enabled) = e.value else { fail invalid("expected a boolean optional dependency") }
+                    if enabled { dep.optional = .Some(true) }
+                }
+                "env" => {
+                    let .Table(pairs) = e.value else { fail invalid("expected a dependency environment table") }
+                    for pair in pairs {
+                        let .Str(text) = pair.value else { fail invalid("expected a dependency environment string") }
+                        if !variable_name(pair.key) || text.contains("\0") { fail invalid("invalid dependency environment") }
+                        dep.env.insert(pair.key.clone(), text.clone())
+                    }
+                }
+                _ => fail invalid("invalid dependency field ${e.key}")
+            }
+        }
+    } else { fail invalid("invalid dependency") }
+    if !dep.task.is_empty() && dep.args.is_empty() && dep.env.is_empty() {
+        let words = split_words(dep.task)?
+        if words.is_empty() { fail invalid("empty task dependency") }
+        let i: u64 = 0
+        while words.len() > 1 && i < words.len() {
+            let pair = std.text.split_once(words[i], "=") ?? break
+            if !variable_name(pair.before) { break }
+            dep.env.insert(pair.before, pair.after)
+            i += 1
+        }
+        if i == words.len() { fail invalid("dependency contains only environment assignments") }
+        dep.task = words[i].clone()
+        dep.args = words.slice(i + 1, words.len())
+    }
+    if dep.task.is_empty() && dep.tag.is_empty() { fail invalid("expected a task name or a tag in dependency") }
+    dep
+}
+
+priv fn dependency_list(doc: toml.Value, field: str) -> Vec<Dependency> fails { Problem } {
+    let .Some(value) = doc.get(field) else { return [] }
+    let result: Vec<Dependency> = []
+    if value is .Array(items) {
+        for item in items { result.push(parse_dependency(item)?) }
+    } else { result.push(parse_dependency(value)?) }
+    result
+}
+
+priv fn dependency_labels(deps: Vec<Dependency>) -> Vec<str> {
+    let labels: Vec<str> = []
+    for d in deps {
+        let parts: Vec<str> = []
+        for k in d.env.keys_view() {
+            if d.env.get_view(k) is .Some(v) { parts.push("$k=$v") }
+        }
+        if !d.tag.is_empty() { parts.push("tag:${std.text.join(d.tag, ",")}") }
+        if !d.task.is_empty() { parts.push(d.task.clone()) }
+        for arg in d.args { parts.push(arg.clone()) }
+        labels.push(std.text.join(parts, " "))
+    }
+    labels
+}
+
+priv fn dependency_json(deps: Vec<Dependency>) -> Vec<std.json.Value> fails { Problem } {
+    let values: Vec<std.json.Value> = []
+    for dep in deps {
+        if !dep.env.is_empty() || dep.optional.is_some() || !dep.tag.is_empty() {
+            values.push(std.json.Value.parse(std.json.encode(dep)) ?? fail invalid("invalid dependency metadata"))
+        } else if dep.args.is_empty() {
+            values.push(.Str(dep.task.clone()))
+        } else {
+            let args: Vec<str> = [dep.task.clone()]
+            for arg in dep.args { args.push(arg.clone()) }
+            values.push(std.json.Value.parse(std.json.encode(args)) ?? fail invalid("invalid dependency arguments"))
+        }
+    }
+    values
+}
+
+priv fn dependency_names(b: Book, d: Dependency) -> Vec<str> fails { Problem } {
+    let names = if d.task.is_empty() {
+        let all = b.tasks.keys()
+        all.sort()
+        all
+    } else {
+        expand_names(b, d.task) catch {
+            Problem { message } if (d.optional ?? false) && message.starts_with("unknown task:") => return []
+            Problem { message } => fail invalid(message)
+        }
+    }
+    if d.tag.is_empty() { return names }
+    let matched: Vec<str> = []
+    for name in names {
+        if b.tasks.get_view(name) is .Some(t) && has_tag(t, d.tag) { matched.push(name.clone()) }
+    }
+    if matched.is_empty() && !(d.optional ?? false) {
+        let tags = std.text.join(d.tag, ", ")
+        if d.task.is_empty() { fail invalid("no task has the tag: $tags") }
+        fail invalid("no task matching ${d.task} has the tag: $tags")
+    }
+    matched
+}
+
+priv fn has_template(text: str) -> bool {
+    text.contains("{{") || text.contains("{%") || text.contains("{#")
+}
+
+// Render once in the declaring project's scope. Child environment overrides
+// and argument strings must never be run through the template engine twice.
+priv fn rendered_dependency(d: Dependency, t: Task, p: Project, mut env: Option<Changes>) -> Dependency
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, Problem } {
+    let dynamic = has_template(d.task) || (d.args.any { s => has_template(s) }) || (d.tag.any { s => has_template(s) })
+    if !dynamic {
+        for key in d.env.keys_view() {
+            if d.env.get_view(key) is .Some(v) && has_template(v) { dynamic = true; break }
+        }
+    }
+    if !dynamic { return d.clone() }
+    require_trust(p, t.source)?
+    for source in t.extra_sources { require_trust(p, source)? }
+    if env.is_none() { env = .Some(project_env(p)?) }
+    let .Some(ctx) = env else { fail invalid("missing dependency environment") }
+    let result = Dependency { task: render(d.task, t.root, p.cwd, ctx)?, optional: d.optional }
+    for tag in d.tag { result.tag.push(render(tag, t.root, p.cwd, ctx)?) }
+    for arg in d.args { result.args.push(render(arg, t.root, p.cwd, ctx)?) }
+    for key in d.env.keys_view() {
+        let value = d.env.lookup(key) ?? fail invalid("missing dependency value")
+        result.env.insert(key.clone(), render(value, t.root, p.cwd, ctx)?)
+    }
+    if result.task.is_empty() && result.tag.is_empty() { fail invalid("empty dependency target") }
+    result
+}

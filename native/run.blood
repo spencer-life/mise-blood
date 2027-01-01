@@ -224,7 +224,7 @@ priv fn prepare_tasks(p: Project, cli: Cli, b: Book, requested: Vec<Call>) -> Pr
     let cfg = run_settings(p, cli)?
     if cli.timeout is .Some(limit) && limit.is_empty() { fail invalid("missing timeout") }
     let budget = timeout_ns(cfg.timeout)?
-    let plan = plan_tasks(b, requested, cfg.skip_deps)?
+    let plan = plan_tasks(p, b, requested, cfg.skip_deps)?
     let scopes: Map<str, TaskScope> = Map.new()
     let positions: Vec<u64> = Vec.filled(plan.calls.len(), 0)
     let jobs: Vec<mbl.runner.Job> = []
@@ -274,7 +274,7 @@ priv fn prepare_tasks(p: Project, cli: Cli, b: Book, requested: Vec<Call>) -> Pr
         jobs.push(job)
         if !nested.groups.is_empty() {
             inherited.insert(index, nested.passed)
-            prepare_groups(b, mut plan, mut positions, mut jobs, index, nested.groups, cfg.skip_deps)?
+            prepare_groups(p, b, mut plan, mut positions, mut jobs, index, nested.groups, cfg.skip_deps)?
         }
     }
     PreparedTasks { plan, positions, jobs, cfg, budget }

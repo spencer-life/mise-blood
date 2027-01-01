@@ -106,12 +106,10 @@ priv fn edge(mut plan: Plan, id: u64, prereq: u64) {
     if !plan.calls[id].deps.contains(prereq) { plan.calls[id].deps.push(prereq) }
 }
 
-priv fn dependency(mut plan: Plan, b: Book, id: u64, spec: str, post: bool) fails { Problem } {
-    let words = split_words(spec)?
-    if words.is_empty() { fail invalid("empty task dependency") }
-    let args = words.slice(1, words.len())
-    for name in expand_names(b, words[0])? {
-        let dep = add_call(mut plan, name, args)
+priv fn dependency(mut plan: Plan, b: Book, id: u64, spec: Dependency, post: bool) fails { Problem } {
+    for name in dependency_names(b, spec)? {
+        if name == plan.calls[id].name && !spec.tag.is_empty() { continue }
+        let dep = add_call(mut plan, name, spec.args, spec.env)
         if post { edge(mut plan, dep, id) } else { edge(mut plan, id, dep) }
     }
 }
@@ -137,7 +135,8 @@ priv fn sort_plan(plan: Plan) -> Vec<u64> fails { Problem } {
     out
 }
 
-priv fn plan_tasks(b: Book, requested: Vec<Call>, skip_deps: bool) -> Plan needs { std.sys.Random } fails { Problem, std.sys.IoError } {
+priv fn plan_tasks(p: Project, b: Book, requested: Vec<Call>, skip_deps: bool) -> Plan
+    needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let plan = Plan { indices: std.SecureMap.new()? }
     for call in requested {
         for name in expand_names(b, call.name)? {
@@ -146,28 +145,29 @@ priv fn plan_tasks(b: Book, requested: Vec<Call>, skip_deps: bool) -> Plan needs
         }
     }
     if !skip_deps {
+        let env: Option<Changes> = .None
         // Grow a work list instead of recursing into an unbounded task graph.
         let i: u64 = 0
         while i < plan.calls.len() {
             let .Some(t) = b.tasks.get_view(plan.calls[i].name) else { fail invalid("missing task") }
-            for spec in t.depends { dependency(mut plan, b, i, spec, false)? }
-            for spec in t.post { dependency(mut plan, b, i, spec, true)? }
+            for spec in t.depends { dependency(mut plan, b, i, rendered_dependency(spec, t, p, mut env)?, false)? }
+            for spec in t.post { dependency(mut plan, b, i, rendered_dependency(spec, t, p, mut env)?, true)? }
             i += 1
         }
         // A wait_for only orders jobs already selected by another edge.
         for id in 0..plan.calls.len() {
             let .Some(t) = b.tasks.get_view(plan.calls[id].name) else { continue }
-            for k in 0..t.wait_for.len() {
-                let spec = t.wait_for.get_cloned(k) ?? continue
-                let args = split_words(spec)?
-                if args.is_empty() { fail invalid("empty wait_for dependency") }
-                let names = expand_names(b, args[0])?
-                let filter = args.slice(1, args.len())
+            for raw in t.wait_for {
+                let spec = rendered_dependency(raw, t, p, mut env)?
+                let names = dependency_names(b, spec)?
                 // An unqualified wait applies to every selected invocation.
                 // An explicit argument list only matches that invocation.
                 for dep in 0..plan.calls.len() {
                     if !names.contains(plan.calls[dep].name) { continue }
-                    if filter.is_empty() || plan.calls[dep].args == filter { edge(mut plan, id, dep) }
+                    if id == dep && !spec.tag.is_empty() { continue }
+                    if !spec.args.is_empty() && plan.calls[dep].args != spec.args { continue }
+                    if !spec.env.is_empty() && plan.calls[dep].overrides != spec.env { continue }
+                    edge(mut plan, id, dep)
                 }
             }
         }
@@ -210,7 +210,7 @@ priv fn graph_output(plan: Plan, dot: bool) -> str {
     text
 }
 
-priv fn show_dependencies(b: Book, args: Vec<str>) needs { std.sys.Stdio, std.sys.Random } fails { Problem, std.sys.IoError } {
+priv fn show_dependencies(p: Project, b: Book, args: Vec<str>) needs { std.sys.Stdio, std.sys.Random, std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let all = args[0] == "validate"
     let roots: Vec<Call> = []
     for i in 1..args.len() {
@@ -224,7 +224,7 @@ priv fn show_dependencies(b: Book, args: Vec<str>) needs { std.sys.Stdio, std.sy
         names.sort()
         for name in names { roots.push(Call { name: name.clone() }) }
     }
-    let plan = plan_tasks(b, roots, false)?
+    let plan = plan_tasks(p, b, roots, false)?
     if all {
         validate_entries(b, mut plan)?
         for t in b.tasks.values_view() {

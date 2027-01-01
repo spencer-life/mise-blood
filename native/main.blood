@@ -193,7 +193,7 @@ priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 nee
         return run_tasks(p, cli, b, rest)?
     }
     if sub == "deps" || sub == "validate" {
-        show_dependencies(b, cli.rest)?
+        show_dependencies(p, b, cli.rest)?
     } else if sub == "info" {
         print_info(b, cli.rest, p)?
     } else if sub == "history" {

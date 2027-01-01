@@ -114,7 +114,7 @@ test "named task template fills defaults and merges scoped settings" {
     let own = parsed("extends='base'\ntags=['b','c']\nenv={B='own'}\nrun='local'", "task")?
     let merged = extended(own, parent, false)?
     let t = task_spec("test", merged, "/", "/mise.toml", false)?
-    assert t.run == ["local"] && t.depends == ["first"] && !t.hidden
+    assert t.run == ["local"] && dependency_labels(t.depends) == ["first"] && !t.hidden
     assert t.tags == ["a", "b", "c"] && t.blocked.is_empty()
     let .Some(env) = merged.get_table("env") else {
         assert false

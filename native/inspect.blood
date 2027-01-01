@@ -17,11 +17,11 @@ priv struct TaskInfo {
     description: str,
     source: str,
     config_sources: Vec<str>,
-    depends: Vec<str>,
+    depends: Vec<std.json.Value>,
     daemons: Option<str> = .None,
     secrets: Vec<str> = [],
-    depends_post: Vec<str>,
-    wait_for: Vec<str>,
+    depends_post: Vec<std.json.Value>,
+    wait_for: Vec<std.json.Value>,
     env: Vec<str>,
     dir: str,
     hide: bool,
@@ -76,7 +76,7 @@ priv fn info(t: Task, cwd: str) -> TaskInfo fails { Problem } {
     TaskInfo {
         name: task_label(t), aliases: t.aliases.clone(), tags: t.tags.clone(),
         description: t.description.clone(), source: t.source.clone(), config_sources: sources,
-        depends: t.depends.clone(), depends_post: t.post.clone(), wait_for: t.wait_for.clone(),
+        depends: dependency_json(t.depends)?, depends_post: dependency_json(t.post)?, wait_for: dependency_json(t.wait_for)?,
         env: entries, dir: std.path.normalize(std.path.join(t.root, dir)),
         hide: t.hidden, global: t.global, raw: doc.get_bool("raw") ?? false,
         interactive: doc.get_bool("interactive") ?? false, sources: t.sources.clone(),
@@ -132,23 +132,6 @@ priv struct Usage {
     unknown_flags: Option<bool> = .None,
 }
 
-// The JSON schema uses strings for bare dependencies and arrays for calls
-// with arguments. The help line flattens each call without shell quoting.
-priv fn detail_dependencies(mut detail: Map<str, std.json.Value>, key: str, deps: Vec<str>) -> Vec<str> fails { Problem } {
-    let labels: Vec<str> = []
-    if deps.is_empty() { return labels }
-    let values: Vec<std.json.Value> = []
-    for dep in deps {
-        let words = split_words(dep)?
-        if words.is_empty() { fail invalid("empty task dependency") }
-        labels.push(std.text.join(words, " "))
-        if words.len() == 1 { values.push(.Str(words[0].clone())) }
-        else { values.push(std.json.Value.parse(std.json.encode(words)) ?? fail invalid("invalid dependency")) }
-    }
-    detail.insert(key.clone(), std.json.Value.parse(std.json.encode(values)) ?? fail invalid("invalid dependencies"))
-    labels
-}
-
 // Describe the configuration without opening dotenv files or resolving values.
 priv fn detail_env(raw: toml.Value) -> Vec<str> fails { Problem } {
     let .Table(entries) = raw else { fail unsupported("task environment metadata") }
@@ -168,17 +151,14 @@ priv fn detail_env(raw: toml.Value) -> Vec<str> fails { Problem } {
     values
 }
 
-priv fn detail_json(row: TaskInfo) -> str fails { Problem } {
-    detail_with_usage(row, declaration_metadata(row)?)?
+priv fn detail_json(row: TaskInfo, before: Vec<str> = []) -> str fails { Problem } {
+    detail_with_usage(row, declaration_metadata(row)?, before)?
 }
 
-priv fn detail_with_usage(row: TaskInfo, schema: Usage) -> str fails { Problem } {
+priv fn detail_with_usage(row: TaskInfo, schema: Usage, before: Vec<str>) -> str fails { Problem } {
     let usage = schema.clone()
     let detail: Map<str, std.json.Value> = std.json.decode(std.json.encode(row)) ?? fail invalid("invalid task metadata")
     for key in ["usage", "args", "global", "timeout"] { let _ = detail.shift_remove(key) }
-    let before = detail_dependencies(mut detail, "depends", row.depends)?
-    let _ = detail_dependencies(mut detail, "depends_post", row.depends_post)?
-    let _ = detail_dependencies(mut detail, "wait_for", row.wait_for)?
     if !before.is_empty() { usage.cmd.before_help_long = .Some("- Depends: ${std.text.join(before, ", ")}") }
     let spec = std.json.Value.parse(std.json.encode(usage)) ?? fail invalid("invalid task schema")
     detail.insert("usage_spec", spec)
@@ -211,8 +191,8 @@ priv fn print_info(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, s
         if t.spec.get("env") is .Some(raw) { item.env = detail_env(raw)? }
         item.history = history_index(root, [t.name.clone()], "").get_cloned(t.name)
         if has_declarations(run_scripts(item)) && declarations_disabled(p)? {
-            output(detail_with_usage(item, usage_metadata(item)?)?)?
-        } else { output(detail_json(item)?)? }
+            output(detail_with_usage(item, usage_metadata(item)?, dependency_labels(t.depends))?)?
+        } else { output(detail_json(item, dependency_labels(t.depends))?)? }
         output("\n")?
         return
     }
@@ -223,7 +203,7 @@ priv fn print_info(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, s
         result.push("Aliases: ${std.text.escape_term_hazards(std.text.join(t.aliases, ", "))}\n")
     }
     if !t.depends.is_empty() {
-        result.push("Depends on: ${std.text.escape_term_hazards(std.text.join(t.depends, ", "))}\n")
+        result.push("Depends on: ${std.text.escape_term_hazards(std.text.join(dependency_labels(t.depends), ", "))}\n")
     }
     if !t.run.is_empty() { result.push("\nRun:\n  ${terminal_block(std.text.join(t.run, "\n  "))}\n") }
     if !t.file.is_empty() { result.push("File: ${std.text.escape_term_hazards(t.file)}\n") }

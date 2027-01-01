@@ -73,3 +73,26 @@ command count. The report omits the scripts, arguments and environment values.
 The [run entry tests](../integration/test_task_entries.py) cover both forms of nesting and
 the scheduler's failure behavior. Use a `usage` field for inputs when mixing task calls and
 commands. Legacy argument declarations in the same command array are unsupported.
+
+## Select dependencies
+
+```toml
+[tasks.release]
+depends = [
+  { task = "build", args = ["linux amd64"], env = { MODE = "release" } },
+  { task = "test:*", tag = ["quick", "unit"] },
+  { tag = "lint" },
+  { task = "check:optional", optional = true },
+]
+run = "echo Ready"
+```
+
+A tag-only dependency selects all tasks with a matching tag. Combining a name or pattern
+with tags narrows that set. An optional selector may match nothing. `wait_for` orders tasks
+already selected by another request or dependency. A `depends_post` task follows its parent.
+All three support string commands, argument arrays and tables.
+
+`tasks --json` and `tasks info -J NAME` include the declared arguments and environment.
+Use `run --dry-run --json NAME` for a plan that omits those values.
+The [dependency tests](../integration/test_task_dependencies.py) cover matching, scheduling
+and call identity.
