@@ -311,10 +311,12 @@ priv fn show_dependencies(p: Project, b: Book, args: Vec<str>) needs { std.sys.S
     output(graph_output(plan, args.contains("--dot"), args.contains("--compact"))?)?
 }
 
-test "multiple roots retain their own arguments" {
+test "multiple roots keep individual arguments and share the tail after double dash" {
+    let separate = requests(["one", "hi", ":::", "two", "a b"])?
+    assert separate.len() == 2 && separate[0].args == ["hi"] && separate[1].args == ["a b"]
     let req = requests(["one", "hi", ":::", "two", "--", "a b"])?
     assert req.len() == 2 && req[1].args == ["a b"]
-    assert req[0].args == ["hi"]
+    assert req[0].args == ["hi", "a b"]
     let literal = requests(["one", "first", "--", "--help", ":::", "two"])?
     assert literal.len() == 1 && !literal[0].help && literal[0].args == ["first", "--help", ":::", "two"]
     assert requests(["one", "example", "-h"])?[0].help
