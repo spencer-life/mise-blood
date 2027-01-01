@@ -3552,3 +3552,1971 @@ zurawiki/gptcommit|||A git prepare-commit-msg hook for authoring commit messages
 zwasm/zwasm|||A fast, spec-compliant WebAssembly runtime written in Zig
 zyedidia/eget|||Easily install prebuilt binaries from GitHub
 """
+
+priv const AQUA_ALIASES: str = """
+Azure/aztfy|Azure/aztfexport
+BoringDystopiaDevelopment/tmuxai|alvinunreal/tmuxai
+CycloneDX/cdxgen|cdxgen/cdxgen
+Enter-tainer/typstyle|typstyle-rs/typstyle
+GoogleCloudPlatform/kubectl-ai|gke-labs/kubectl-ai
+GoogleContainerTools/kpt|kptdev/kpt
+Jarred-Sumner/bun|oven-sh/bun
+Jeffail/benthos|redpanda-data/connect
+MHNightCat/superfile|yorukot/superfile
+MichaelMure/git-bug|git-bug/git-bug
+Ph0enixKM/Amber|amber-lang/amber
+Praqma/helmsman|mkubaczyk/helmsman
+SpectralOps/teller|tellerops/teller
+StyraInc/regal|open-policy-agent/regal
+StyraOSS/regal|open-policy-agent/regal
+TheLocehiliosan/yadm|yadm-dev/yadm
+accurics/terrascan|tenable/terrascan
+acorn-io/acorn|acorn-io/runtime
+aelsabbahy/goss|goss-org/goss
+aelsabbahy/goss/dcgoss|goss-org/goss/dcgoss
+aelsabbahy/goss/dgoss|goss-org/goss/dgoss
+aelsabbahy/goss/kgoss|goss-org/goss/kgoss
+ahmetb/kubens|ahmetb/kubectx/kubens
+anqiansong/github-compare|kesonan/github-compare
+antonmedv/llama|antonmedv/walk
+awslabs/kubernetes-iteration-toolkit|awslabs/eks-perf-tests
+b4b4r07/afx|babarot/afx
+b4b4r07/changed-objects|babarot/changed-objects
+b4b4r07/gist|babarot/gist
+b4b4r07/git-bump|babarot/git-bump
+b4b4r07/github-labeler|babarot/github-labeler
+b4b4r07/iap_curl|babarot/iap_curl
+b4b4r07/stein|babarot/stein
+b4b4r07/vtest|babarot/vtest
+batchcorp/plumber|streamdal/plumber
+bazelbuild/buildtools/buildifier|bazel-contrib/buildtools/buildifier
+bazelbuild/buildtools/buildozer|bazel-contrib/buildtools/buildozer
+benthosdev/benthos|redpanda-data/connect
+bitnami-labs/charts-syncer|bitnami/charts-syncer
+bitnami-labs/sealed-secrets|bitnami/sealed-secrets
+block/goose|aaif-goose/goose
+cirruslabs/tart|openai/tart
+cloudentity/oauth2c|SecureAuthCorp/oauth2c
+cloudflare/cfssl|cloudflare/cfssl/cfssl
+common-fate/granted|fwdcloudsec/granted
+conceptadev/fvm|btwld/fvm
+cosmtrek/air|air-verse/air
+crates.io/shellharden|anordal/shellharden
+crates.io/tailspin|bensadeh/tailspin
+crossplane/crossplane|crossplane/cli
+dagu-dev/dagu|dagucloud/dagu
+dagu-org/dagu|dagucloud/dagu
+daguflow/dagu|dagucloud/dagu
+danielgtaylor/restish|rest-sh/restish
+datadog-labs/pup|DataDog/pup
+datadog/managed-kubernetes-auditing-toolkit|DataDog/managed-kubernetes-auditing-toolkit
+datastax-labs/astra-cli|datastax-archive/astra-cli
+dbrgn/tealdeer|tealdeer-rs/tealdeer
+deepmap/oapi-codegen|oapi-codegen/oapi-codegen
+docker-slim/docker-slim|mintoolkit/mint
+docker/cagent|docker/docker-agent
+drager/wasm-pack|wasm-bindgen/wasm-pack
+drud/ddev|ddev/ddev
+elijah-potter/harper/harper-ls|Automattic/harper/harper-ls
+elixir-lang/expert|expert-lsp/expert
+endevco/aube|aubepkg/aube
+endevco/pitchfork|jdx/pitchfork
+errata-ai/vale|vale-cli/vale
+erroneousboat/slack-term|jpbruinsslot/slack-term
+extrawurst/gitui|gitui-org/gitui
+facebook/buck2|meta/buck2
+facebook/ktfmt|Kotlin/ktfmt
+fbtransfer/ktfmt|Kotlin/ktfmt
+fujiwara/aws-sdk-client-go|fujiwara/awslim
+github/hub|mislav/hub
+gittools/gitversion|GitTools/GitVersion
+glossia.ai/cli|glossia/glossia
+glossia/cli|glossia/glossia
+go-monk/checkip|jreisinger/checkip
+gocruncher/jenkins-job-cli|artemsalimov/jenkins-job-cli
+golang.org/x/tools/cmd/goimports|golang/tools/goimports
+golang/tools/gopls|golang.org/x/tools/gopls
+google.com/antigravity-cli|google-antigravity/antigravity-cli
+google/ko|ko-build/ko
+gradle/gradle|gradle/gradle-distributions
+grafana/grafanactl|grafana-cold-storage/grafanactl
+grafana/grizzly|grafana-cold-storage/grizzly
+h5i-dev/h5i|nocompiler-dev/h5i
+hktalent/scan4all|GhostTroops/scan4all
+hotaruswarm/dagu|dagucloud/dagu
+iawia002/annie|iawia002/lux
+ipfs/go-ipfs|ipfs/kubo
+its-danny/koji|cococonscious/koji
+jamf/Notifier|Jamf-Concepts/Notifier
+jdx/aube|aubepkg/aube
+jdx/jactionlint|jdx/arbitre
+jdx/rtx|jdx/mise
+jdxcode/rtx|jdx/mise
+jetpack-io/devbox|jetify-com/devbox
+jetstack/cert-manager/cmctl|cert-manager/cert-manager/cmctl
+k0kubun/sqldef/mssqldef|sqldef/sqldef/mssqldef
+k0kubun/sqldef/mysqldef|sqldef/sqldef/mysqldef
+k0kubun/sqldef/sqlite3def|sqldef/sqldef/sqlite3def
+k0kubun/xremap/gnome|xremap/xremap/gnome
+k0kubun/xremap/hypr|xremap/xremap/hypr
+k0kubun/xremap/kde|xremap/xremap/kde
+k0kubun/xremap/sway|xremap/xremap/sway
+k0kubun/xremap/x11|xremap/xremap/x11
+kitabisa/teler|teler-sh/teler
+knipferrc/fm|mistakenelf/fm
+ktock/container2wasm|container2wasm/container2wasm
+kubernetes-sigs/kubefed|kubernetes-retired/kubefed
+kubernetes/kubeadm|kubernetes/kubernetes/kubeadm
+kubernetes/kubectl|kubernetes/kubernetes/kubectl
+kubernetes/kubectl-convert|kubernetes/kubernetes/kubectl-convert
+kunobi-ninja/kunobi-releases|kunobi-ninja/kunobi
+kyleconroy/sqlc|sqlc-dev/sqlc
+leoafarias/fvm|btwld/fvm
+lexfrei/claudeline|lexfrei/ailine
+loft-sh/devspace|devspace-sh/devspace
+lotabout/skim|skim-rs/skim
+maddyblue/sqlfmt|madelynnblue/sqlfmt
+martinvonz/jj|jj-vcs/jj
+mergestat/mergestat-lite|patrickdevivo/askgit
+mgechev/revive|revive-lint/revive
+microsandbox/microsandbox|superradcompany/microsandbox
+mitsuhiko/rye|astral-sh/rye
+mjibson/sqlfmt|madelynnblue/sqlfmt
+mongodb/mongocli|mongodb/mongodb-atlas-cli/mongocli
+mozilla/sops|getsops/sops
+mrtazz/checkmake|checkmake/checkmake
+nerdypepper/dijo|oppiliappan/dijo
+oam-dev/kubevela|kubevela/kubevela
+oam-dev/kubevela/kubectl-plugin|kubevela/kubevela/kubectl-plugin
+ogulcancelik/herdr|herdrdev/herdr
+openshift-pipelines/pipelines-as-code|tektoncd/pipelines-as-code
+oracle/truffleruby/community-native|truffleruby/truffleruby/community-native
+oracle/truffleruby/oracle-native|truffleruby/truffleruby/oracle-native
+pinterest/ktlint|ktlint/ktlint
+playwright-community/playwright-go|mxschmitt/playwright-go
+profclems/glab|gitlab.com/gitlab-org/cli
+pvolok/mprocs|pvolok/dekit
+racket-lang.org/racket-minimal|racket/racket/minimal
+rancher/k3d|k3d-io/k3d
+rancher/rke|rancher-archives/rke
+rapiz1/catp|yujqiao/catproc
+raskell-io/hx|arcanist-sh/hx
+rikatz/kubepug|kubepug/kubepug
+roboll/helmfile|helmfile/helmfile
+rust-lang/rustup/rustup-init|rust-lang/rustup
+rustwasm/wasm-pack|wasm-bindgen/wasm-pack
+sbstp/kubie|kubie-org/kubie
+shipyard-run/shipyard|jumppad-labs/jumppad
+shssoichiro/oxipng|oxipng/oxipng
+sigi-cli/sigi|so-dang-cool/sigi
+slack.com/slack-cli|slackapi/slack-cli
+slimtoolkit/slim|mintoolkit/mint
+soywod/himalaya|pimalaya/himalaya
+sst/opencode|anomalyco/opencode
+stateful/rdme|runmedev/runme
+stateful/runme|runmedev/runme
+stealthrocket/wzprof|dispatchrun/wzprof
+stedolan/jq|jqlang/jq
+steipete/gogcli|openclaw/gogcli
+steveyegge/beads|gastownhall/beads
+sudorandom/protoc-gen-connect-openapi|connectrpc/protoc-gen-connect-openapi
+sumneko/lua-language-server|LuaLS/lua-language-server
+supernovae-st/nika|nika-open/nika
+suzuki-shunsuke/lintnet|lintnet/lintnet
+swanysimon/markdownlint-rs|swanysimon/mdlint
+talos-systems/conform|siderolabs/conform
+talos-systems/talos|siderolabs/talos
+terrastruct/d2|d2lang/d2
+thycotic/dsv-cli|DelineaXPM/dsv-cli
+triyanox/lla|chaqchase/lla
+tweag/nickel|nickel-lang/nickel
+ubugeeei/vize|ubugeeei-prod/vize
+up9inc/mizu|kubeshark/kubeshark
+variantdev/vals|helmfile/vals
+vmware-tanzu/carvel-imgpkg|carvel-dev/imgpkg
+vmware-tanzu/carvel-kapp|carvel-dev/kapp
+vmware-tanzu/carvel-kbld|carvel-dev/kbld
+vmware-tanzu/carvel-kwt|carvel-dev/kwt
+vmware-tanzu/carvel-vendir|carvel-dev/vendir
+vmware-tanzu/carvel-ytt|carvel-dev/ytt
+vmware-tanzu/octant|vmware-archive/octant
+vmware-tanzu/velero|velero-io/velero
+weaveworks/eksctl|eksctl-io/eksctl
+weaveworks/tf-controller|flux-iac/tofu-controller/tfctl
+xo/xo|xo/dbtpl
+yohamta/dagu|dagucloud/dagu
+yujqiao/catp|yujqiao/catproc
+zerocore-ai/microsandbox|superradcompany/microsandbox
+zoncoen/scenarigo|scenarigo/scenarigo
+zricethezav/gitleaks|gitleaks/gitleaks
+zyedidia/micro|micro-editor/micro
+"""
+
+priv const AQUA_DESCRIPTIONS: str = """
+Checkmarx/kics|"Find security vulnerabilities, compliance issues, and infrastructure misconfigurations early in the development cycle of your infrastructure-as-code with KICS by Checkmarx"
+Nukesor/pueue/pueue|"Pueue is a command-line task management tool for sequential and parallel execution of long-running tasks.\\n\\n*Client version*"
+Nukesor/pueue/pueued|"Pueue is a command-line task management tool for sequential and parallel execution of long-running tasks.\\n\\n*Daemon version*"
+_go/sigsum.org/sigsum-go#cmd/sigsum-submit|"One of Sigsum command line tools.\\nThe sigsum-submit tool is used to create and/or submit add-leaf requests to a Sigsum log\\n"
+_go/sigsum.org/sigsum-go#cmd/sigsum-token|"One of Sigsum command line tools.\\nThe sigsum-token tool is used to manage the Sigsum \\"submit tokens\\" that are used for domain based rate limiting\\n"
+alpkeskin/mosint|"An automated e-mail OSINT tool"
+cloverrose/connectnew|"Go linter checking if &connect.Request or &connect.Response are used.\\nInstead connect.NewRequest or connect.NewResponse should be used\\n"
+connectrpc/connect-go/protoc-gen-connect-go|"Simple, reliable, interoperable. A better gRPC"
+containerd/stargz-snapshotter|"Fast container image distribution plugin with lazy pulling\\n\\n## How to set up\\n\\nPlease see:\\n\\nhttps://github.com/containerd/stargz-snapshotter/blob/main/docs/INSTALL.md\\nhttps://github.com/containerd/stargz-snapshotter/blob/main/docs/rootless.md"
+controlplaneio-fluxcd/flux-operator|"Flux Operator CLI allows you to manage the Flux Operator resources in your Kubernetes clusters.\\nIt provides a convenient way to interact with the operator and perform various operations.\\n"
+g-plane/pnpm-shell-completion|"Complete your pnpm command fastly\\n\\n## Set up\\n\\nYou need to execute a script within the running shell's process.\\nFor details, please see the document.\\n\\nhttps://github.com/g-plane/pnpm-shell-completion#installation\\n\\nZsh:\\n\\n```sh\\nlocal plugin_path_dir=$$(dirname $$(aqua which pnpm-shell-completion))\\nlocal plugin_path=\\"$${plugin_path_dir}/pnpm-shell-completion.plugin.zsh\\"\\nsource $$plugin_path\\n```\\n"
+goccy/go-yaml/ycat|"Print yaml file with color"
+golang/tools/gorename|"The gorename command performs precise type-safe renaming of identifiers in Go source code"
+google/go-licenses|"A lightweight tool to report on the licenses used by a Go package and its dependencies. Highlight! Versioned external URL to licenses can be found at the same time"
+hashicorp/hcl/hclfmt|"HashiCorp configuration language formatter"
+in-toto/in-toto-golang|"A Go implementation of in-toto. in-toto is a framework to protect software supply chain integrity"
+kubernetes/cloud-provider-gcp/gke-gcloud-auth-plugin|"cloud-provider-gcp contains several projects used to run Kubernetes in Google Cloud"
+nodejs/node|"Node.js JavaScript runtime\\n\\n## How to set up\\n\\nPlease see https://aquaproj.github.io/docs/reference/nodejs-support\\n"
+oapi-codegen/oapi-codegen|"Generate Go client and server boilerplate from OpenAPI 3 specifications"
+segmentio/topicctl|"Tool for declarative management of Kafka topics"
+sr.ht/~charles/rq|"rq (Rego Query) is inspired by jq, and aims to offer a similar set of capabilities oriented around running Rego queries\\n"
+truffleruby/truffleruby/community-native|"A high performance implementation of the Ruby programming language, built on GraalVM\\n\\n*GraalVM Community Edition Native Standalone Version*\\n\\n## Setup\\n\\nIf you are using RubyGems or similar, please follow the steps below.\\n\\n1. Install truffleruby with aqua\\n2. Install dependent libraries (make, gcc, g++, libssl-dev, libyaml-dev, libz-dev)\\n3. Run the shell script to enable dependent libraries ($$EXTRACTED_DIRECTORY/lib/truffle/post_install_hook.sh)\\n\\nFor more information, see the following document:\\n\\n- https://github.com/oracle/truffleruby/blob/master/doc/user/installing-llvm.md\\n- https://github.com/oracle/truffleruby/blob/master/doc/user/installing-libssl.md\\n- https://github.com/oracle/truffleruby/blob/master/doc/user/installing-libyaml.md\\n- https://github.com/oracle/truffleruby/blob/master/doc/user/installing-zlib.md\\n- https://github.com/oracle/truffleruby/blob/master/doc/user/installing-truffleruby.md#after-downloading\\n"
+truffleruby/truffleruby/oracle-native|"A high performance implementation of the Ruby programming language, built on GraalVM\\n\\n*Oracle GraalVM Native Standalone Version*\\n\\n## Setup\\n\\nIf you are using RubyGems or similar, please follow the steps below.\\n\\n1. Install truffleruby with aqua\\n2. Install dependent libraries (make, gcc, g++, libssl-dev, libyaml-dev, libz-dev)\\n3. Run the shell script to enable dependent libraries ($$EXTRACTED_DIRECTORY/lib/truffle/post_install_hook.sh)\\n\\nFor more information, see the following document:\\n\\n- https://github.com/oracle/truffleruby/blob/master/doc/user/installing-llvm.md\\n- https://github.com/oracle/truffleruby/blob/master/doc/user/installing-libssl.md\\n- https://github.com/oracle/truffleruby/blob/master/doc/user/installing-libyaml.md\\n- https://github.com/oracle/truffleruby/blob/master/doc/user/installing-zlib.md\\n- https://github.com/oracle/truffleruby/blob/master/doc/user/installing-truffleruby.md#after-downloading\\n"
+"""
+
+priv const AQUA_CAPABILITIES: str = """
+99designs/aws-vault|checksum:sha256
+Adembc/lazyssh|checksum:sha256
+AlexNabokikh/tfsort|checksum:sha256
+AlexanderGrooff/mermaid-ascii|checksum:sha256
+Alice39s/xmtr|checksum:sha256 github_attestations:Alice39s/xmtr/.github/workflows/release.yml
+Arriven/db1000n|checksum:md5
+Autotouch-AI/autotouch-go|checksum:sha256
+Azure/aztfexport|checksum:sha256
+Azure/kubelogin|checksum:sha256
+BeaconBay/ck|checksum:sha256
+Bearer/bearer|checksum:sha256
+BeryJu/korb|checksum:sha256
+BetterDiscord/cli|checksum:sha256
+Boeing/config-file-validator|checksum:md5
+Builditluc/wiki-tui|checksum:sha256
+BurntSushi/ripgrep|checksum:sha256 github_attestations:BurntSushi/ripgrep/.github/workflows/release.yml
+Byron/dua-cli|github_attestations:Byron/dua-cli/.github/workflows/release.yml
+ByteNess/aws-vault|checksum:sha256
+Checkmarx/kics|checksum:sha256
+Cian911/switchboard|checksum:sha256
+CircleCI-Public/circleci-cli|checksum:sha256
+ClementTsang/bottom|github_attestations:ClementTsang/bottom/.github/workflows/build_releases.yml
+Code-Hex/Neo-cowsay|checksum:sha256
+Code-Hex/gqldoc|checksum:sha256
+CrociDB/bulletty|checksum:sha256
+Crocmagnon/fatcontext|checksum:sha256
+CyberAgent/reminder-lint|checksum:sha256
+Darth-Tech/samwise-cli|checksum:sha256
+DataDog/managed-kubernetes-auditing-toolkit|checksum:sha256
+DataDog/pup|checksum:sha256 cosign
+DeNA/unity-meta-check/gh-action|checksum:sha256
+DeNA/unity-meta-check/gh-action-yaml-gen|checksum:sha256
+DeNA/unity-meta-check/unity-meta-autofix|checksum:sha256
+DeNA/unity-meta-check/unity-meta-check|checksum:sha256
+DeNA/unity-meta-check/unity-meta-check-github-pr-comment|checksum:sha256
+DeNA/unity-meta-check/unity-meta-check-junit|checksum:sha256
+DelineaXPM/dsv-cli|checksum:sha256
+EdenEast/repo|checksum:sha256
+EmbarkStudios/cargo-deny|checksum:sha256
+Epistates/treemd|checksum:sha256 github_attestations:Epistates/treemd/.github/workflows/release.yml
+EuroZig/git-native-issuez|checksum:sha256 cosign
+F1bonacc1/process-compose|checksum:sha256
+FairwindsOps/gonogo|checksum:sha256 cosign
+FairwindsOps/nova|checksum:sha256 cosign
+FairwindsOps/pluto|checksum:sha256 cosign
+FairwindsOps/polaris|checksum:sha256 cosign
+FairwindsOps/rbac-lookup|checksum:sha256
+FiloSottile/age|github_attestations:FiloSottile/age/.github/workflows/build.yml
+Flurit/applygate|checksum:sha256 cosign
+Future-Element/pinset|checksum:sha256 github_attestations:Future-Element/pinset/.github/workflows/release.yml
+Gaurav-Gosain/tuios|checksum:sha256
+Gentleman-Programming/engram|checksum:sha256
+Gentleman-Programming/gentle-ai|checksum:sha256
+Genymobile/scrcpy|checksum:sha256
+GhostTroops/scan4all|checksum:sha256
+GitGuardian/ggshield|github_attestations:GitGuardian/ggshield/.github/workflows/tag.yml
+GitTools/GitVersion|github_attestations:GitTools/GitVersion/.github/workflows/ci.yml
+GoTestTools/gotestfmt|checksum:sha256
+GoodwayGroup/gwvault|checksum:sha256
+GoogleCloudPlatform/berglas|checksum:sha512
+GoogleContainerTools/container-structure-test|checksum:sha256
+GoogleContainerTools/skaffold|checksum:sha256
+HMarzban/macup|checksum:sha256
+Hamuz-git/Orb|checksum:sha256
+IBM-Cloud/redli|checksum:sha256
+ImageMagick/ImageMagick|github_attestations:ImageMagick/ImageMagick/.github/workflows/release.yml
+IvanIsCoding/celq|checksum:sha256 github_attestations:IvanIsCoding/celq/.github/workflows/release_github.yml
+JFryy/qq|checksum:md5
+JanDeDobbeleer/oh-my-posh|checksum:sha256
+Kong/deck|checksum:sha256
+Kotlin/kotlin-interactive-shell|checksum:sha256
+Kotlin/kotlin-lsp|checksum:sha256
+KusionStack/kusion|checksum:md5
+LGUG2Z/komorebi|checksum:sha256
+LGUG2Z/whkd|checksum:sha256
+Ladicle/kubectl-rolesum|checksum:sha256
+LambdaBytes/sping|checksum:sha256 github_attestations:LambdaBytes/sping/.github/workflows/release.yml
+LargeModGames/spotatui|checksum:sha256
+Latias94/merman|checksum:sha256 github_attestations:Latias94/merman/.github/workflows/release.yml
+LucasPickering/slumber|checksum:sha256
+Macmod/godap|checksum:md5
+Madh93/tpm|checksum:sha256
+Mattbusel/Every-Other-Token|checksum:sha256
+Mattbusel/HelixRouter-adaptive-async-compute-router-|checksum:sha256
+Mattbusel/corescout|checksum:sha256
+Mattbusel/crypto-orderbook|checksum:sha256
+Mattbusel/llm-bench|checksum:sha256 github_attestations:Mattbusel/llm-bench/.github/workflows/release.yml
+Mattbusel/llm-cost-dashboard|checksum:sha256
+Mattbusel/polymarket-agent|checksum:sha256
+Mattbusel/prompt-observatory|checksum:sha256
+Mattbusel/reckoner|checksum:sha256
+Mattbusel/tft-synapse|checksum:sha256
+Mattbusel/throng|checksum:sha256
+Mattbusel/tokenviz|checksum:sha256
+Mattbusel/tokio-prompt-orchestrator|checksum:sha256
+MaybeJustJames/zephyr|checksum:sha1
+Melkeydev/go-blueprint|checksum:sha256
+Mic-U/ecsher|checksum:sha256
+Mic92/nixfmt-rs|checksum:sha256 github_attestations:Mic92/nixfmt-rs/.github/workflows/release-assets.yml
+MustacheCase/zanadir|checksum:sha256
+NikitaCOEUR/dirvana|checksum:sha256
+NimbleArchitect/kubectl-ice|checksum:sha256
+OpenRouterLabs/ori-releases|checksum:sha256
+Orange-OpenSource/hurl|checksum:sha256
+Owloops/updo|checksum:sha256
+PSU3D0/agent-spreadsheet|checksum:sha256
+Percona-Lab/mysql_random_data_load|checksum:sha256
+Phantas0s/devdash|checksum:sha256
+Pluralith/pluralith-cli|checksum:sha256
+PowerShell/PowerShell|checksum:sha256
+Qovery/Replibyte|checksum:sha256
+Rigellute/spotify-tui|checksum:sha256
+RyuyaIshibashi/aws-s3-siggy|checksum:sha256
+Scalingo/cli|checksum:sha256
+SecureAuthCorp/oauth2c|checksum:sha256
+Shopify/ejson|checksum:sha256
+Shopify/kubeaudit|checksum:sha256
+Shopify/toxiproxy|checksum:sha256
+SimonTheLeg/konf-go|checksum:sha256
+Skardyy/mcat|checksum:sha256
+Skarlso/crd-to-sample-yaml|checksum:sha256
+Songmu/ecschedule|checksum:sha256
+Songmu/gh2changelog|checksum:sha256
+Songmu/ghch|github_attestations:Songmu/ghch/.github/workflows/release-build.yaml
+Songmu/ghg|github_attestations:Songmu/ghg/.github/workflows/release-build.yaml
+Songmu/gocredits|github_attestations:Songmu/gocredits/.github/workflows/release-build.yaml
+Songmu/godzil|github_attestations:Songmu/godzil/.github/workflows/release-build.yaml
+Songmu/gotesplit|checksum:sha256
+Songmu/goxz|github_attestations:Songmu/goxz/.github/workflows/release-build.yaml
+Songmu/horenso|github_attestations:Songmu/horenso/.github/workflows/release-build.yaml
+Songmu/laminate|checksum:sha256
+Songmu/maltmill|checksum:sha256
+Songmu/podbard|checksum:sha256
+Songmu/r2sync|checksum:sha256 github_attestations:Songmu/r2sync/.github/workflows/release-build.yaml
+Songmu/tagpr|checksum:sha256 github_attestations:Songmu/tagpr/.github/workflows/release-build.yaml
+Staffbase/gq|checksum:sha256
+StanMarek/ghost-complete|checksum:sha256 github_attestations:StanMarek/ghost-complete/.github/workflows/release.yml
+SurgeDM/Surge|checksum:sha256
+TekWizely/run|checksum:sha256
+Telemaco019/kubesafe|checksum:sha256
+TheZoraiz/ascii-image-converter|checksum:sha256
+TimothyYe/skm|checksum:sha256
+Traackr/binnacle|checksum:sha256
+Trendyol/kink|checksum:sha256
+Tyrrrz/FFmpegBin|checksum:sha256
+UpCloudLtd/upcloud-cli|checksum:sha256 github_attestations:UpCloudLtd/upcloud-cli/.github/workflows/publish.yml cosign
+UsefulSoftwareCo/executor|checksum:sha256
+Versent/saml2aws|checksum:sha256
+ViRb3/wgcf|checksum:sha256
+VictoriaMetrics/VictoriaMetrics/victoria-metrics|checksum:sha256
+VictoriaMetrics/VictoriaMetrics/vmutils|checksum:sha256
+WebAssembly/binaryen|checksum:sha256
+WebAssembly/wabt|checksum:sha256
+YS-L/csvlens|checksum:sha256
+Zxilly/go-size-analyzer|checksum:sha256 github_attestations:Zxilly/go-size-analyzer/.github/workflows/build-gsa.yml
+a-h/templ|checksum:sha256 cosign
+a8m/envsubst|checksum:md5
+aaif-goose/goose|github_attestations:aaif-goose/goose/.github/workflows/release.yml
+aakso/ssh-inscribe/sshi|checksum:sha256 github_attestations:aakso/ssh-inscribe/.github/workflows/release.yaml
+abemedia/stagelint|checksum:sha256 github_attestations:abemedia/stagelint/.github/workflows/publish.yml cosign
+abhimanyu003/sttr|checksum:sha256 cosign
+abhinav/doc2go|checksum:sha256
+abhinav/git-spice|checksum:sha256 cosign
+abice/go-enum|checksum:sha256
+abiosoft/colima|checksum:sha256
+achristmascarl/rainfrog|checksum:sha256
+acorn-io/runtime|checksum:sha256
+actions/go-versions|checksum:sha256
+adhocteam/ssm|checksum:sha256
+adoptium/temurin17-binaries|checksum:sha256
+adoptium/temurin21-binaries|checksum:sha256
+adoptium/temurin25-binaries|checksum:sha256
+aereal/jsondiff|checksum:sha256
+afnanenayet/diffsitter|checksum:sha256
+agentgateway/agentgateway/agctl|checksum:sha256
+agentgateway/agentgateway/agentgateway|checksum:sha256
+ahmetb/kubectl-tree|checksum:sha256
+ahmetb/kubectx|checksum:sha256
+ahmetb/kubectx/kubens|checksum:sha256
+air-verse/air|checksum:sha256
+airbytehq/abctl|checksum:sha256
+akiomik/mado|checksum:sha256
+alajmo/mani|checksum:sha256
+alcideio/rbac-tool|checksum:sha256
+alexellis/arkade|checksum:sha256
+alexellis/k3sup|checksum:sha256
+alexellis/kubetrim|checksum:sha256
+alexpasmantier/television|checksum:sha256
+alibaba/open-code-review|checksum:sha256 github_attestations:alibaba/open-code-review/.github/workflows/release.yml
+allero-io/allero|checksum:sha256
+allyring/pvw|checksum:sha256
+alvinunreal/tmuxai|checksum:sha256
+amalshaji/portr|checksum:sha256
+amber-lang/amber|checksum:sha256
+amir20/dtop|checksum:sha256
+ampcode/zvelte-check|checksum:sha256
+anchore/grype|checksum:sha256 cosign
+anchore/quill|checksum:sha256
+anchore/syft|checksum:sha256 cosign
+andrewkroh/gvm|checksum:sha256
+android-sms-gateway/cli|checksum:sha256
+ankitpokhrel/jira-cli|checksum:sha256
+anomalyco/opencode|checksum:sha256
+anordal/shellharden|checksum:sha512
+antham/gommit|checksum:sha256
+anthropics/anthropic-cli|checksum:sha256
+anthropics/claude-code|checksum:sha256
+apache/ant|checksum:sha512
+apache/camel-k|checksum:sha512
+apache/jena|checksum:sha512
+apache/maven|checksum:sha1
+apache/maven-mvnd|checksum:sha256
+apache/spark|checksum:sha512
+apache/tomcat|checksum:md5
+aporia-ai/kubesurvival|checksum:sha256
+aquaproj/aqua-registry-updater|checksum:sha256 github_attestations:suzuki-shunsuke/go-release-workflow/.github/workflows/release.yaml cosign
+aquaproj/ar2|checksum:sha256 github_attestations:suzuki-shunsuke/go-release-workflow/.github/workflows/release.yaml cosign
+aquaproj/example-go-slsa-provenance|checksum:sha256
+aquaproj/registry-tool|checksum:sha256 github_attestations:suzuki-shunsuke/go-release-workflow/.github/workflows/release.yaml cosign
+aquasecurity/chain-bench|checksum:sha256
+aquasecurity/kube-bench|checksum:sha256
+aquasecurity/kubectl-who-can|checksum:sha256
+aquasecurity/starboard|checksum:sha256
+aquasecurity/tfsec|checksum:sha256
+aquasecurity/trivy|checksum:sha256 cosign
+arcanist-sh/hx|checksum:sha256
+arch-go/arch-go|checksum:sha256
+arduino/arduino-cli|checksum:sha256
+arduino/arduino-language-server|checksum:sha256
+argoproj-labs/argocd-autopilot|checksum:sha256
+argoproj-labs/argocd-image-updater|checksum:sha256
+argoproj/argo-cd|checksum:sha256
+argoproj/argo-rollouts|checksum:sha256
+argoproj/argo-workflows|checksum:sha256
+ariga/atlas|checksum:sha256
+ariga/atlas/community|checksum:sha256
+arl/gitmux|checksum:sha256
+arrow2nd/nekome|checksum:sha256
+arrow2nd/nimotsu|checksum:sha256
+artemsalimov/jenkins-job-cli|checksum:sha256
+arttor/helmify|checksum:md5
+asmz/agedir|checksum:sha256
+assetnote/surf|checksum:sha256
+astral-sh/ruff|checksum:sha256 github_attestations:astral-sh/ruff/.github/workflows/release.yml
+astral-sh/rye|checksum:sha256
+astral-sh/ty|checksum:sha256 github_attestations:astral-sh/ty/.github/workflows/release.yml
+astral-sh/uv|checksum:sha256 github_attestations:astral-sh/uv/.github/workflows/release.yml
+ataraxy-labs/sem|checksum:sha256
+atc0005/send2teams|checksum:sha256
+atomicdotdev/atomic|checksum:sha256
+atuinsh/atuin|checksum:sha256 github_attestations:atuinsh/atuin/.github/workflows/release.yml
+aubepkg/aube|github_attestations:aubepkg/aube/.github/workflows/release.yml
+aurc/loggo|checksum:sha256
+auth0/auth0-cli|checksum:sha256
+authzed/zed|checksum:sha256
+autobrr/mkbrr|checksum:sha256
+aws/amazon-ec2-spot-interrupter|checksum:sha256
+aws/amazon-ecs-cli|checksum:md5
+aws/eks-hybrid|checksum:sha256
+awslabs/aidlc-workflows|checksum:sha256 github_attestations:awslabs/aidlc-workflows/.github/workflows/preview-release.yml
+awslabs/amazon-ecr-credential-helper|checksum:sha256
+awslabs/dynein|checksum:sha256
+awslabs/eks-auto-mode-ebs-migration-tool|checksum:sha256
+awslabs/eks-node-viewer|checksum:sha256
+awslabs/soci-snapshotter|checksum:sha256
+awslabs/ssosync|checksum:sha256
+awslabs/yesiscan|checksum:sha256
+axodotdev/cargo-dist|checksum:sha256 github_attestations:axodotdev/cargo-dist/.github/workflows/release.yml
+ayoisaiah/f2|checksum:sha256
+azu/dockerfile-pin|checksum:sha256
+babarot/afx|checksum:sha256
+babarot/changed-objects|checksum:sha256
+babarot/gh-infra|checksum:sha256
+babarot/gist|checksum:sha256
+babarot/git-bump|checksum:sha256
+babarot/github-labeler|checksum:sha256
+babarot/gomi|checksum:sha256
+babarot/iap_curl|checksum:sha256
+babarot/regomark|checksum:sha256
+babarot/stein|checksum:sha256
+babarot/vtest|checksum:sha256
+banzaicloud/banzai-cli|checksum:sha256
+barnybug/cli53|checksum:sha256
+barthr/redo|checksum:sha256
+bazel-contrib/buildtools/buildifier|github_attestations:bazel-contrib/buildtools/.github/workflows/release.yml
+bazel-contrib/buildtools/buildozer|github_attestations:bazel-contrib/buildtools/.github/workflows/release.yml
+bazelbuild/bazel|checksum:sha256
+bcicen/ctop|checksum:sha256
+bcicen/slackcat|checksum:sha256
+becheran/roumon|checksum:sha256
+bellicose100xp/jiq|checksum:sha256
+benbjohnson/litestream|checksum:sha256
+benchkram/bob|checksum:sha256
+bengadbois/pewpew|checksum:sha256
+bensadeh/tailspin|checksum:sha256
+bep/s3deploy|checksum:sha256
+betterleaks/betterleaks|checksum:sha256 cosign
+bflad/tfproviderdocs|checksum:sha256
+bflad/tfproviderlint|checksum:sha256
+bgreenwell/lstr|checksum:sha256
+binwiederhier/ntfy|checksum:sha256
+biomejs/biome|github_attestations:biomejs/biome/.github/workflows/release.yml
+birdayz/kaf|checksum:sha256 cosign
+bitnami/charts-syncer|checksum:sha256
+bitnami/sealed-secrets|checksum:sha256
+bitwarden/clients|checksum:sha256
+bitwarden/sdk-sm|checksum:sha256
+bmf-san/ggc|checksum:sha256 cosign
+bnjbvr/cargo-machete|checksum:sha256
+bojand/ghz|checksum:sha256
+bomctl/bomctl|checksum:sha256 github_attestations:bomctl/bomctl/.github/workflows/goreleaser.yml
+bonnefoa/kubectl-fzf|checksum:sha256
+boostsecurityio/bagel|checksum:sha256 cosign
+borgbackup/borg|github_attestations:borgbackup/borg/.github/workflows/ci.yml
+borghei/ink|checksum:sha256 github_attestations:borghei/ink/.github/workflows/release.yml
+boyter/cs|checksum:sha256
+boyter/scc|checksum:sha256
+boz/kail|checksum:sha256
+breml/tfreveal|checksum:sha256
+bridgecrewio/yor|checksum:sha256
+bronto-community/bronto-cli|checksum:sha256 github_attestations:bronto-community/bronto-cli/.github/workflows/release.yml
+brumhard/krewfile|checksum:sha256
+btwld/fvm|checksum:sha256
+budimanjojo/talhelper|checksum:sha256
+bufbuild/buf|checksum:sha256 minisign:RWQ/i9xseZwBVE7pEniCNjlNOeeyp4BQgdZDLQcAohxEAH5Uj5DEKjv6
+bufbuild/protoc-gen-validate|checksum:sha256
+buildkite/cli|checksum:sha256
+buildpacks/pack|checksum:sha256
+busser/murmur|checksum:sha256
+busser/tfautomv|checksum:sha256
+busser/tftree|checksum:sha256
+bvaisvil/zenith|checksum:sha256
+bytecodealliance/wasm-tools|github_attestations:bytecodealliance/wasm-tools/.github/workflows/publish.yml
+bytecodealliance/wasmtime|github_attestations:bytecodealliance/wasmtime/.github/workflows/publish-artifacts.yml
+caarlos0/fork-cleaner|checksum:sha256 github_attestations:caarlos0/fork-cleaner/.github/workflows/build.yml cosign
+caarlos0/mdtree|checksum:sha256
+caarlos0/svu|checksum:sha256 github_attestations:caarlos0/svu/.github/workflows/release.yml cosign
+cachix/secretspec|checksum:sha256
+caddyserver/caddy|checksum:sha512
+carapace-sh/carapace-bin|checksum:sha256
+carbium-sh/carbium-js|checksum:sha256 github_attestations:carbium-sh/carbium-js/.github/workflows/release.yml
+cargo-bins/cargo-binstall|github_attestations:cargo-bins/cargo-binstall/.github/workflows/release-cli.yml
+cargo-lambda/cargo-lambda|checksum:sha256
+carthage-software/mago|github_attestations:carthage-software/mago/.github/workflows/cd.yml
+carvel-dev/imgpkg|checksum:sha256
+carvel-dev/kapp|checksum:sha256
+carvel-dev/kbld|checksum:sha256
+carvel-dev/kwt|checksum:sha256
+carvel-dev/vendir|checksum:sha256
+carvel-dev/ytt|checksum:sha256
+casey/just|checksum:sha256
+cbroglie/mustache|checksum:sha256
+cdxgen/cdxgen|checksum:sha256
+cert-manager/cmctl|checksum:sha256 cosign
+cfgaudit/cfgaudit|checksum:sha256 github_attestations:cfgaudit/cfgaudit/.github/workflows/release.yml
+chainguard-dev/apko|checksum:sha256
+chainguard-dev/melange|checksum:sha256
+chainloop-dev/chainloop|checksum:sha256
+chanzuckerberg/fogg|checksum:sha256
+chaqchase/lla|checksum:sha256
+charmbracelet/charm|checksum:sha256
+charmbracelet/crush|checksum:sha256 cosign
+charmbracelet/freeze|checksum:sha256
+charmbracelet/glow|checksum:sha256 cosign
+charmbracelet/gum|checksum:sha256 cosign
+charmbracelet/mods|checksum:sha256
+charmbracelet/skate|checksum:sha256 cosign
+charmbracelet/vhs|checksum:sha256 cosign
+chatwork/kibertas|checksum:sha256
+checkmake/checkmake|checksum:sha256
+chenjiandongx/kubectl-images|checksum:sha256
+chevdor/tera-cli|checksum:sha512
+chmouel/snazy|checksum:sha256
+chriswalz/bit|checksum:sha256
+cilium/cilium-cli|checksum:sha256
+cilium/hubble|checksum:sha256
+cirruslabs/cirrus-cli|checksum:sha256
+civo/cli|checksum:sha256
+ck-zhang/reddix|checksum:sha256
+clamoriniere/crd-to-markdown|checksum:sha256
+cli/cli|checksum:sha256 github_attestations:cli/cli/.github/workflows/deployment.yml
+climech/grit|checksum:sha256
+cliwright/whoiam|checksum:sha256
+clok/sm|checksum:sha256
+cloudflare/cf-terraforming|checksum:sha256
+cloudflare/cfssl/cfssl|checksum:sha256
+cloudflare/cfssl/cfssl-bundle|checksum:sha256
+cloudflare/cfssl/cfssl-certinfo|checksum:sha256
+cloudflare/cfssl/cfssl-newkey|checksum:sha256
+cloudflare/cfssl/cfssl-scan|checksum:sha256
+cloudflare/cfssl/cfssljson|checksum:sha256
+cloudflare/cfssl/mkbundle|checksum:sha256
+cloudflare/cfssl/multirootca|checksum:sha256
+cloudflare/pint|checksum:sha256
+cloudnative-pg/cloudnative-pg/kubectl-cnpg|checksum:sha256
+cloudposse/atmos|checksum:sha256 cosign
+cloudposse/github-commenter|checksum:sha256
+cloudposse/slack-notifier|checksum:sha256
+cloudquery/cloudquery|checksum:sha256
+cloudsmith-io/cloudsmith-cli|checksum:sha256
+cloudspannerecosystem/spool|checksum:sha256
+cloudspannerecosystem/wrench|checksum:sha256
+cloudspannerecosystem/yo|checksum:sha256
+cloverrose/connectnew|checksum:sha256
+cloverrose/mockguard|checksum:sha256
+cloverrose/pkgdep|checksum:sha256
+cloverrose/unusedinterface|checksum:sha256
+clowdhaus/eksup|github_attestations:clowdhaus/eksup/.github/workflows/release.yaml
+cnrancher/autok3s|checksum:sha256
+cockroachdb/cockroach|checksum:sha256
+coder/boo|checksum:sha256
+coder/coder|checksum:sha256 github_attestations:coder/coder/.github/workflows/release.yaml
+colbymchenry/codegraph|checksum:sha256 github_attestations:colbymchenry/codegraph/.github/workflows/release.yml
+commercialhaskell/stack|checksum:sha256
+concourse/concourse/concourse|checksum:sha1
+concourse/concourse/fly|checksum:sha1
+conn3xorg/conn3x|checksum:sha256 github_attestations:conn3xorg/conn3x/.github/workflows/release.yml cosign
+connectrpc/protoc-gen-connect-openapi|checksum:sha256
+container-tools/spectrum|checksum:sha256
+container2wasm/container2wasm|checksum:sha256
+containerd/containerd|checksum:sha256 github_attestations:containerd/containerd/.github/workflows/release.yml
+containerd/containerd/static|checksum:sha256 github_attestations:containerd/containerd/.github/workflows/release.yml
+containerd/fuse-overlayfs-snapshotter|checksum:sha256 github_attestations:containerd/fuse-overlayfs-snapshotter/.github/workflows/release.yml
+containerd/nerdctl|checksum:sha256 github_attestations:containerd/nerdctl/.github/workflows/release.yml
+containerd/stargz-snapshotter|checksum:sha256
+containers/fuse-overlayfs|checksum:sha256
+containers/gvisor-tap-vsock/gvproxy|checksum:sha256
+containers/podlet|checksum:sha256
+containrrr/shoutrrr|checksum:sha256
+context-labs/mactop|checksum:sha256
+controlplaneio-fluxcd/flux-operator|checksum:sha256 github_attestations:controlplaneio-fluxcd/flux-operator/.github/workflows/release.yaml
+controlplaneio-fluxcd/flux-operator/flux-operator-mcp|checksum:sha256 github_attestations:controlplaneio-fluxcd/flux-operator/.github/workflows/release.yaml
+controlplaneio/kubectl-kubesec|checksum:sha256
+controlplaneio/kubesec|checksum:sha256
+corneliusweig/ketall|checksum:sha256
+corneliusweig/rakkess|checksum:sha256
+corneliusweig/rakkess/access-matrix|checksum:sha256
+corrupt952/closest|checksum:sha256 github_attestations:corrupt952/closest/.github/workflows/release.yaml
+cplieger/grelot|checksum:sha256 cosign
+crazy-max/diun|checksum:sha256 cosign
+create-go-app/cli|checksum:sha256
+creativeprojects/resticprofile|checksum:sha256
+cri-o/cri-o|checksum:sha256 cosign
+cswank/kcli|checksum:sha256
+ctron/oidc-cli|github_attestations:ctron/oidc-cli/.github/workflows/release.yaml
+ctxrs/ctx|checksum:sha256
+cubefs/cubefs|checksum:sha256
+cubicdaiya/nginx-build|checksum:sha256
+cue-lang/cue|checksum:sha256
+cybozu/assam|checksum:sha256
+d-kuro/gwq|checksum:sha256
+d2lang/d2|github_attestations:d2lang/d2/.github/workflows/release-archives.yml
+dadav/helm-schema|checksum:sha256
+dagger/container-use|checksum:sha256
+dagger/dagger|checksum:sha256
+dagucloud/dagu|checksum:sha256 github_attestations:dagucloud/dagu/.github/workflows/release.yaml
+daichirata/hammer|checksum:sha256
+danvergara/dblab|checksum:sha256
+dapr/cli|checksum:sha256
+databricks/cli|checksum:sha256
+datastax-archive/astra-cli|checksum:sha256
+datreeio/datree|checksum:sha256
+daveshanley/vacuum|checksum:sha256 cosign
+ddddddO/gtree|checksum:sha256
+ddev/ddev|checksum:sha256
+defenseunicorns/uds-cli|checksum:sha256
+deggja/netfetch|checksum:sha256
+denizgursoy/gotouch|checksum:sha256
+dependabot/cli|checksum:md5 github_attestations:dependabot/cli/.github/workflows/release.yml
+derailed/k9s|checksum:sha256
+derailed/popeye|checksum:sha256
+deref/exo|checksum:sha256
+deviceinsight/kafkactl|checksum:sha256
+devops-kung-fu/bomber|checksum:sha256
+devops-works/dw-query-digest|checksum:sha512
+devops-works/egress-auditor|checksum:sha256
+devspace-sh/devspace|checksum:sha256
+dex4er/tf|checksum:sha256 github_attestations:dex4er/tf/.github/workflows/release.yaml
+dhth/bmm|checksum:sha256 github_attestations:dhth/bmm/.github/workflows/release.yml
+digitalocean/doctl|checksum:sha256
+dimonomid/nerdlog|checksum:sha256
+dineshba/tf-summarize|checksum:sha256
+dinoDanic/diny|checksum:sha256
+dispatchrun/wzprof|checksum:sha256
+distribution/distribution/registry|checksum:sha256 cosign
+dlvhdr/diffnav|checksum:sha256
+dlvhdr/gh-dash|checksum:sha256
+dnnrly/abbreviate|checksum:sha256
+dnote/dnote/cli|checksum:sha256
+docker/buildx|checksum:sha256 cosign
+docker/compose|checksum:sha256 cosign
+dominikh/go-tools/staticcheck|checksum:sha256
+domoritz/arrow-tools/csv2arrow|checksum:sha256
+domoritz/arrow-tools/csv2parquet|checksum:sha256
+domoritz/arrow-tools/json2arrow|checksum:sha256
+domoritz/arrow-tools/json2parquet|checksum:sha256
+dotenvx/dotenvx|checksum:sha256
+dprint/dprint|checksum:sha256 github_attestations:dprint/dprint/.github/workflows/ci.generated.yml
+drlau/akashi|checksum:sha256
+dspv/caprock|checksum:sha256
+dstotijn/hetty|checksum:sha256
+dtan4/ghrls|checksum:sha256
+dtan4/k8sec|checksum:sha256
+dtan4/k8stail|checksum:sha256
+dtan4/s3url|checksum:sha256
+dthagard/tforganize|checksum:md5
+dundee/gdu|checksum:sha256
+dustinblackman/oatmeal|checksum:sha256
+dwisiswant0/tlder|checksum:sha256
+dyoshikawa/rulesync|checksum:sha256 github_attestations:dyoshikawa/rulesync/.github/workflows/publish-assets.yml
+easyp-tech/easyp|checksum:sha256
+ebi-yade/ecresolve|checksum:sha256
+editorconfig-checker/editorconfig-checker|checksum:sha256
+editorconfig/editorconfig-core-go|checksum:sha256
+edoardottt/depsdev|checksum:sha256
+ekristen/aws-nuke|checksum:sha256 cosign
+eksctl-io/eksctl|checksum:sha256 cosign
+elastic/crd-ref-docs|checksum:sha256
+electric-saw/kafta|checksum:sha256
+elsesiy/kubectl-view-secret|checksum:sha256
+emanuele-em/proxelar|checksum:sha256 github_attestations:emanuele-em/proxelar/.github/workflows/release.yml
+emprcl/spor|checksum:sha256
+entireio/cli|checksum:sha256
+entireio/git-sync|checksum:sha256 github_attestations:entireio/git-sync/.github/workflows/release.yml
+env0/terratag|checksum:sha256
+equinix-labs/otel-cli|checksum:sha256
+erebe/wstunnel|checksum:sha256
+erikjuhani/basalt|checksum:sha256
+ernoaapa/kubectl-warp|checksum:sha256
+esengine/DeepSeek-Reasonix|checksum:sha256
+estesp/manifest-tool|checksum:sha256
+etcd-io/etcd|checksum:sha256
+everstake/bip39|checksum:sha256
+evilmartians/lefthook|checksum:sha256 github_attestations:evilmartians/lefthook/.github/workflows/release.yml
+ewhauser/shuck|checksum:sha256 github_attestations:ewhauser/shuck/.github/workflows/release.yml
+exercism/cli|checksum:sha256
+exoscale/cli|checksum:sha256
+expert-lsp/expert|checksum:sha256
+external-secrets/external-secrets/esoctl|checksum:sha256
+faberlang/releases/faber|checksum:sha256
+fabpot/local-php-security-checker|checksum:sha256
+fastfetch-cli/fastfetch|checksum:sha256
+fastly/cli|checksum:sha256
+fatedier/frp|checksum:sha256
+fe3dback/go-arch-lint|checksum:sha256
+felixgwilliams/nbwipers|checksum:sha256
+ffuf/ffuf|checksum:sha256
+filebrowser/filebrowser|checksum:sha256
+filhodanuvem/gitql|checksum:sha256
+fillmore-labs/scopeguard|checksum:sha256
+firecracker-microvm/firecracker|checksum:sha256
+firecracker-microvm/firectl|checksum:sha256
+fishi0x01/vsh|checksum:sha256
+fission-systems/Fission|checksum:sha256 github_attestations:fission-systems/Fission/.github/workflows/release-tag.yml
+fission/fission|checksum:sha256 github_attestations:fission/fission/.github/workflows/release.yaml cosign
+floci-io/floci-cli|checksum:sha256
+flux-iac/tofu-controller/tfctl|checksum:sha256 cosign
+fluxcd/flux2|checksum:sha256 cosign
+folbricht/desync|checksum:sha256
+fontego-ai/fontego-cli|checksum:sha256
+foundry-rs/foundry|github_attestations:foundry-rs/foundry/.github/workflows/release.yml cosign
+fujiwara/apprun-cli|checksum:sha256
+fujiwara/awslim|checksum:sha256
+fujiwara/cfft|checksum:sha256
+fujiwara/ecrm|checksum:sha256
+fujiwara/ecsta|checksum:sha256
+fujiwara/greenlight|checksum:sha256
+fujiwara/grpcp|checksum:sha256
+fujiwara/iam-policy-finder|checksum:sha256
+fujiwara/kinesis-tailf|checksum:sha256
+fujiwara/knockrd|checksum:sha256
+fujiwara/lambroll|checksum:sha256
+fujiwara/lamux|checksum:sha256
+fujiwara/maprobe|checksum:sha256
+fujiwara/riex|checksum:sha256
+fujiwara/s3mover|checksum:sha256
+fujiwara/tfstate-lookup|checksum:sha256
+fujiwara/tracer|checksum:sha256
+fukubaka0825/tffmtmd|checksum:sha256
+fullstorydev/grpcui|checksum:sha256
+fullstorydev/grpcurl|checksum:sha256
+future-architect/tftarget|checksum:sha256
+fwdcloudsec/granted|checksum:sha256
+gabeduke/kubectl-iexec|checksum:sha256
+gabrie30/ghorg|checksum:sha256
+gastownhall/beads|checksum:sha256 github_attestations:gastownhall/beads/.github/workflows/release.yml
+gcla/termshark|checksum:sha256
+gdubicki/ets|checksum:sha256 github_attestations:gdubicki/ets/.github/workflows/release.yml
+genuinetools/amicontained|checksum:md5
+genuinetools/img|checksum:md5
+genuinetools/reg|checksum:md5
+geofffranks/spruce|checksum:sha1
+gesquive/git-user|checksum:sha256
+getanteon/anteon|checksum:sha256 github_attestations:getanteon/anteon/.github/workflows/release.yml
+getgaal/gaal|checksum:sha256
+getkeystile/keystile|checksum:sha256 github_attestations:getkeystile/keystile/.github/workflows/release.yml
+getporter/porter/porter|checksum:sha256
+getsavvyinc/savvy-cli|checksum:sha256
+getsops/sops|checksum:sha256 cosign
+getzola/zola|github_attestations:getzola/zola/.github/workflows/release.yml
+ginuerzh/gost|checksum:sha256
+git-bug/git-bug|checksum:sha256 github_attestations:git-bug/git-bug/.github/workflows/release.yml cosign
+git-chglog/git-chglog|checksum:sha256
+git-town/git-town|checksum:sha256
+gitea.com/gitea/tea|checksum:sha256
+github/copilot-cli|checksum:sha256
+github/gh-actions-lock|github_attestations:github/gh-actions-lock/.github/workflows/release.yml
+github/gh-aw|checksum:sha256 github_attestations:github/gh-aw/.github/workflows/release.lock.yml
+github/gh-ost|github_attestations:github/gh-ost/.github/workflows/release.yml
+github/gh-stack|github_attestations:github/gh-stack/.github/workflows/release.yml
+github/github-mcp-server|checksum:sha256 github_attestations:github/github-mcp-server/.github/workflows/goreleaser.yml
+gitlab.com/gitlab-org/cli|checksum:sha256
+gitlab.com/graphviz/graphviz|checksum:sha256
+gitleaks/gitleaks|checksum:sha256
+gittower/git-flow-next|checksum:sha256
+gittuf/gittuf|checksum:sha256 github_attestations:gittuf/gittuf/.github/workflows/release.yml cosign
+gke-labs/kubectl-ai|checksum:sha256
+gleam-lang/gleam|checksum:sha256 github_attestations:gleam-lang/gleam/.github/workflows/release.yaml cosign
+glossia/glossia|checksum:sha256
+glsec/glsec|checksum:sha256 github_attestations:glsec/glsec/.github/workflows/release.yml
+go-acme/lego|checksum:sha256 github_attestations:go-acme/lego/.github/workflows/release.yml
+go-delve/delve|checksum:sha256
+go-gost/gost|checksum:sha256
+go-semantic-release/semantic-release|checksum:sha256
+go-simpler/goversion|checksum:sha256
+go-simpler/sloglint|checksum:sha256
+go-swagger/go-swagger|checksum:sha1
+go-task/task|checksum:sha256
+go-to-k/cls3|checksum:sha256
+go-to-k/delstack|checksum:sha256
+go-to-k/lamver|checksum:sha256
+goark/depm|checksum:sha256
+goark/gimei-cli|checksum:sha256
+goark/gnkf|checksum:sha256
+goccy/bigquery-emulator|github_attestations:goccy/bigquery-emulator/.github/workflows/release.yml
+goccy/tobari|checksum:sha256 github_attestations:goccy/tobari/.github/workflows/release.yml
+godotengine/godot|checksum:sha512
+gogs/gogs|checksum:sha256
+goharbor/harbor-cli|checksum:sha256
+gohugoio/hugo|checksum:sha256
+gohugoio/hugo/hugo-extended|checksum:sha256
+gohugoio/hugo/hugo-extended-withdeploy|checksum:sha256
+gojuno/minimock|checksum:sha256
+golang-migrate/migrate|checksum:sha256
+golang/mock|checksum:sha256
+golangci/golangci-lint|checksum:sha256 github_attestations:golangci/golangci-lint/.github/workflows/release.yml
+golangci/golines|checksum:sha256
+golangci/misspell|checksum:sha256
+gomods/athens|checksum:sha256
+goodwithtech/dockle|checksum:sha256
+google/addlicense|checksum:sha256
+google/gke-policy-automation|checksum:sha256
+google/go-containerregistry|checksum:sha256
+google/go-jsonnet|checksum:sha256
+google/mtail|checksum:sha256
+google/osv-scanner|checksum:sha256
+google/yamlfmt|checksum:sha256
+gopasspw/gopass|checksum:sha256 cosign
+goph/licensei|checksum:sha256
+gopinath-langote/1build|checksum:sha256
+goreleaser/goreleaser|checksum:sha256 github_attestations:goreleaser/goreleaser/.github/workflows/release.yml cosign
+goreleaser/nfpm|checksum:sha256 cosign
+goshs-labs/goshs|checksum:sha256 cosign
+goss-org/goss|checksum:sha256
+gotestyourself/gotestsum|checksum:sha256
+gptscript-ai/gptscript|checksum:sha256
+graelo/pumas|github_attestations:graelo/pumas/.github/workflows/release.yml
+grafana-cold-storage/grafanactl|checksum:sha256
+grafana/agento11y|checksum:sha256
+grafana/alloy|checksum:sha256
+grafana/flint|checksum:sha256 github_attestations:grafana/flint/.github/workflows/release.yml
+grafana/gcx|checksum:sha256 cosign
+grafana/jsonnet-language-server|checksum:sha256
+grafana/k6|checksum:sha256
+grafana/loki/logcli|checksum:sha256
+grafana/mcp-grafana|checksum:sha256 cosign
+grafana/oats|checksum:sha256 github_attestations:grafana/oats/.github/workflows/release.yml
+grafana/otel-checker|checksum:sha256 github_attestations:grafana/otel-checker/.github/workflows/release.yml
+grafana/xk6|checksum:sha512
+greymd/teip|checksum:sha256
+gridpin/gridpin|checksum:sha256
+grpc-ecosystem/grpc-gateway/protoc-gen-grpc-gateway|checksum:sha256
+grpc-ecosystem/grpc-gateway/protoc-gen-openapiv2|checksum:sha256
+grpc-ecosystem/grpc-health-probe|checksum:sha256
+grpc/grpc-java/protoc-gen-grpc-java|checksum:sha256
+gruntwork-io/fetch|checksum:sha256
+gruntwork-io/git-xargs|checksum:sha256
+gruntwork-io/kubergrunt|checksum:sha256
+gruntwork-io/terragrunt|checksum:sha256
+guarnz/deadvalues|checksum:sha256 cosign
+gumlet/cli|checksum:sha256
+guptarohit/asciigraph|checksum:sha512
+gurgeous/tennis|checksum:sha256
+guumaster/hostctl|checksum:sha256
+h0lang/h0-jq|checksum:sha256
+hadolint/hadolint|checksum:sha256 github_attestations:hadolint/hadolint/.github/workflows/release.yml
+hairyhenderson/gomplate|checksum:sha512 github_attestations:hairyhenderson/gomplate/.github/workflows/release-please.yml
+handlename/awsc|checksum:sha256
+handlename/let-rds-sleep|checksum:sha256
+handlename/ssmwrap|checksum:sha256
+harness/drone-cli|checksum:sha256
+hashicorp/boundary|checksum:sha256
+hashicorp/consul|checksum:sha256
+hashicorp/copywrite|checksum:sha256
+hashicorp/go-getter|checksum:sha256
+hashicorp/levant|checksum:sha256
+hashicorp/nomad|checksum:sha256
+hashicorp/packer|checksum:sha256
+hashicorp/terraform|checksum:sha256
+hashicorp/terraform-ls|checksum:sha256
+hashicorp/terraform-plugin-docs|checksum:sha256
+hashicorp/vagrant/vagrant-go|checksum:sha256
+hashicorp/vault|checksum:sha256
+hashicorp/waypoint|checksum:sha256
+haskell/cabal/cabal-install|checksum:sha256
+haskell/ghcup-hs|checksum:sha256
+hay-kot/scaffold|checksum:sha256
+helm/chart-releaser|checksum:sha256 cosign
+helm/chart-testing|checksum:sha256 cosign
+helm/helm|checksum:sha256
+helmfile/helmfile|checksum:sha256 github_attestations:helmfile/helmfile/.github/workflows/releaser.yaml
+helmfile/vals|checksum:sha256
+helmwave/helmwave|checksum:md5
+hetznercloud/cli|checksum:sha256
+hexdigest/gowrap|checksum:sha256
+hhatto/gocloc|checksum:sha256
+hickford/git-credential-azure|checksum:sha256
+hickford/git-credential-oauth|checksum:sha256
+hidetatz/kubecolor|checksum:sha256
+high-moctane/nextword|checksum:sha256
+hirosassa/tfcmt-gitlab|checksum:sha256
+hmarr/codeowners|checksum:sha256
+hokaccha/spannerdef|checksum:sha256
+home-operations/flate|checksum:sha256 cosign
+homeport/dyff|checksum:sha256
+homeport/havener|checksum:sha256
+hougesen/mdsf|checksum:sha256
+houseabsolute/ubi|checksum:sha256
+howardjohn/kubeconfig-proxy|checksum:sha256
+hrmsk66/terraformify|checksum:sha256
+huseyinbabal/taws|checksum:sha256
+hytromo/mimosa|checksum:sha256
+iawia002/lux|checksum:sha256
+ibotta/sopstool|checksum:sha256
+igor-petruk/scriptisto|checksum:sha256
+ikawaha/kagome|checksum:sha256
+ilaif/goplicate|checksum:sha256
+im2nguyen/rover|checksum:sha256
+immanuwell/dockerfile-roast|checksum:sha256
+imuxin/kubectl-watch|checksum:sha256
+in-toto/witness|checksum:sha256 cosign
+incu6us/goimports-reviser|checksum:sha256
+infracost/infracost|checksum:sha256
+inlets/inlets-pro|checksum:sha256
+inlets/mixctl|checksum:sha256
+innobead/huber|checksum:sha256
+inovex/CalendarSync|checksum:sha256
+instrumenta/kubeval|checksum:sha256
+int128/cronjob-runner|checksum:sha256
+int128/ghcp|checksum:sha256
+int128/kauthproxy|checksum:sha256
+int128/kubectl-external-forward|checksum:sha256
+int128/kubelogin|checksum:sha256
+int128/yamlpatch|checksum:sha256
+interlynk-io/sbomqs|checksum:sha256 cosign
+iovisor/kubectl-trace|checksum:sha256
+ipfs/kubo|checksum:sha512
+ipld/go-car|checksum:sha256
+isksss/isksh|checksum:sha256
+istio/istio/istioctl|checksum:sha256
+itamae-kitchen/mitamae|github_attestations:itamae-kitchen/mitamae/.github/workflows/build.yml
+itaysk/kubectl-neat|checksum:sha256
+ivaaaan/smug|checksum:sha256
+iximiuz/kexp|checksum:sha256
+iyear/tdl|checksum:sha256
+j178/prek|checksum:sha256 github_attestations:j178/prek/.github/workflows/release.yml
+jackchuka/confluence-md|checksum:sha256
+jackchuka/mdschema|checksum:sha256
+jacobdeichert/mask|checksum:sha256
+jamesWoolfenden/pike|checksum:sha256
+jbangdev/jbang|checksum:sha256
+jckuester/terradozer|checksum:sha256
+jdx/arbitre|checksum:sha256 github_attestations:jdx/jactionlint/.github/workflows/release.yaml
+jdx/hk|github_attestations:jdx/hk/.github/workflows/release.yml
+jdx/mise|checksum:sha512 minisign:RWTC3g8W3z4RZK3V3qv7fa1QY4JEWyBtqIHW+85QlJpZc5yG+uNYNBSZ
+jdx/pitchfork|github_attestations:jdx/pitchfork/.github/workflows/release.yml
+jedisct1/minisign|minisign:RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3
+jenkins-x/jx|checksum:sha256 cosign
+jenkins-zh/jenkins-cli|checksum:sha256
+jesseduffield/horcrux|checksum:sha256
+jesseduffield/lazydocker|checksum:sha256
+jesseduffield/lazygit|checksum:sha256
+jesseduffield/lazynpm|checksum:sha256
+jessfraz/dockfmt|checksum:md5
+jetify-com/devbox|checksum:sha256 github_attestations:jetify-com/devbox/.github/workflows/cli-release.yml
+jiro4989/ojosama|checksum:sha256
+jirutka/tty-copy|checksum:sha256
+jj-vcs/jj|checksum:sha256
+jnsahaj/lumen|checksum:sha256 github_attestations:jnsahaj/lumen/.github/workflows/release.yml
+joerdav/xc|checksum:sha256
+johnkerl/miller|checksum:sha256
+jolars/arity|checksum:sha256 github_attestations:jolars/arity/.github/workflows/packages.yml
+jolars/badness|checksum:sha256 github_attestations:jolars/badness/.github/workflows/packages.yml
+jolars/fatou|checksum:sha256 github_attestations:jolars/fatou/.github/workflows/packages.yml
+jolars/panache|checksum:sha256 github_attestations:jolars/panache/.github/workflows/packages.yml
+jonaslu/ain|checksum:sha256
+jonwiggins/xmloxide|checksum:sha256
+jorgelbg/pinentry-touchid|checksum:sha256
+jorgerojas26/lazysql|checksum:sha256
+joshdk/retry|checksum:sha256
+joshmedeski/sesh|checksum:sha256
+jpillora/chisel|checksum:sha256
+jqlang/jq|checksum:sha256 github_attestations:jqlang/jq/.github/workflows/ci.yml
+jreisinger/checkip|checksum:sha256
+jreleaser/jreleaser/standalone|checksum:sha256
+jscaltreto/eks-auth|checksum:md5
+jtyr/gbt|checksum:sha256
+juanfont/headscale|checksum:sha256
+jubako/arx|checksum:sha256
+juicedata/juicefs|checksum:sha256
+julian7/redact|checksum:sha256
+juliosueiras/terraform-lsp|checksum:sha256
+jumppad-labs/jumppad|checksum:sha256
+junegunn/fzf|checksum:sha256
+junior/kcx|checksum:sha256 github_attestations:junior/kcx/.github/workflows/release.yml cosign
+justjanne/powerline-go|checksum:sha256
+justmiles/go-markdown2confluence|checksum:sha256
+k0sproject/k0s|checksum:sha256 cosign
+k0sproject/k0sctl|checksum:sha256
+k1LoW/awsdo|checksum:sha256
+k1LoW/coglet|checksum:sha256
+k1LoW/concrun|checksum:sha256
+k1LoW/cuestr|checksum:sha256
+k1LoW/deck|checksum:sha256 github_attestations:k1LoW/deck/.github/workflows/release-build.yml
+k1LoW/gh-do|checksum:sha256
+k1LoW/gh-setup|checksum:sha256
+k1LoW/git-wt|checksum:sha256
+k1LoW/gostyle|checksum:sha256
+k1LoW/hclstr|checksum:sha256
+k1LoW/mo|checksum:sha256
+k1LoW/ndiag|checksum:sha256
+k1LoW/octocov|checksum:sha256
+k1LoW/oldstable|checksum:sha256
+k1LoW/roots|checksum:sha256
+k1LoW/runn|checksum:sha256
+k1LoW/stubin|checksum:sha256
+k1LoW/tailor-log|checksum:sha256
+k1LoW/tbls|checksum:sha256
+k1LoW/tbls-ask|checksum:sha256
+k1LoW/tbls-driver-tailordb|checksum:sha256
+k1LoW/tcmux|checksum:sha256
+k1LoW/tmpmod|checksum:sha256
+k3d-io/k3d|checksum:sha256
+k3s-io/k3s|checksum:sha256
+k8sgpt-ai/k8sgpt|checksum:sha256
+kachick/selfup|checksum:sha256
+kanisterio/kanister|checksum:sha256
+kastenhq/external-tools/k10multicluster|checksum:sha256
+kastenhq/external-tools/k10tools|checksum:sha256
+kastenhq/kubestr|checksum:md5
+kayac/ecspresso|checksum:sha256 github_attestations:kayac/ecspresso/.github/workflows/tagpr-release.yml cosign
+kayac/go-katsubushi|checksum:sha256
+kayac/lamvms|checksum:sha256
+kbrdn1/gwm-cli|checksum:sha256
+kcl-lang/cli|checksum:sha256
+kcp-dev/kcp|checksum:sha256
+kdash-rs/kdash|checksum:sha256
+kdheepak/taskwarrior-tui|checksum:sha256
+keidarcy/e1s|checksum:sha256
+keilerkonzept/terraform-module-versions|checksum:sha256
+keisku/kubectl-explore|checksum:sha256
+kentaro-m/md2confl|checksum:sha256
+kettle11/devserver|checksum:sha512
+kevincobain2000/gobrew|checksum:sha256
+kevwan/depu|checksum:sha256
+kevwan/tproxy|checksum:md5
+kjanat/actionlint|checksum:sha256 github_attestations
+kkdai/youtube|checksum:sha256
+klauspost/asmfmt|checksum:sha256
+kluctl/kluctl|checksum:sha256
+knadh/listmonk|checksum:sha256
+knative/client|checksum:sha256
+knative/func|checksum:sha256
+knqyf263/cob|checksum:sha256
+knqyf263/go-plugin|checksum:sha256
+knqyf263/pet|checksum:sha256
+knqyf263/sou|checksum:sha256
+knqyf263/utern|checksum:sha256
+ko-build/ko|checksum:sha256 github_attestations:ko-build/ko/.github/workflows/release.yml
+koki-develop/clive|checksum:sha256
+koki-develop/gat|checksum:sha256
+koki-develop/ghasec|checksum:sha256
+koki-develop/moview|checksum:sha256
+koki-develop/sheep|checksum:sha256
+koluku/s3s|checksum:sha256
+kool-dev/kool|checksum:sha1
+kopia/kopia|checksum:sha256
+kovetskiy/mark|checksum:sha256
+koyeb/koyeb-cli|checksum:sha256
+kptdev/kpt|checksum:sha256
+kreuzwerker/awsu|checksum:sha256
+kreuzwerker/envplate|checksum:sha256
+kreuzwerker/m1-terraform-provider-helper|checksum:sha256
+ktock/buildg|checksum:sha256
+ktr0731/evans|checksum:sha256
+kubecolor/kubecolor|checksum:sha256 github_attestations:kubecolor/kubecolor/.github/workflows/release.yml
+kubepug/kubepug|checksum:sha256
+kubermatic/kubeone|checksum:sha256 cosign
+kubernetes-sigs/aws-iam-authenticator|checksum:sha256
+kubernetes-sigs/cloud-provider-kind|checksum:sha256
+kubernetes-sigs/cluster-api|checksum:sha256
+kubernetes-sigs/cri-tools/crictl|checksum:sha256
+kubernetes-sigs/gwctl|checksum:sha256
+kubernetes-sigs/ingress2gateway|checksum:sha256
+kubernetes-sigs/kind|checksum:sha256
+kubernetes-sigs/krew|checksum:sha256
+kubernetes-sigs/kubebuilder|checksum:sha256
+kubernetes-sigs/kubectl-validate|checksum:sha256
+kubernetes-sigs/kustomize|checksum:sha256
+kubernetes-sigs/zeitgeist|checksum:sha256 cosign
+kubernetes/kompose|checksum:sha256
+kubernetes/kops|checksum:sha256
+kubernetes/kubernetes/apiextensions-apiserver|checksum:sha256
+kubernetes/kubernetes/kube-aggregator|checksum:sha256
+kubernetes/kubernetes/kube-apiserver|checksum:sha256
+kubernetes/kubernetes/kube-controller-manager|checksum:sha256
+kubernetes/kubernetes/kube-log-runner|checksum:sha256
+kubernetes/kubernetes/kube-proxy|checksum:sha256
+kubernetes/kubernetes/kube-scheduler|checksum:sha256
+kubernetes/kubernetes/kubeadm|checksum:sha256
+kubernetes/kubernetes/kubectl|checksum:sha256
+kubernetes/kubernetes/kubectl-convert|checksum:sha256
+kubernetes/kubernetes/kubelet|checksum:sha256
+kubernetes/minikube|checksum:sha256
+kubernetes/node-problem-detector|checksum:sha512
+kubescape/kubescape|checksum:sha256 github_attestations:kubescape/kubescape/.github/workflows/02-release.yaml
+kubeshark/kubeshark|checksum:sha256
+kubesphere/kubeeye|checksum:sha256
+kubevela/kubevela|checksum:sha256
+kubevela/kubevela/kubectl-plugin|checksum:sha256
+kudobuilder/kuttl|checksum:sha256
+kunchenguid/no-mistakes|checksum:sha256
+kunchenguid/treehouse|checksum:sha256
+kundan121/minutelint|checksum:sha256
+kurehajime/dajarep|checksum:sha256
+kurehajime/pong-command|checksum:sha256
+kvz/json2hcl|checksum:sha256
+kyma-project/cli|checksum:sha256
+kyoh86/richgo|checksum:sha256
+kyoshidajp/dep-doctor|checksum:sha256
+kyoshidajp/ghkw|checksum:sha256
+kyverno/chainsaw|checksum:sha256 cosign
+kyverno/kyverno|checksum:sha256 cosign
+lance0/ttl|checksum:sha256
+lasiar/canonicalheader|checksum:sha256
+lc/gau|checksum:sha256
+ldez/prm|checksum:sha256
+leg100/pug|checksum:sha256
+legal90/awscurl|checksum:sha256
+lexfrei/ailine|checksum:sha256
+liamg/comet|checksum:sha256
+liamg/dismember|checksum:sha256
+liamg/extrude|checksum:sha256
+liamg/memit|checksum:sha256
+libbpf/bpftool|checksum:sha256
+libracoder/kiri-forge|checksum:sha256
+librespeed/speedtest-cli|checksum:sha256
+lima-vm/lima|checksum:sha256 github_attestations:lima-vm/lima/.github/workflows/release.yml
+lima-vm/sshocker|checksum:sha256
+lindell/multi-gitter|checksum:sha256
+linkerd/linkerd2|checksum:sha256
+linnea-bakshi/gha-doctor|checksum:sha256
+lintnet/lintnet|checksum:sha256 github_attestations:suzuki-shunsuke/go-release-workflow/.github/workflows/release.yaml cosign
+linuxkit/linuxkit|checksum:sha256
+livebud/bud|checksum:sha256
+livesense-inc/go-aws-s3get|checksum:sha256
+livesense-inc/go-simple-http-redirector|checksum:sha256
+liweiyi88/gosnakego|checksum:sha256
+localstack/localstack-cli|checksum:sha256
+loeffel-io/ls-lint|checksum:sha256
+loft-sh/vcluster|checksum:sha256 cosign
+losfair/zeroserve|checksum:sha256 github_attestations:losfair/zeroserve/.github/workflows/ci.yml cosign
+lukeed/lane|checksum:sha256
+lusingander/ddv|checksum:sha256
+lusingander/serie|checksum:sha256
+lusingander/stu|checksum:sha256
+lxc/incus|github_attestations:lxc/incus/.github/workflows/release.yml
+m7medVision/lazycommit|checksum:sha256
+maaslalani/invoice|checksum:sha256
+maaslalani/slides|checksum:sha256
+mackee/go-readability|checksum:sha256
+madelynnblue/sqlfmt|checksum:sha256
+magefile/mage|checksum:sha256
+magodo/pipeform|checksum:sha256
+majorcontext/moat|checksum:sha256
+makew0rld/didder|checksum:sha256
+makiuchi-d/arelo|checksum:sha256
+mame/wsl2-ssh-agent|checksum:sha256
+manabusakai/tdtidy|checksum:sha256
+mantil-io/mantil|checksum:sha256
+marcosnils/bin|checksum:sha256
+masasuzu/clrnd|checksum:sha256 github_attestations:masasuzu/clrnd/.github/workflows/release.yml cosign
+mashiike/acrun|checksum:sha256
+mashiike/prepalert|checksum:sha256
+mashiike/redshift-credentials|checksum:sha256
+mashiike/stefunny|checksum:sha256
+masutaka/github-nippou|checksum:sha256 github_attestations:masutaka/github-nippou/.github/workflows/release.yml
+matryer/moq|checksum:sha256
+matteo-sung/lockvet|checksum:sha256 github_attestations:matteo-sung/lockvet/.github/workflows/release.yml
+mattermost/mmctl|checksum:md5
+matthart1983/netwatch|github_attestations:matthart1983/netwatch/.github/workflows/release.yml
+max-sixty/worktrunk|checksum:sha256 github_attestations:max-sixty/worktrunk/.github/workflows/release.yaml cosign
+maxpert/marmot|checksum:md5
+mazrean/kessoku|checksum:sha256
+mdsakalu/zmx-session-manager|checksum:sha256
+megaease/easeprobe|checksum:sha256
+mekedron/wolt-cli|checksum:sha256 github_attestations:mekedron/wolt-cli/.github/workflows/release.yml
+mercari/hcledit|checksum:sha256
+mercari/tfnotify|checksum:sha256
+mesosphere/mindthegap|checksum:sha256
+metalbear-co/mirrord|checksum:sha256
+mfontanini/presenterm|checksum:sha512
+mfridman/tparse|checksum:sha256
+mgantlett/nomos|checksum:sha256
+micahkepe/jsongrep|checksum:sha256
+michidk/vscli|checksum:sha256
+microsoft/apm|checksum:sha256
+microsoft/tgrep|checksum:sha256
+mike-engel/jwt-cli|checksum:sha256
+mikefarah/yq|checksum:sha512 cosign
+mikevalstar/okq|checksum:sha256
+miku/zek|checksum:sha256
+minamijoyo/hcledit|checksum:sha256
+minamijoyo/myaws|checksum:sha256
+minamijoyo/tfedit|checksum:sha256
+minamijoyo/tfmigrate|checksum:sha256
+minamijoyo/tfschema|checksum:sha256
+minamijoyo/tfupdate|checksum:sha256
+minc-org/minc|checksum:sha256
+minio/mc|checksum:sha256 minisign:RWTx5Zr1tiHQLwG9keckT0c45M3AGeHD6IvimQHpyRywVWGbP1aVSGav
+miniscruff/changie|checksum:sha256 cosign
+minishift/minishift|checksum:sha256
+mistakenelf/fm|checksum:sha256
+mitchellh/golicense|checksum:sha256
+mitoma/sver|checksum:sha256
+mitsuhiko/insta|checksum:sha256
+mitsuhiko/minijinja|checksum:sha256
+mkchoi212/fac|checksum:sha256
+mkubaczyk/helmsman|checksum:sha256
+mmalcek/bafi|checksum:md5
+moby/buildkit|cosign
+modem-dev/hunk|github_attestations:modem-dev/hunk/.github/workflows/release-prebuilt-npm.yml
+mongodb/kingfisher|github_attestations:mongodb/kingfisher/.github/workflows/release.yml
+mongodb/mongodb-atlas-cli/atlascli|checksum:sha256
+mongodb/mongodb-atlas-cli/mongocli|checksum:sha256
+moonrepo/moon|checksum:sha256
+moonrepo/proto|checksum:sha256
+mozilla/grcov|checksum:sha256
+mozilla/sccache|checksum:sha256
+mpostument/awstaghelper|checksum:sha256
+mpyw/suve|checksum:sha256
+mr-karan/doggo|checksum:sha256
+msoap/shell2http|checksum:sha256
+mstange/samply|checksum:sha256
+mszostok/codeowners-validator|checksum:sha256
+muesli/duf|checksum:sha256
+muesli/gitty|checksum:sha256
+muesli/markscribe|checksum:sha256
+mumoshu/config-registry|checksum:sha256
+mumoshu/conflint|checksum:sha256
+mumoshu/variant|checksum:sha256
+mumoshu/variant2|checksum:sha256
+muquit/mailsend-go|checksum:sha256
+mutagen-io/mutagen|checksum:sha256
+mutagen-io/mutagen-compose|checksum:sha256
+mvdan/gofumpt|checksum:sha256
+mvdan/sh|checksum:sha256
+mvisonneau/approuvez|checksum:sha512
+mvisonneau/gpcd|checksum:sha512
+mvisonneau/s5|checksum:sha256
+mvisonneau/tfcw|checksum:sha512
+mvisonneau/vac|checksum:sha256
+nabeken/go-github-apps|checksum:sha256
+nadoo/glider|checksum:sha256
+nakabonne/ali|checksum:sha256
+namespacelabs/foundation/nsc|checksum:sha256
+nametake/golangci-lint-langserver|checksum:sha256
+nao1215/atago|checksum:sha256 github_attestations:nao1215/atago/.github/workflows/release.yml cosign
+nao1215/gomagi|checksum:sha256 cosign
+nao1215/gup|checksum:sha256 github_attestations:nao1215/gup/.github/workflows/release.yml cosign
+nao1215/sqly|checksum:sha256 github_attestations:nao1215/sqly/.github/workflows/release.yml cosign
+nats-io/natscli|checksum:sha256
+ned1313/terrahash|checksum:sha256
+neilotoole/sq|checksum:sha256 cosign
+nektos/act|checksum:sha256 github_attestations:nektos/act/.github/workflows/release.yml
+neovim/neovim|checksum:sha256
+netbirdio/netbird|checksum:sha256
+neves/boci|checksum:sha256 github_attestations:neves/boci/.github/workflows/release.yml
+newrelic/newrelic-cli|checksum:sha256
+nextest-rs/nextest/cargo-nextest|checksum:sha256
+nika-open/nika|checksum:sha256 github_attestations:nika-open/nika/.github/workflows/release.yml
+nitaking/azlogtail|checksum:sha256
+nklmilojevic/sofka|checksum:sha256 github_attestations:nklmilojevic/sofka/.github/workflows/release.yaml
+noahgorstein/jqp|checksum:sha256
+noborus/mdviewer|checksum:sha256
+noborus/ov|checksum:sha256
+noborus/xlsxsql|checksum:sha256
+nocompiler-dev/h5i|checksum:sha256
+nolabs-ai/nono|checksum:sha256 github_attestations:nolabs-ai/nono/.github/workflows/release.yml
+norwoodj/helm-docs|checksum:sha256
+notaryproject/notation|checksum:sha256
+nubjs/nub|checksum:sha256 github_attestations:nubjs/nub/.github/workflows/release.yml
+nucleuscloud/neosync|checksum:sha256
+numtide/treefmt|checksum:sha256
+nushell/nufmt|checksum:sha256
+odanado/git-pr-release-go|checksum:sha256
+odigos-io/odigos|checksum:sha256 cosign
+ogham/dog|checksum:sha256
+ohkrab/krab|checksum:sha256
+okta/okta-aws-cli|checksum:sha256
+okteto/okteto|checksum:sha256
+oligot/go-mod-upgrade|checksum:sha256
+ollama/ollama|checksum:sha256
+omissis/go-jsonschema|checksum:sha256
+omrikiei/ktunnel|checksum:sha256
+one2nc/cloudlens|checksum:sha256
+open-policy-agent/conftest|checksum:sha256 github_attestations:open-policy-agent/conftest/.github/workflows/release.yaml
+open-policy-agent/gatekeeper|checksum:sha256
+open-policy-agent/opa|checksum:sha256
+open-policy-agent/regal|checksum:sha256
+openai/tart|checksum:sha256
+openai/tunnel-client|checksum:sha256 github_attestations:openai/tunnel-client/.github/workflows/release.yml cosign
+openbao/openbao/bao|checksum:sha256 cosign
+openclarity/kubeclarity|checksum:sha256
+openclarity/vmclarity|checksum:sha256
+openclaw/gogcli|checksum:sha256
+openclaw/wacli|checksum:sha256
+opencontainers/runc|checksum:sha256
+opencontainers/umoci|checksum:sha256
+openfaas/faas-cli|checksum:sha256
+openfga/cli|checksum:sha256
+openshift-online/ocm-cli|checksum:sha256
+openshift/osdctl|checksum:sha256
+openshift/rosa|checksum:sha256
+opentofu/opentofu|checksum:sha256
+opentofu/tofu-ls|checksum:sha256
+openvex/vexctl|checksum:sha256 cosign
+openziti/zrok|checksum:sha256 github_attestations:openziti/zrok/.github/workflows/release.yml
+operator-framework/operator-registry|checksum:sha256
+operator-framework/operator-sdk|checksum:sha256
+optiv/Mangle|checksum:sha256
+oracle.com/sqlcl|checksum:sha256
+orangekame3/stree|checksum:sha256
+orangekame3/viff|checksum:sha256
+oras-project/oras|checksum:sha256 github_attestations:oras-project/oras/.github/workflows/release-github.yml
+orhun/git-cliff|checksum:sha512
+orisano/dlayer|checksum:sha256
+orlangure/gocovsh|checksum:sha256
+ory/hydra|checksum:sha256
+ossf/scorecard|checksum:sha256
+osteele/gojekyll|checksum:sha256
+ouch-org/ouch|github_attestations:ouch-org/ouch/.github/workflows/draft-release-automatic-trigger.yml cosign
+out-of-cheese-error/the-way|checksum:sha256
+oven-sh/bun|checksum:sha256
+owenlamont/ryl|github_attestations:owenlamont/ryl/.github/workflows/release.yml
+owenrumney/squealer|checksum:sha256
+owenthereal/upterm|checksum:sha256
+p10node/k10s|checksum:sha256 github_attestations:p10node/k10s/.github/workflows/release.yml
+pacedotdev/oto|checksum:sha256
+palantir/conjure-rust|checksum:sha256
+palantir/conjure-typescript|checksum:sha256
+pan-net-security/kcount|checksum:sha256
+particledecay/kconf|checksum:sha256
+patrickdevivo/askgit|checksum:sha256
+pcasteran/terraform-graph-beautifier|checksum:sha256
+peak/s5cmd|checksum:sha256
+peco/peco|checksum:sha256
+perses/perses|checksum:sha256
+pete911/certinfo|checksum:sha256
+pete911/jwt|checksum:sha256
+peteretelej/tree|checksum:sha256
+pfnet-research/git-ghost|checksum:sha256
+pglet/pglet|checksum:sha256
+pgrok/pgrok/pgrok|checksum:sha256
+pgrok/pgrok/pgrokd|checksum:sha256
+pivotal-cf/om|checksum:sha256
+planetscale/cli|checksum:sha256
+planetscale/ghcommit|checksum:sha256
+pleaseai/asana|checksum:sha256
+plumber-cd/terraform-backend-git|checksum:sha256
+plumlang/plumlang|checksum:sha256 github_attestations:plumlang/plumlang/.github/workflows/release.yml cosign
+pnpm/pnpm|github_attestations:pnpm/pnpm/.github/workflows/release.yml
+po3rin/github_link_creator|checksum:sha256
+pomdtr/sunbeam|checksum:sha256
+ponkio-o/ec2x|checksum:sha256
+postfinance/topf|checksum:sha256
+praetorian-inc/gokart|checksum:sha256
+pranshuparmar/witr|checksum:sha256
+pratyay360/ensor|checksum:sha256
+pre-commit/pre-commit|checksum:sha256
+pressly/goose|checksum:sha256
+princjef/gomarkdoc|checksum:sha256
+project-copacetic/copacetic|checksum:sha256
+project-zot/zot|checksum:sha256
+projectcalico/calico/calicoctl|checksum:sha256
+projectdiscovery/httpx|checksum:sha256
+projectdiscovery/katana|checksum:sha256
+projectdiscovery/naabu|checksum:sha256
+projectdiscovery/nuclei|checksum:sha256
+projectdiscovery/pdtm|checksum:sha256
+projectdiscovery/proxify|checksum:sha256
+projectdiscovery/subfinder|checksum:sha256
+projectdiscovery/tlsx|checksum:sha256
+prometheus/alertmanager|checksum:sha256
+prometheus/prom2json|checksum:sha256
+prometheus/prometheus|checksum:sha256
+prometheus/promlens|checksum:sha256
+protonpass/pass-cli|checksum:sha256
+pseudomuto/protoc-gen-doc|checksum:sha256
+pulumi/esc|checksum:sha256
+pulumi/kubespy|checksum:sha256
+pulumi/pulumi|checksum:sha256 cosign
+purpleclay/dns53|checksum:sha256
+pyama86/pachanger|checksum:sha256
+qpdf/qpdf|checksum:sha256 cosign
+quantumsheep/sshs|checksum:sha256
+quarkslab/kdigger|checksum:sha256
+quarto-dev/quarto-cli|checksum:sha256
+quarylabs/sqruff|checksum:sha256 github_attestations:quarylabs/sqruff/.github/workflows/release.yml
+rafaelespinoza/godfish|checksum:sha256 cosign
+rajatjindal/krew-release-bot|checksum:sha256
+rajatjindal/kubectl-whoami|checksum:sha256
+rancher-archives/rke|checksum:sha256
+rancher/cli|checksum:sha256
+rancher/kim|checksum:sha256
+raviqqe/muffet|checksum:sha256
+rclone/rclone|checksum:sha256
+re-taro/tsmcp|checksum:sha256
+redhat-developer/odo|checksum:sha256
+redhat-et/ripwire|checksum:sha256
+redhat.com/openshift-install|checksum:sha256
+redpanda-data/connect|checksum:sha256
+redpanda-data/redpanda|checksum:sha256
+regclient/regclient/regbot|cosign
+regclient/regclient/regctl|cosign
+regclient/regclient/regsync|cosign
+relusc/hclconv|checksum:sha256
+remoteoss/dexter|checksum:sha256
+replicatedhq/kots|checksum:sha256
+replicatedhq/outdated|checksum:sha256
+reproducible-containers/diffoci|checksum:sha256
+reproio/terraform-j2md|checksum:sha256
+rest-sh/restish|checksum:sha256
+restic/restic|checksum:sha256
+reteps/dockerfmt|checksum:md5
+reviewdog/nightly|checksum:sha256
+reviewdog/reviewdog|checksum:sha256
+revive-lint/revive|checksum:sha256
+reylosql/reylo|checksum:sha256
+rhysd/actionlint|checksum:sha256 github_attestations:rhysd/actionlint/.github/workflows/release.yaml
+rhysd/vim-startuptime|checksum:sha256
+ricoberger/grafana-kubernetes-plugin|github_attestations:ricoberger/grafana-kubernetes-plugin/.github/workflows/release.yml
+robinovitch61/kl|checksum:sha256
+robosled/robosled|checksum:sha256
+robscott/kube-capacity|checksum:sha256
+rogerwelin/cassowary|checksum:sha256
+rogerwelin/cfnctl|checksum:sha256
+roie/ovw|checksum:sha256
+rootless-containers/rootlesskit|checksum:sha256 github_attestations:rootless-containers/rootlesskit/.github/workflows/release.yaml
+rootless-containers/slirp4netns|checksum:sha256 github_attestations:rootless-containers/slirp4netns/.github/workflows/release.yaml
+rs/curlie|checksum:sha256
+rtk-ai/rtk|checksum:sha256
+runatlantis/atlantis|checksum:sha256
+runkids/skillshare|checksum:sha256
+runmedev/runme|checksum:sha256
+runs-on/cli|checksum:sha256
+runxhq/runx|checksum:sha256 github_attestations:runxhq/runx/.github/workflows/release.yml
+russellbanks/Komac|checksum:sha256
+rust-cross/cargo-zigbuild|checksum:sha256
+rust-lang/rustup|checksum:sha256
+rustic-rs/rustic|checksum:sha256
+rvben/rumdl|checksum:sha256 github_attestations:rvben/rumdl/.github/workflows/release.yml
+ryane/kfilt|checksum:sha256
+ryodocx/kube-credential-cache|checksum:sha256
+s0md3v/Smap|checksum:sha256
+s0undt3ch/ToolR|checksum:sha256 github_attestations
+sachaos/todoist|checksum:sha256
+sachaos/toggl|checksum:sha256
+sachaos/viddy|checksum:sha256
+sacloud/usacloud|checksum:sha256
+salesforce/reactive-grpc/protoc-gen-reactor-grpc|checksum:sha1
+samvallad33/vestige|checksum:sha256
+samwho/spacer|checksum:sha256
+santhosh-tekuri/jsonschema|checksum:md5
+santosr2/TerraTidy|checksum:sha256 github_attestations:santosr2/TerraTidy/.github/workflows/release.yml cosign
+satococoa/wtp|checksum:sha256
+sattyamjjain/agent-audit-kit|checksum:sha256 github_attestations:sattyamjjain/agent-audit-kit/.github/workflows/build-and-attest.yml cosign
+saucelabs/forwarder|checksum:sha256
+sayanarijit/xplr|checksum:sha256
+scaleway/scaleway-cli|checksum:sha256
+scenarigo/scenarigo|checksum:sha256
+schollz/croc|checksum:sha256
+sderosiaux/launchdeck|checksum:sha256
+sdslabs/gasper|checksum:md5
+secretlint/secretlint|checksum:sha256
+securego/gosec|checksum:sha256 cosign
+segmentio/chamber|checksum:sha256
+segmentio/golines|checksum:sha256
+sethvargo/ratchet|checksum:sha512 github_attestations:sethvargo/ratchet/.github/workflows/release.yml
+sharkdp/fd|github_attestations:sharkdp/fd/.github/workflows/CICD.yml
+sheepla/fzwiki|checksum:sha256
+sheepla/gofind|checksum:sha256
+sheepla/longgopher|checksum:sha256
+sheepla/pingu|checksum:sha256
+sheepla/qiitaz|checksum:sha256
+sheepla/srss|checksum:sha256
+shihanng/tfvar|checksum:sha256
+shinagawa-web/gomarklint|checksum:sha256
+shini4i/argo-compare|checksum:sha256
+sho-hata/tparagen|checksum:sha256
+sholdee/crd-schema-publisher|checksum:sha256 github_attestations:sholdee/crd-schema-publisher/.github/workflows/release.yaml cosign
+showwin/speedtest-go|checksum:sha256
+shuntman/shuntman|checksum:sha256
+sibprogrammer/xq|checksum:sha256
+siderolabs/conform|checksum:sha512
+siderolabs/omni/omni|checksum:sha256
+siderolabs/omni/omnictl|checksum:sha256
+siderolabs/talos|checksum:sha512 cosign
+siderolabs/theila|checksum:sha256
+sigstore/cosign|checksum:sha256 cosign
+sigstore/gitsign|checksum:sha256 cosign
+sigstore/rekor|checksum:sha256 cosign
+simeji/jid|checksum:sha256
+simonwhitaker/gibo|checksum:sha256
+sinelaw/fresh|checksum:sha256
+sirrend/terrap-cli|checksum:sha256
+sivchari/ccowl|checksum:sha256
+sivchari/gopls-lazy|checksum:sha256
+six-ddc/plow|checksum:sha256
+sj14/kubedump|checksum:sha256
+skaji/relocatable-perl|github_attestations:skaji/relocatable-perl/.github/workflows/ci.yml
+skanehira/rtty|checksum:sha256
+skanehira/slack-reminder|checksum:sha256
+skanehira/tson|checksum:sha256
+skeema/skeema|checksum:sha256
+skim-rs/skim|checksum:sha256
+skyhook-io/radar|checksum:sha256
+sl1pm4t/k2tf|checksum:sha256
+slok/agebox|checksum:sha256
+slok/sloth|checksum:sha256
+smallstep/certificates|checksum:sha256 cosign
+smallstep/cli|checksum:sha256 cosign
+smithy-lang/smithy|checksum:sha256
+smol-machines/smolvm|checksum:sha256
+smtg-ai/claude-squad|checksum:sha256
+snowops-oss/snowopslabs|checksum:sha256 cosign
+snyk/cli|checksum:sha256
+snyk/driftctl|checksum:sha256
+snyk/parlay|checksum:sha256
+so-dang-cool/sigi|checksum:sha256
+soh335/shukujitsu|checksum:sha256
+solarwinds/swo-cli|checksum:sha256
+sonatype-nexus-community/nancy|checksum:sha256
+sorenisanerd/gotty|checksum:sha256
+sourcegraph/src-cli|checksum:sha256
+spacelift-io/spacectl|checksum:sha256
+speakeasy-api/speakeasy|checksum:sha256
+specstoryai/getspecstory|checksum:sha256
+spinel-coop/rv|checksum:sha256 github_attestations:spinel-coop/rv/.github/workflows/release.yml
+spinframework/spin|checksum:sha256
+sqls-server/sqls|checksum:sha256
+srevinsaju/togomak|checksum:sha256
+srl-labs/containerlab|checksum:sha256
+stacklok/frizbee|checksum:sha256
+stackrox/kube-linter|cosign
+stackrox/stackrox/roxctl|checksum:sha256
+starship/starship|checksum:sha256
+static-web-server/static-web-server|checksum:sha1
+stefanprodan/timoni|checksum:sha256 github_attestations:stefanprodan/timoni/.github/workflows/release.yaml
+stepchowfun/docuum|checksum:sha256
+stern/stern|checksum:sha256
+sters/diffnest|checksum:sha256
+stripe/stripe-cli|checksum:sha256
+sudorandom/fauxrpc|checksum:sha256
+sunny0826/kubecm|checksum:sha256
+sunny0826/kubectl-pod-lens|checksum:sha256
+supabase/cli|checksum:sha256 github_attestations:supabase/cli/.github/workflows/release-shared.yml
+superbrothers/ksort|checksum:sha256
+superfly/flyctl|checksum:sha256
+superradcompany/microsandbox|checksum:sha256
+suzuki-shunsuke/akoi|checksum:sha256
+suzuki-shunsuke/asciinema-trim|checksum:sha256
+suzuki-shunsuke/ci-info|checksum:sha256 github_attestations:suzuki-shunsuke/go-release-workflow/.github/workflows/release.yaml cosign
+suzuki-shunsuke/circleci-config-merge|checksum:sha256
+suzuki-shunsuke/cmdx|checksum:sha256 github_attestations:suzuki-shunsuke/go-release-workflow/.github/workflows/release.yaml cosign
+suzuki-shunsuke/dd-time|checksum:sha256
+suzuki-shunsuke/deny-self-approve|checksum:sha256
+suzuki-shunsuke/disable-checkout-persist-credentials|checksum:sha256 cosign
+suzuki-shunsuke/discussion-slack-notifier|checksum:sha256
+suzuki-shunsuke/docfresh|checksum:sha256 github_attestations:suzuki-shunsuke/go-release-workflow/.github/workflows/release.yaml cosign
+suzuki-shunsuke/durl|checksum:sha256
+suzuki-shunsuke/ghalint|checksum:sha256 cosign
+suzuki-shunsuke/ghaperf|checksum:sha256 cosign
+suzuki-shunsuke/ghatm|checksum:sha256 cosign
+suzuki-shunsuke/ghcp|checksum:sha256 github_attestations:suzuki-shunsuke/go-release-workflow/.github/workflows/release.yaml cosign
+suzuki-shunsuke/ghd2i|checksum:sha256
+suzuki-shunsuke/ghir|checksum:sha256 github_attestations:suzuki-shunsuke/go-release-workflow/.github/workflows/release.yaml cosign
+suzuki-shunsuke/ghomfc|checksum:sha256 cosign
+suzuki-shunsuke/ghproj|checksum:sha256 cosign
+suzuki-shunsuke/ghtkn|checksum:sha256 github_attestations:suzuki-shunsuke/go-release-workflow/.github/workflows/release.yaml cosign
+suzuki-shunsuke/git-rm-branch|checksum:sha256
+suzuki-shunsuke/github-comment|checksum:sha256 cosign
+suzuki-shunsuke/langcheck|checksum:sha256 github_attestations:suzuki-shunsuke/go-release-workflow/.github/workflows/release.yaml cosign
+suzuki-shunsuke/matchfile|checksum:sha256
+suzuki-shunsuke/migrate-urfave-cli-v3|checksum:sha256
+suzuki-shunsuke/mkghtag|checksum:sha256 github_attestations:suzuki-shunsuke/go-release-workflow/.github/workflows/release.yaml cosign
+suzuki-shunsuke/nllint|checksum:sha256 cosign
+suzuki-shunsuke/pinact|checksum:sha256 github_attestations:suzuki-shunsuke/go-release-workflow/.github/workflows/release.yaml cosign
+suzuki-shunsuke/renovate-issue-action|checksum:sha256
+suzuki-shunsuke/rgo|checksum:sha256 github_attestations:suzuki-shunsuke/go-release-workflow/.github/workflows/release.yaml cosign
+suzuki-shunsuke/sort-issue-template|checksum:sha256 cosign
+suzuki-shunsuke/tfaction-go|checksum:sha256
+suzuki-shunsuke/tfcmt|checksum:sha256 github_attestations:suzuki-shunsuke/go-release-workflow/.github/workflows/release.yaml cosign
+suzuki-shunsuke/tfmv|checksum:sha256 cosign
+suzuki-shunsuke/tfpal|checksum:sha256 github_attestations:suzuki-shunsuke/go-release-workflow/.github/workflows/release.yaml cosign
+suzuki-shunsuke/tfprovidercheck|checksum:sha256 cosign
+suzuki-shunsuke/tfrstate|checksum:sha256 cosign
+suzuki-shunsuke/yaml2json|checksum:sha256
+suzuki-shunsuke/yodoc|checksum:sha256
+swaggo/swag|checksum:sha256
+swanysimon/mdlint|checksum:sha256
+sylwit/terraform-cleaner|checksum:sha256
+syncthing/syncthing|github_attestations:syncthing/syncthing/.github/workflows/build-syncthing.yaml
+syntax-sh/lexicon-releases|checksum:sha256 github_attestations:syntax-sh/lexicon-releases/.github/workflows/attest.yml
+sysdiglabs/kube-psp-advisor|checksum:sha256
+syumai/sbx|checksum:sha256
+t-kikuc/ecstop|checksum:sha256
+taiki-e/cargo-llvm-cov|github_attestations
+tailor-platform/patterner|checksum:sha256
+tailor-platform/tailorctl|checksum:sha256
+tailscale/tailcat|checksum:sha256
+tailwindlabs/tailwindcss|checksum:sha256
+tak848/ccgate|checksum:sha256
+takaishi/awscost|checksum:sha256
+takaishi/tfclean|checksum:sha256
+takaishi/tfdiff|checksum:sha256
+takaishi/tftargets|checksum:sha256
+takumin/gjson|checksum:sha256
+takumin/gyaml|checksum:sha256
+takumin/passt-bin|checksum:sha256 github_attestations:takumin/passt-bin/.github/workflows/wc-sign.yml cosign
+takumin/qemu-bin|checksum:sha256 github_attestations:takumin/qemu-bin/.github/workflows/wc-sign.yml cosign
+takumin/zizmor-bin|checksum:sha256 github_attestations:takumin/zizmor-bin/.github/workflows/wc-sign.yml
+taskctl/taskctl|checksum:sha256
+tassiovirginio/try-rs|checksum:sha256
+tattoy-org/tattoy|checksum:sha256
+tcnksm/ghr|github_attestations:tcnksm/ghr/.github/workflows/release-build.yaml
+tdewolff/minify|checksum:sha256
+tealdeer-rs/tealdeer|checksum:sha256
+technicalpickles/envsense|checksum:sha256 cosign
+tedilabs/ota|checksum:sha256
+tedilabs/terrafin|checksum:sha256
+tedilabs/tfvault|checksum:sha256
+tektoncd/cli|checksum:sha256
+tektoncd/pipelines-as-code|checksum:sha256
+teler-sh/teler|checksum:sha256
+tellerops/teller|checksum:sha256
+temporalio/cli|checksum:sha256
+temporalio/tctl|checksum:sha256
+temporalio/temporal|checksum:sha256
+tenable/terrascan|checksum:sha256
+termkit/gama|checksum:sha256
+terraform-docs/terraform-docs|checksum:sha256
+terraform-linters/tflint|checksum:sha256 github_attestations:terraform-linters/tflint/.github/workflows/release.yml
+terramate-io/terramate|checksum:sha256
+terraprovider/statebridge|checksum:sha256 github_attestations:terraprovider/statebridge/.github/workflows/release.yml cosign
+terratags/terratags|checksum:sha256
+textfuel/lazyjira|checksum:sha256
+tfmigrator/cli|checksum:sha256
+thanos-io/thanos|checksum:sha256
+thazelart/terraform-validator|checksum:sha256
+theseus-rs/postgresql-binaries|checksum:sha256 github_attestations:theseus-rs/postgresql-binaries/.github/workflows/build.yml
+thestormforge/optimize-controller|checksum:sha256
+theupdateframework/go-tuf/tuf|checksum:sha256
+theupdateframework/go-tuf/tuf-client|checksum:sha256
+theurichde/go-aws-sso|checksum:sha256
+thomasschafer/scooter|checksum:sha512
+thought-machine/please|checksum:sha256
+tilt-dev/ctlptl|checksum:sha256
+tilt-dev/tilt|checksum:sha256
+timdp/lwc|checksum:sha256
+timmo001/kestrel|checksum:sha256 github_attestations:timmo001/kestrel/.github/workflows/desktop.yml cosign
+timmo001/system-bridge|github_attestations:timmo001/system-bridge/.github/workflows/build-and-package-application.yml
+tiny-earth-moon/outskirts|checksum:sha256 github_attestations:tiny-earth-moon/outskirts/.github/workflows/bottle.yml
+tkuchiki/alp|checksum:sha256
+tkuchiki/slp|checksum:sha256
+tldr-pages/tlrc|github_attestations:tldr-pages/tlrc/.github/workflows/build-release.yml
+tmccombs/hcl2json|checksum:sha256
+tmknom/actdocs|checksum:sha256 github_attestations:tmknom/release-workflows/.github/workflows/go.yml
+tofuutils/tenv|checksum:sha256
+tohjustin/kube-lineage|checksum:sha256
+tombi-toml/tombi|github_attestations:tombi-toml/tombi/.github/workflows/release_cli_vscode.yml
+tomohiro/gyazo-cli|checksum:sha256
+tontinton/maki|checksum:sha256
+topgrade-rs/topgrade|github_attestations:topgrade-rs/topgrade/.github/workflows/create_release_assets.yml
+toshimaru/nyan|checksum:sha256
+traefik/yaegi|checksum:sha256
+transcend-io/terragrunt-atlantis-config|checksum:sha256
+traviswt/gke-auth-plugin|checksum:sha256
+tree-sitter/tree-sitter|github_attestations:tree-sitter/tree-sitter/.github/workflows/release.yml
+truffleruby/truffleruby/community-native|checksum:sha256
+truffleruby/truffleruby/oracle-native|checksum:sha256
+trufflesecurity/driftwood|checksum:sha256
+trufflesecurity/trufflehog|checksum:sha256
+trzsz/trzsz-go|checksum:sha256
+trzsz/trzsz-ssh|checksum:sha256
+trzsz/tsshd|checksum:sha256
+tsenart/vegeta|checksum:sha256
+tuist/tuist|checksum:sha256
+turbot/flowpipe|checksum:sha256
+turbot/powerpipe|checksum:sha256
+turbot/steampipe|checksum:sha256
+turbot/tailpipe|checksum:sha256
+tursodatabase/turso-cli|checksum:sha256
+twitchdev/twitch-cli|checksum:sha256
+twpayne/chezmoi|checksum:sha256 cosign
+txn2/kubefwd|checksum:sha256 github_attestations:txn2/kubefwd/.github/workflows/release.yml cosign
+ubugeeei-prod/vize|cosign
+umlx5h/gtrash|checksum:sha256
+undistro/marvin|checksum:sha256
+unikraft-cloud/cli|checksum:sha256
+unikraft/kraftkit|checksum:sha256
+updatecli/updatecli|checksum:sha256 github_attestations:updatecli/updatecli/.github/workflows/release.yaml cosign
+uptrace/uptrace|checksum:sha256
+utkuozdemir/pv-migrate|checksum:sha256 github_attestations:utkuozdemir/pv-migrate/.github/workflows/release.yml cosign
+uutils/sed|checksum:sha256
+uw-labs/strongbox|checksum:sha256
+vale-cli/vale|checksum:sha256
+valkey-io/valkey|checksum:sha256
+vburenin/ifacemaker|checksum:sha256
+vectordotdev/vector|checksum:sha256
+vektra/mockery|checksum:sha256
+velero-io/velero|checksum:sha256
+vercel-labs/agent-desktop|checksum:sha256 github_attestations:vercel-labs/agent-desktop/.github/workflows/release.yml
+version-fox/vfox|checksum:sha256 cosign
+versity/versitygw|checksum:sha256
+viaduct-ai/kustomize-sops|checksum:sha256
+visma-prodsec/confused|checksum:sha256
+vladimirvivien/ktop|checksum:sha256
+vmware-archive/octant|checksum:sha256
+vmware/govmomi/govc|checksum:sha1
+vmware/govmomi/vcsim|checksum:sha256
+vshulcz/deja-vu|checksum:sha256 github_attestations:vshulcz/deja-vu/.github/workflows/release.yml cosign
+wader/fq|checksum:sha256
+wagoodman/dive|checksum:sha256
+wait4x/wait4x|checksum:sha256
+wakatara/harsh|checksum:sha256
+wakatime/wakatime-cli|checksum:sha256
+wasilibs/go-yamllint|checksum:sha256 github_attestations
+wasmCloud/wasmCloud/wash|github_attestations:wasmCloud/wasmCloud/.github/workflows/wash.yml cosign
+watchexec/cargo-watch|checksum:sha512 minisign:RWRxgTERVHnagvTTKlALKHIBLnPb5hHU2BcX6fe/MDXLSXvKu70Lft0b
+watchexec/watchexec|checksum:sha512
+weaviate/weaviate|checksum:md5
+whalebrew/whalebrew|checksum:md5
+whereisdw/ward|checksum:sha256
+whisper-sec/whisper-cli|checksum:sha256
+winebarrel/cronplan/cronmatch|checksum:sha256
+winebarrel/cronplan/cronplan|checksum:sha256
+winebarrel/cronplan/cronviz|checksum:sha256
+woodpecker-ci/woodpecker/woodpecker-cli|checksum:sha256
+wtfutil/wtf|checksum:sha256
+x-motemen/ghq|checksum:sha1 github_attestations:x-motemen/ghq/.github/workflows/release-build.yaml
+xataio/pgroll|checksum:sha256
+xeol-io/xeol|checksum:sha256
+xiecat/fofax|checksum:sha256
+xwjdsh/manssh|checksum:sha256
+yamafaktory/jql|checksum:sha256
+yannh/kubeconform|checksum:sha256
+yashikota/exiftool-go|checksum:sha256
+yashikota/tlc-static|checksum:sha256
+yassinebenaid/bunster|checksum:sha256
+yassinebridi/serpl|checksum:sha256
+ycd/dstp|checksum:sha256
+yhay81/sqrail|checksum:sha256 github_attestations:yhay81/sqrail/.github/workflows/release.yml
+yinheli/sshw|checksum:sha256
+yitsushi/totp-cli|checksum:md5
+ymmt2005/pbschema-lens|checksum:sha256
+ymtdzzz/otel-tui|checksum:sha256
+ynqa/jnv|checksum:sha256
+ynqa/vy|checksum:sha256
+yoheimuta/protolint|checksum:sha256
+yonahd/kor|checksum:sha256
+yorukot/superfile|checksum:sha256
+yudai/gotty|checksum:sha256
+yukiarrr/ecsk|checksum:sha256
+yumafuu/s1m|checksum:sha256
+yuuki/tcpulse|checksum:sha256 github_attestations:yuuki/tcpulse/.github/workflows/release.yml
+yuyaban/gitlab-comment|checksum:sha256
+yvgude/lean-ctx|checksum:sha256 github_attestations:yvgude/lean-ctx/.github/workflows/release.yml
+zaghaghi/openapi-tui|checksum:sha256
+zaquestion/lab|checksum:sha256
+zarf-dev/zarf|checksum:sha256
+zegl/kube-score|checksum:sha256
+ziglang/zig|minisign:RWSGOq2NVecA2UPNdBUZykf1CCb147pkmdtYxgb3Ti+JO/wCYvhbAb/U
+zigtools/zls|minisign:RWR+9B91GBZ0zOjh6Lr17+zKf5BoSuFvrx2xSeDE57uIYvnKBGmMjOex
+zitadel/zitadel|checksum:sha256
+zix99/rare|checksum:sha256
+zizmorcore/zizmor|github_attestations:zizmorcore/zizmor/.github/workflows/release-binaries.yml
+zmap/zlint|checksum:sha256
+zmwangx/ets|checksum:sha256
+zwasm/zwasm|checksum:sha256 github_attestations:zwasm/zwasm/.github/workflows/release.yml
+"""
+
+priv const TOOL_DEFAULTS: str = """
+7zip:aqua:ip7z/7zip|{"symlink_bins":"true"}
+amp:npm:@ampcode/cli|{"allow_builds":["@ampcode/cli"]}
+android-cli:http:android-cli|{"bin":"android","platforms":{"linux-arm64":{"checksum_url":"https://dl.google.com/android/cli/{{ version }}/linux_arm64/android.sha256","url":"https://dl.google.com/android/cli/{{ version }}/linux_arm64/android"},"linux-x64":{"checksum_url":"https://dl.google.com/android/cli/{{ version }}/linux_x86_64/android.sha256","url":"https://dl.google.com/android/cli/{{ version }}/linux_x86_64/android"},"macos-arm64":{"checksum_url":"https://dl.google.com/android/cli/{{ version }}/darwin_arm64/android.sha256","url":"https://dl.google.com/android/cli/{{ version }}/darwin_arm64/android"},"macos-x64":{"checksum_url":"https://dl.google.com/android/cli/{{ version }}/darwin_x86_64/android.sha256","url":"https://dl.google.com/android/cli/{{ version }}/darwin_x86_64/android"},"windows-arm64":{"bin":"android.exe","checksum_url":"https://dl.google.com/android/cli/{{ version }}/windows_x86_64/android.exe.sha256","url":"https://dl.google.com/android/cli/{{ version }}/windows_x86_64/android.exe"},"windows-x64":{"bin":"android.exe","checksum_url":"https://dl.google.com/android/cli/{{ version }}/windows_x86_64/android.exe.sha256","url":"https://dl.google.com/android/cli/{{ version }}/windows_x86_64/android.exe"}},"version_date_expr":"[[versions[0], replace(trim(split(split(body, \\"Date: \\")[1], \\"\\\\n\\")[0]), \\"UTC\\", \\"GMT\\")]]","version_date_url":"https://dl.google.com/android/cli/latest/debian/dists/stable/Release","version_list_url":"https://dl.google.com/android/cli/latest/debian/dists/stable/main/binary-amd64/Packages","version_regex":"(?m)^Version: (\\\\S+)$$"}
+ansible:pypi:ansible|{"expose":["ansible-core"]}
+arbitre:packslip:github.com/jdx/arbitre|{"identity_prefix":"https://github.com/jdx/arbitre/.github/workflows/release-v3.yaml@","issuer":"https://token.actions.githubusercontent.com"}
+aube:packslip:github.com/aubepkg/aube|{"workflow":["release-plz.yml@refs/heads/main","release.yml@refs/heads/main"]}
+aws-amplify:github:aws-amplify/amplify-cli|{"rename_exe":"amplify"}
+aws-cli:aqua:aws/aws-cli|{"platforms":{"windows-arm64":{"bin_path":"Amazon/AWSCLIV2","url":"https://awscli.amazonaws.com/AWSCLIV2-{{ version }}.msi"},"windows-x64":{"bin_path":"Amazon/AWSCLIV2","url":"https://awscli.amazonaws.com/AWSCLIV2-{{ version }}.msi"}},"symlink_bins":"true"}
+aws-sam:aqua:aws/aws-sam-cli|{"symlink_bins":"true"}
+awscli-local:pypi:awscli-local|{"extras":"ver1"}
+azure:pypi:azure-cli|{"dependency_prereleases":"allow","with":["pip"]}
+bibtex-tidy:npm:bibtex-tidy|{"allow_low_downloads":true}
+bitwarden-secrets-manager:github:bitwarden/sdk|{"version_prefix":"bws-v"}
+broot:github:canop/broot|{"bin_path":"{{ arch(x64=\\"x86_64\\", arm64=\\"aarch64\\") }}-{{ os(macos=\\"apple-darwin\\", linux=\\"unknown-linux-gnu\\", windows=\\"pc-windows-gnu\\") }}"}
+buck2:aqua:facebook/buck2|{"prerelease":true}
+buck2:github:facebook/buck2|{"bin":"buck2","prerelease":true}
+c3c:github:c3lang/c3c|{"platforms":{"linux-x64":{"asset_pattern":"c3-linux.tar.gz"},"macos-arm64":{"asset_pattern":"c3-macos.zip"},"windows-x64":{"asset_pattern":"c3-windows.zip"}}}
+ccache:github:ccache/ccache|{"filter_bins":["ccache"],"platforms":{"windows-arm64":{"filter_bins":["ccache.exe"]},"windows-x64":{"filter_bins":["ccache.exe"]}}}
+claude:http:claude|{"bin":"claude","checksum_expr":"\\"sha256:\\" + fromJSON(body).platforms[(os == \\"macos\\" ? \\"darwin\\" : (os == \\"windows\\" ? \\"win32\\" : \\"linux\\")) + \\"-\\" + arch].checksum","checksum_url":"https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/{{ version }}/manifest.json","platforms":{"windows-x64":{"bin":"claude.exe","url":"https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/{{ version }}/win32-x64/claude.exe"}},"url":"https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/{{ version }}/{{ os(macos=\\"darwin\\") }}-{{ arch() }}/claude","version_list_url":"https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/latest"}
+cloc:github:AlDanial/cloc|{"bin":"cloc","platforms":{"linux-arm64":{"asset_pattern":"cloc-{{ version }}.pl"},"linux-x64":{"asset_pattern":"cloc-{{ version }}.pl"},"macos-arm64":{"asset_pattern":"cloc-{{ version }}.pl"},"macos-x64":{"asset_pattern":"cloc-{{ version }}.pl"},"windows-x64":{"asset_pattern":"cloc-{{ version }}.exe"}}}
+clusterawsadm:github:kubernetes-sigs/cluster-api-provider-aws|{"asset_pattern":"clusterawsadm-{darwin_os}-{amd64_arch}","bin":"clusterawsadm"}
+codebuff:npm:codebuff|{"allow_builds":["codebuff"]}
+codeql:github:github/codeql-cli-binaries|{"bin_path":"codeql","platforms":{"linux-x64":{"asset_pattern":"codeql-linux64.zip"},"macos-arm64":{"asset_pattern":"codeql-osx64.zip"},"macos-x64":{"asset_pattern":"codeql-osx64.zip"},"windows-x64":{"asset_pattern":"codeql-win64.zip"}}}
+communique:packslip:github.com/jdx/communique|{"workflow":"release.yml@refs/heads/main"}
+conform:aqua:siderolabs/conform|{"prerelease":true}
+cursor-agent:http:cursor-agent|{"bin_path":"dist-package","filter_bins":["cursor-agent"],"strip_components":0,"url":"https://downloads.cursor.com/lab/{{ version }}/{{ os(macos=\\"darwin\\") }}/{{ arch(x64=\\"x64\\", arm64=\\"arm64\\") }}/agent-cli-package.tar.gz","version_date_expr":"map(versions, { [#, replace(#[:10], \\".\\", \\"-\\")] })","version_list_url":"https://cursor.com/install","version_regex":"downloads\\\\.cursor\\\\.com/lab/([0-9]{4}\\\\.[0-9]{2}\\\\.[0-9]{2}-[0-9a-f]+)/"}
+d2:github:terrastruct/d2|{"strip_components":"1"}
+dagu:packslip:github.com/dagucloud/dagu|{"workflow":"release.yaml"}
+danger-swift:spm:danger/swift|{"artifactbundle":false,"install_command":"sh -c 'if [ \\"$$(uname -s)\\" = Darwin ]; then swift_bin=\\"$$(xcrun --find swift)\\" || exit; export PATH=\\"$${swift_bin%/*}:$$PATH\\"; fi; make install PREFIX=\\"$$MISE_TOOL_INSTALL_PATH\\"'"}
+dart:http:dart|{"checksum_url":"https://storage.googleapis.com/dart-archive/channels/stable/release/{{ version }}/sdk/dartsdk-{{ os() }}-{{ arch() }}-release.zip.sha256sum","url":"https://storage.googleapis.com/dart-archive/channels/stable/release/{{ version }}/sdk/dartsdk-{{ os() }}-{{ arch() }}-release.zip","version_date_expr":"map(flatten(map(bodies, { fromJSON(#).items })), { [split(#.name, \\"/\\")[3], #.timeCreated] })","version_date_next_expr":"fromJSON(body).nextPageToken != nil ? split(url, \\"&pageToken=\\")[0] + \\"&pageToken=\\" + fromJSON(body).nextPageToken : nil","version_date_url":"https://storage.googleapis.com/storage/v1/b/dart-archive/o?prefix=channels/stable/release/&matchGlob=**/VERSION&fields=items(name,timeCreated),nextPageToken","version_expr":"fromJSON(body).prefixes | filter({ # matches \\"^channels/stable/release/(\\\\\\\\d+\\\\\\\\.\\\\\\\\d+\\\\\\\\.\\\\\\\\d+)/$$\\" }) | map({split(#, \\"/\\")[3]}) | sortVersions()","version_list_url":"https://storage.googleapis.com/storage/v1/b/dart-archive/o?prefix=channels/stable/release/&delimiter=/"}
+daytona:github:daytonaio/daytona|{"asset_pattern":"daytona-{{ os(macos='darwin') }}-{{ arch(x64='amd64') }}{% if os() == 'windows' %}.exe{% endif %}","bin":"daytona","platforms":{"windows-arm64":{"bin":"daytona.exe"},"windows-x64":{"bin":"daytona.exe"}}}
+elixir-ls:aqua:elixir-lsp/elixir-ls|{"symlink_bins":"true"}
+elm:github:elm/compiler|{"bin":"elm"}
+figma-export:github:RedMadRobot/figma-export|{"bin_path":"Release"}
+flutter:http:flutter|{"checksum_expr":"\\"sha256:\\" + filter(fromJSON(body).releases, { #.archive endsWith filename })[0].sha256","platforms":{"linux-x64":{"checksum_url":"https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json","url":"https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_{{ version | trim_end(pat='-stable') }}-stable.tar.xz"},"macos-arm64":{"checksum_url":"https://storage.googleapis.com/flutter_infra_release/releases/releases_macos.json","url":"https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_{{ version | trim_end(pat='-stable') }}-stable.zip"},"macos-x64":{"checksum_url":"https://storage.googleapis.com/flutter_infra_release/releases/releases_macos.json","url":"https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_{{ version | trim_end(pat='-stable') }}-stable.zip"},"windows-x64":{"checksum_url":"https://storage.googleapis.com/flutter_infra_release/releases/releases_windows.json","url":"https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_{{ version | trim_end(pat='-stable') }}-stable.zip"}},"version_date_expr":"fromJSON(body).releases | filter({ #.channel == \\"stable\\" }) | map({ [replace(#.version, \\"-stable\\", \\"\\"), #.release_date] })","version_expr":"fromJSON(body).releases | filter({ #.channel == \\"stable\\" }) | map({ replace(#.version, \\"-stable\\", \\"\\") }) | sortVersions()","version_list_url":"https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json"}
+flyway:github:flyway/flyway|{"platforms":{"linux-x64":{"asset_pattern":"flyway-commandline-{{ version }}-linux-x64.tar.gz","bin_path":"flyway-{{ version }}"},"macos-arm64":{"asset_pattern":"flyway-commandline-{{ version }}-macosx-arm64.tar.gz","bin_path":"flyway-{{ version }}"},"macos-x64":{"asset_pattern":"flyway-commandline-{{ version }}-macosx-x64.tar.gz","bin_path":"flyway-{{ version }}"},"windows-x64":{"asset_pattern":"flyway-commandline-{{ version }}-windows-x64.zip","bin_path":"flyway-{{ version }}"}},"version_prefix":"flyway-"}
+fnox:packslip:github.com/jdx/fnox|{"workflow":"release.yml"}
+gemini-cli:npm:@google/gemini-cli|{"allow_builds":["@github/keytar","node-pty"]}
+ghorg:packslip:github.com/gabrie30/ghorg|{"workflow":"goreleaser.yml"}
+ghui:npm:@kitlangton/ghui|{"allow_low_downloads":true}
+git-lfs:aqua:git-lfs/git-lfs|{"symlink_bins":"true"}
+github-cli:aqua:cli/cli|{"symlink_bins":"true"}
+grok:http:grok|{"bin":"grok","platforms":{"windows-arm64":{"bin":"grok.exe","url":"{% if (version | split(pat=\\".\\") | first | int(default=0)) >= 2 %}https://storage.googleapis.com/grok-build-public-artifacts/cli/unified/agent-host-{{ version }}-windows-aarch64.exe.zst{% else %}https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-{{ version }}-windows-aarch64.exe{% endif %}"},"windows-x64":{"bin":"grok.exe","url":"{% if (version | split(pat=\\".\\") | first | int(default=0)) >= 2 %}https://storage.googleapis.com/grok-build-public-artifacts/cli/unified/agent-host-{{ version }}-windows-x86_64.exe.zst{% else %}https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-{{ version }}-windows-x86_64.exe{% endif %}"}},"url":"{% if (version | split(pat=\\".\\") | first | int(default=0)) >= 2 %}https://storage.googleapis.com/grok-build-public-artifacts/cli/unified/agent-host-{{ version }}-{{ os() }}-{{ arch(x64=\\"x86_64\\", arm64=\\"aarch64\\") }}.zst{% else %}https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-{{ version }}-{{ os() }}-{{ arch(x64=\\"x86_64\\", arm64=\\"aarch64\\") }}{% endif %}","version_list_url":"https://x.ai/cli/unified/latest"}
+gsudo:github:gerardog/gsudo|{"asset_pattern":"gsudo.portable.zip","bin_path":"{{ arch() }}"}
+helm-diff:github:databus23/helm-diff|{"bin":"diff","bin_path":"diff/bin","rename_exe":"helm-diff"}
+helmfile:packslip:github.com/helmfile/helmfile|{"workflow":"releaser.yaml"}
+hk:packslip:github.com/jdx/hk|{"workflow":"release.yml"}
+hunk:github:modem-dev/hunk|{"bin":"hunk"}
+ibmcloud:aqua:IBM-Cloud/ibm-cloud-cli-release|{"symlink_bins":"true"}
+infisical:github:Infisical/cli|{"asset_pattern":"cli_{{ version }}_{{ os(macos='darwin') }}_{{ arch(x64='amd64') }}.tar.gz"}
+jactionlint:packslip:github.com/jdx/jactionlint|{"workflow":"release.yaml"}
+jadx:github:skylot/jadx|{"asset_pattern":"jadx-{{ version }}.zip"}
+jdix:packslip:github.com/jdx/jdix|{"workflow":["release-plz.yml@refs/heads/main","release.yml@refs/heads/main"]}
+jouet:packslip:github.com/jdx/jouet|{"workflow":"release.yml@refs/heads/main"}
+jules:npm:@google/jules|{"allow_builds":["@google/jules"]}
+julia:http:julia|{"checksum_expr":"\\"sha256:\\" + filter(fromJSON(body)[version + \\"\\"].files, { #.url == url })[0].sha256","checksum_url":"https://julialang-s3.julialang.org/bin/versions.json","platforms":{"linux-arm64":{"url":"{% if version == \\"nightly\\" %}https://julialangnightlies-s3.julialang.org/bin/linux/aarch64/julia-latest-linuxaarch64.tar.gz{% else %}https://julialang-s3.julialang.org/bin/linux/aarch64/{{ (version | split(pat='.'))[0:2] | join(sep='.') }}/julia-{{ version }}-linux-aarch64.tar.gz{% endif %}"},"linux-x64":{"url":"{% if version == \\"nightly\\" %}https://julialangnightlies-s3.julialang.org/bin/linux/x64/julia-latest-linux64.tar.gz{% else %}https://julialang-s3.julialang.org/bin/linux/x64/{{ (version | split(pat='.'))[0:2] | join(sep='.') }}/julia-{{ version }}-linux-x86_64.tar.gz{% endif %}"},"macos-arm64":{"url":"{% if version == \\"nightly\\" %}https://julialangnightlies-s3.julialang.org/bin/mac/aarch64/julia-latest-macaarch64.tar.gz{% else %}https://julialang-s3.julialang.org/bin/mac/aarch64/{{ (version | split(pat='.'))[0:2] | join(sep='.') }}/julia-{{ version }}-macaarch64.tar.gz{% endif %}"},"macos-x64":{"url":"{% if version == \\"nightly\\" %}https://julialangnightlies-s3.julialang.org/bin/mac/x64/julia-latest-mac64.tar.gz{% else %}https://julialang-s3.julialang.org/bin/mac/x64/{{ (version | split(pat='.'))[0:2] | join(sep='.') }}/julia-{{ version }}-mac64.tar.gz{% endif %}"},"windows-x64":{"format":"zip","url":"{% if version == \\"nightly\\" %}https://julialangnightlies-s3.julialang.org/bin/winnt/x64/julia-latest-win64.zip{% else %}https://julialang-s3.julialang.org/bin/winnt/x64/{{ (version | split(pat='.'))[0:2] | join(sep='.') }}/julia-{{ version }}-win64.zip{% endif %}"}},"version_date_expr":"map(toPairs(fromJSON(body)), { [#[0], first(filter(#[1].files, { #[\\"last-modified\\"] != nil }))?.[\\"last-modified\\"] ?? \\"\\"] })","version_expr":"sortVersions(filter(keys(fromJSON(body)), { # matches \\"^\\\\\\\\d+\\\\\\\\.\\\\\\\\d+\\\\\\\\.\\\\\\\\d+(-[0-9A-Za-z\\\\\\\\.-]+)?$$\\" }))","version_list_url":"https://julialang-s3.julialang.org/bin/versions.json"}
+k3kcli:github:rancher/k3k|{"asset_pattern":"k3kcli-{darwin_os}-{amd64_arch}","bin":"k3k","version_prefix":"v"}
+kiro-cli:http:kiro-cli|{"bin_path":"kirocli/bin","checksum_expr":"let v = filter(fromJSON(body).versions, #.version == version)[0]; \\"sha256:\\" + filter(v.packages, url endsWith \\"/\\" + #.download)[0].sha256","checksum_url":"https://prod.download.cli.kiro.dev/stable/index.json","platforms":{"linux-arm64":{"url":"https://prod.download.cli.kiro.dev/stable/{{ version }}/kirocli-aarch64-linux-musl.tar.gz"},"linux-x64":{"url":"https://prod.download.cli.kiro.dev/stable/{{ version }}/kirocli-x86_64-linux-musl.tar.gz"},"macos-arm64":{"url":"https://prod.download.cli.kiro.dev/stable/{{ version }}/kirocli-universal-darwin.tar.gz"},"macos-x64":{"url":"https://prod.download.cli.kiro.dev/stable/{{ version }}/kirocli-universal-darwin.tar.gz"},"windows-arm64":{"bin_path":"LocalApp/Kiro-Cli","url":"https://prod.download.cli.kiro.dev/stable/{{ version }}/kiro-cli-x86_64-pc-windows-msvc.msi"},"windows-x64":{"bin_path":"LocalApp/Kiro-Cli","url":"https://prod.download.cli.kiro.dev/stable/{{ version }}/kiro-cli-x86_64-pc-windows-msvc.msi"}},"version_expr":"map(filter(fromJSON(body).versions, any(#.packages, #.download endsWith \\"/kirocli-universal-darwin.tar.gz\\")), #.version) | sortVersions()","version_list_url":"https://prod.download.cli.kiro.dev/stable/index.json"}
+kotlin-toolchain:http:kotlin-toolchain|{"bin":"kotlin","checksum_url":"https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/{{ version }}/kotlin-cli-{{ version }}-wrapper.sha256","platforms":{"windows-arm64":{"bin":"kotlin.bat","checksum_url":"https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/{{ version }}/kotlin-cli-{{ version }}-wrapper.bat.sha256","url":"https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/{{ version }}/kotlin-cli-{{ version }}-wrapper.bat"},"windows-x64":{"bin":"kotlin.bat","checksum_url":"https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/{{ version }}/kotlin-cli-{{ version }}-wrapper.bat.sha256","url":"https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/{{ version }}/kotlin-cli-{{ version }}-wrapper.bat"}},"url":"https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/{{ version }}/kotlin-cli-{{ version }}-wrapper","version_list_url":"https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/maven-metadata.xml","version_regex":"<version>(\\\\d+\\\\.\\\\d+\\\\.\\\\d+)</version>"}
+kotlin:github:JetBrains/kotlin|{"asset_pattern":"kotlin-compiler-*.zip","bin_path":"kotlinc/bin"}
+krew:aqua:kubernetes-sigs/krew|{"symlink_bins":"true"}
+lean:github:leanprover/lean4|{"platforms":{"linux-arm64":{"asset_pattern":"lean-*-linux_aarch64.tar.zst"},"linux-x64":{"asset_pattern":"lean-*-linux.tar.zst"},"macos-arm64":{"asset_pattern":"lean-*-darwin_aarch64.tar.zst"},"macos-x64":{"asset_pattern":"lean-*-darwin.tar.zst"},"windows-x64":{"asset_pattern":"lean-*-windows.tar.zst"}}}
+libsql-server:github:tursodatabase/libsql|{"version_prefix":"libsql-server-v"}
+lisette:github:ivov/lisette|{"version_prefix":"lisette-v"}
+llama.cpp:github:ggml-org/llama.cpp|{"prerelease":true,"version_prefix":"b"}
+magika:github:google/magika|{"version_prefix":"cli/v"}
+martin:github:maplibre/martin|{"platforms":{"linux-arm64":{"asset_pattern":"martin-aarch64-unknown-linux-musl.tar.gz"},"linux-x64":{"asset_pattern":"martin-x86_64-unknown-linux-musl.tar.gz"}},"version_prefix":"martin-v"}
+mdbook-linkcheck:github:Michael-F-Bryan/mdbook-linkcheck|{"bin":"mdbook-linkcheck"}
+mole:github:tw93/Mole|{"bin_path":".","filter_bins":["mo","mole"],"platforms":{"linux-arm64":{"asset_pattern":"mole-*-linux-aarch64.tar.gz"},"linux-x64":{"asset_pattern":"mole-*-linux-x86_64.tar.gz"}},"strip_components":1,"version_prefix":"V","version_regex":"^V\\\\d+\\\\.\\\\d+\\\\.\\\\d+-linux$$"}
+mr-boxington:packslip:github.com/jdx/mr-boxington|{"workflow":"release.yml@refs/heads/main"}
+muse:http:muse|{"bin":"muse","checksum_expr":"\\"sha256:\\" + fromJSON(body).artifacts[(arch == \\"x64\\" ? \\"x86\\" : \\"aarch64\\") + \\"_\\" + os].checksum","checksum_url":"https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version={{ version }}&file=manifest.json","platforms":{"windows-arm64":{"bin":"muse.exe","url":"https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version={{ version }}&file=muse-aarch64-windows.exe"},"windows-x64":{"bin":"muse.exe","url":"https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version={{ version }}&file=muse-x86-windows.exe"}},"url":"https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version={{ version }}&file=muse-{{ arch(x64=\\"x86\\", arm64=\\"aarch64\\") }}-{{ os() }}","version_json_path":".version","version_list_url":"https://api.meta.ai/muse-code/channels/muse-stable"}
+neo4j:http:neo4j|{"checksum_url":"https://dist.neo4j.org/neo4j-community-{{ version }}-unix.tar.gz.sha256","strip_components":"1","url":"https://dist.neo4j.org/neo4j-community-{{ version }}-unix.tar.gz","version_json_path":".response.docs[].v","version_list_url":"https://search.maven.org/solrsearch/select?q=g:org.neo4j+AND+a:neo4j&core=gav&rows=200&wt=json"}
+nim:http:nim|{"platforms":{"linux-arm64":{"checksum_url":"https://nim-lang.org/download/nim-{{ version }}-linux_arm64.tar.xz.sha256","url":"https://nim-lang.org/download/nim-{{ version }}-linux_arm64.tar.xz"},"linux-x64":{"checksum_url":"https://nim-lang.org/download/nim-{{ version }}-linux_x64.tar.xz.sha256","url":"https://nim-lang.org/download/nim-{{ version }}-linux_x64.tar.xz"},"macos-arm64":{"checksum_url":"https://nim-lang.org/download/nim-{{ version }}-macosx_arm64.tar.xz.sha256","url":"https://nim-lang.org/download/nim-{{ version }}-macosx_arm64.tar.xz"},"macos-x64":{"checksum_url":"https://nim-lang.org/download/nim-{{ version }}-macosx_x64.tar.xz.sha256","url":"https://nim-lang.org/download/nim-{{ version }}-macosx_x64.tar.xz"},"windows-arm64":{"checksum_url":"https://nim-lang.org/download/nim-{{ version }}_x64.zip.sha256","url":"https://nim-lang.org/download/nim-{{ version }}_x64.zip"},"windows-x64":{"checksum_url":"https://nim-lang.org/download/nim-{{ version }}_x64.zip.sha256","url":"https://nim-lang.org/download/nim-{{ version }}_x64.zip"}},"strip_components":1,"version_date_expr":"map(filter(split(body, \\"nightlies/releases/download/\\"), { # contains \\"/nim-\\" && # contains \\"-linux_x64.tar.xz\\" }), { [split(split(#, \\"/nim-\\")[1], \\"-linux_x64\\")[0], #[:10]] })","version_list_url":"https://nim-lang.org/install.html","version_regex":"nim-(\\\\d+\\\\.\\\\d+\\\\.\\\\d+)-linux_x64\\\\.tar\\\\.xz"}
+nomad-pack:http:nomad-pack|{"checksum_url":"https://releases.hashicorp.com/nomad-pack/{{ version }}/nomad-pack_{{ version }}_SHA256SUMS","url":"https://releases.hashicorp.com/nomad-pack/{{ version }}/nomad-pack_{{ version }}_{{ os(macos=\\"darwin\\") }}_{{ arch(x64=\\"amd64\\") }}.zip","version_date_expr":"map(flatten(map(bodies, { fromJSON(#) })), { [#.version, #.timestamp_created] })","version_date_next_expr":"len(fromJSON(body)) == 20 ? split(url, \\"&after=\\")[0] + \\"&after=\\" + last(fromJSON(body)).timestamp_created : nil","version_date_url":"https://api.releases.hashicorp.com/v1/releases/nomad-pack?limit=20","version_expr":"fromJSON(body).versions | keys() | sortVersions()","version_list_url":"https://releases.hashicorp.com/nomad-pack/index.json"}
+nub:npm:@nubjs/nub|{"allow_builds":["@nubjs/nub"]}
+nubr:npm:@nubjs/runner|{"allow_low_downloads":true}
+oc:http:oc|{"bin":"oc","checksum_url":"https://mirror.openshift.com/pub/openshift-v4/clients/ocp/{{ version }}/sha256sum.txt","platforms":{"linux-arm64":{"url":"https://mirror.openshift.com/pub/openshift-v4/clients/ocp/{{ version }}/openshift-client-linux-arm64.tar.gz"},"linux-x64":{"url":"https://mirror.openshift.com/pub/openshift-v4/clients/ocp/{{ version }}/openshift-client-linux.tar.gz"},"macos-arm64":{"url":"https://mirror.openshift.com/pub/openshift-v4/clients/ocp/{{ version }}/openshift-client-mac-arm64.tar.gz"},"macos-x64":{"url":"https://mirror.openshift.com/pub/openshift-v4/clients/ocp/{{ version }}/openshift-client-mac.tar.gz"},"windows-x64":{"url":"https://mirror.openshift.com/pub/openshift-v4/clients/ocp/{{ version }}/openshift-client-windows.zip"}},"version_expr":"sortVersions(versions)","version_list_url":"https://mirror.openshift.com/pub/openshift-v4/clients/ocp/","version_regex":"href=\\"(\\\\d+\\\\.\\\\d+\\\\.\\\\d+)/\\""}
+odin:github:odin-lang/Odin|{"platforms":{"windows-x64":{"bin_path":"dist"}}}
+oh-my-pi:github:can1357/oh-my-pi|{"rename_exe":"omp"}
+ols:github:DanielGavin/ols|{"rename_exe":{"odinfmt-*":"odinfmt","ols-*":"ols"}}
+opam:github:ocaml/opam|{"asset_pattern":"opam-*-{gnu_arch}-{os}"}
+opencode:github:anomalyco/opencode|{"version_prefix":"v"}
+opencode:npm:@opencode/cli|{"allow_builds":["@opencode/cli"]}
+openshift-install:http:openshift-install|{"bin":"openshift-install","checksum_url":"https://mirror.openshift.com/pub/openshift-v4/clients/ocp/{{ version }}/sha256sum.txt","platforms":{"linux-arm64":{"url":"https://mirror.openshift.com/pub/openshift-v4/clients/ocp/{{ version }}/openshift-install-linux-arm64-{{ version }}.tar.gz"},"linux-x64":{"url":"https://mirror.openshift.com/pub/openshift-v4/clients/ocp/{{ version }}/openshift-install-linux-{{ version }}.tar.gz"},"macos-arm64":{"url":"https://mirror.openshift.com/pub/openshift-v4/clients/ocp/{{ version }}/openshift-install-mac-arm64-{{ version }}.tar.gz"},"macos-x64":{"url":"https://mirror.openshift.com/pub/openshift-v4/clients/ocp/{{ version }}/openshift-install-mac-{{ version }}.tar.gz"}},"version_expr":"sortVersions(versions)","version_list_url":"https://mirror.openshift.com/pub/openshift-v4/clients/ocp/","version_regex":"href=\\"(\\\\d+\\\\.\\\\d+\\\\.\\\\d+)/\\""}
+orval:npm:orval|{"allow_builds":["esbuild"]}
+packslip:packslip:packslip.dev|{"identity_prefix":"https://github.com/jdx/packslip/.github/workflows/release.yml@","issuer":"https://token.actions.githubusercontent.com","list_identity_prefix":"https://github.com/jdx/packslip/.github/workflows/packslip-releases.yml@"}
+pitchfork:packslip:github.com/jdx/pitchfork|{"workflow":"release.yml@refs/heads/main"}
+podman:github:podman-container-tools/podman|{"rename_exe":"podman-remote"}
+porter:github:getporter/porter|{"asset_pattern":"porter-{{ os(macos='darwin') }}-{{ arch(x64='amd64') }}{% if os() == 'windows' %}.exe{% endif %}","bin":"porter","platforms":{"windows-arm64":{"bin":"porter.exe"},"windows-x64":{"bin":"porter.exe"}}}
+purty:npm:purty|{"allow_low_downloads":true}
+rebar:github:erlang/rebar3|{"asset_pattern":"rebar3"}
+recyclarr:packslip:github.com/recyclarr/recyclarr|{"workflow":"build.yml"}
+restate-server:github:restatedev/restate|{"matching":"restate-server"}
+restate:github:restatedev/restate|{"matching":"restate-cli"}
+restatectl:github:restatedev/restate|{"matching":"restatectl"}
+rtk-proxy:github:rtk-ai/rtk|{"asset_pattern":"rtk-proxy-{{ arch(x64='x86_64', arm64='aarch64') }}-{{ os(macos='apple-darwin', linux='unknown-linux-musl', windows='pc-windows-msvc') }}.*","bin":"rtk-proxy"}
+rustfs:github:rustfs/rustfs|{"prerelease":true}
+sentinel:http:sentinel|{"checksum_url":"https://releases.hashicorp.com/sentinel/{{ version }}/sentinel_{{ version }}_SHA256SUMS","url":"https://releases.hashicorp.com/sentinel/{{ version }}/sentinel_{{ version }}_{{ os(macos=\\"darwin\\") }}_{{ arch(x64=\\"amd64\\") }}.zip","version_date_expr":"map(flatten(map(bodies, { fromJSON(#) })), { [#.version, #.timestamp_created] })","version_date_next_expr":"len(fromJSON(body)) == 20 ? split(url, \\"&after=\\")[0] + \\"&after=\\" + last(fromJSON(body)).timestamp_created : nil","version_date_url":"https://api.releases.hashicorp.com/v1/releases/sentinel?limit=20","version_expr":"fromJSON(body).versions | keys() | sortVersions()","version_list_url":"https://releases.hashicorp.com/sentinel/index.json"}
+serverless:npm:serverless|{"allow_builds":["serverless"]}
+solidity:github:ethereum/solidity|{"bin":"solc"}
+sourcery:github:krzysztofzablocki/Sourcery|{"platforms":{"linux-x64":{"format":"tar.gz"}}}
+swiftformat:github:nicklockwood/SwiftFormat|{"no_app":true,"rename_exe":"swiftformat"}
+tanzu:github:vmware-tanzu/tanzu-cli|{"rename_exe":"tanzu"}
+tealdeer:github:tealdeer-rs/tealdeer|{"bin":"tldr"}
+tfc-agent:http:tfc-agent|{"checksum_url":"https://releases.hashicorp.com/tfc-agent/{{ version }}/tfc-agent_{{ version }}_SHA256SUMS","url":"https://releases.hashicorp.com/tfc-agent/{{ version }}/tfc-agent_{{ version }}_linux_{{ arch(x64=\\"amd64\\") }}.zip","version_date_expr":"map(flatten(map(bodies, { fromJSON(#) })), { [#.version, #.timestamp_created] })","version_date_next_expr":"len(fromJSON(body)) == 20 ? split(url, \\"&after=\\")[0] + \\"&after=\\" + last(fromJSON(body)).timestamp_created : nil","version_date_url":"https://api.releases.hashicorp.com/v1/releases/tfc-agent?limit=20","version_expr":"fromJSON(body).versions | keys() | sortVersions()","version_list_url":"https://releases.hashicorp.com/tfc-agent/index.json"}
+timoni:packslip:github.com/stefanprodan/timoni|{"workflow":"release.yaml"}
+tuios:github:Gaurav-Gosain/tuios|{"matching":"tuios_","platforms":{"windows-arm64":{"asset_pattern":"tuios_*_Windows_x86_64.tar.gz"}}}
+twg:http:twg|{"bin":"twg","checksum_url":"https://teamwork-graph.atlassian.com/cli/SHA256SUMS-v{{ version }}","platforms":{"windows-arm64":{"bin":"twg.exe","url":"https://teamwork-graph.atlassian.com/cli/twg-windows-arm64-v{{ version }}.exe"},"windows-x64":{"bin":"twg.exe","url":"https://teamwork-graph.atlassian.com/cli/twg-windows-x64-v{{ version }}.exe"}},"url":"https://teamwork-graph.atlassian.com/cli/twg-{{ os(macos=\\"darwin\\") }}-{{ arch() }}-v{{ version }}","version_date_expr":"[[fromJSON(body).version, fromJSON(body).publishedAt]]","version_json_path":".version","version_list_url":"https://teamwork-graph.atlassian.com/cli/manifest.json"}
+upx:aqua:upx/upx|{"symlink_bins":"true"}
+usage:packslip:github.com/jdx/usage|{"workflow":"publish-cli.yml"}
+vercel:npm:vercel|{"allow_builds":["esbuild"],"trust_policy_excludes":["undici"]}
+wails3:go:github.com/wailsapp/wails/v3/cmd/wails3|{"tags":"purego"}
+worktrunk:packslip:github.com/max-sixty/worktrunk|{"workflow":"release.yaml"}
+wrangler:npm:wrangler|{"allow_builds":["esbuild","sharp","workerd"]}
+xcsift:packslip:github.com/ldomaradzki/xcsift|{"workflow":"release.yml"}
+xtool:github:xtool-org/xtool|{"platforms":{"linux-arm64":{"asset_pattern":"xtool-aarch64.AppImage","bin":"xtool"},"linux-x64":{"asset_pattern":"xtool-x86_64.AppImage","bin":"xtool"},"macos-arm64":{"asset_pattern":"xtool.app.zip","bin_path":"xtool.app/Contents/Resources/bin","strip_components":0},"macos-x64":{"asset_pattern":"xtool.app.zip","bin_path":"xtool.app/Contents/Resources/bin","strip_components":0}},"version_regex":"^(1\\\\.(1[1-9]|[2-9]\\\\d)|[2-9]|[1-9]\\\\d+)\\\\."}
+yt-dlp-nightly:github:yt-dlp/yt-dlp-nightly-builds|{"rename_exe":"yt-dlp"}
+yt-dlp:github:yt-dlp/yt-dlp|{"rename_exe":"yt-dlp"}
+zprint:github:kkinnear/zprint|{"bin":"zprint","platforms":{"linux-x64":{"asset_pattern":"zprintl-{{ version }}"},"macos-arm64":{"asset_pattern":"zprintma-{{ version }}"},"macos-x64":{"asset_pattern":"zprintm-{{ version }}"}}}
+"""
+
+priv const DEPRECATIONS: str = """
+actionlint|arbitre is an actively maintained fork of actionlint with upstream fixes merged. Run `mise use arbitre` instead.
+jactionlint|jactionlint was renamed to arbitre. Run `mise packslip forget github.com/jdx/jactionlint`, then `mise use arbitre` instead.
+localstack|the LocalStack CLI has been superseded by lstk. Run `mise use lstk` instead.
+"""
+
+priv const IDIOMATIC_TOOLS: str = "atmos bazel bun chezmoi crystal dagger deno dotnet earthly elixir go golangci-lint goreleaser java lefthook nim node npm opentofu packer perl pixi pnpm pre-commit python ruby ruff rust swift task terraform terragrunt terramate yarn zig"

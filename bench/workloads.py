@@ -291,6 +291,12 @@ CASES = [
         ("tool", "node", "--installed"),
         "48 installed Node versions in numeric order",
     ),
+    Case(
+        "tool-json",
+        "versions",
+        ("tool", "node", "--json"),
+        "full Node record with 48 installs, source and backend metadata",
+    ),
     Case("ls", "tools", ("ls", "--current", "--json"), "active installation"),
     Case("exec", "tools", ("exec", "--", "node", "ping"), "tool, arg and env"),
     Case("validate", "small", ("tasks", "validate"), "validate 12 tasks"),
@@ -778,6 +784,34 @@ def validate(name: str, fixture: Fixture, stdout: str, stderr: str):
         expect(stderr, "")
     elif name == "bare-exec":
         expect((stdout, stderr), ("", ""))
+    elif name == "tool-json":
+        expect(stderr, "")
+        expect(
+            json.loads(stdout),
+            {
+                "backend": "core:node",
+                "description": None,
+                "url": None,
+                "deprecated": None,
+                "installed_versions": NODE_VERSIONS,
+                "requested_versions": [NODE],
+                "active_versions": [NODE],
+                "config_source": {"type": "mise.toml", "path": str(p / "mise.toml")},
+                "tool_options": {
+                    "os": None,
+                    "depends": None,
+                    "install_env": {},
+                    "lazy": None,
+                    "lazy_bins": [],
+                    "auto_update": None,
+                },
+                "security": [
+                    {"type": "checksum", "algorithm": "sha256"},
+                    {"type": "gpg"},
+                ],
+            },
+        )
+        expect(snapshot(fixture), fixture.original)
     elif name in ("path-exec", "env-bash", "tool-installed"):
         if name == "path-exec":
             expected = "<two words>\n<x$y>\n<>\n"

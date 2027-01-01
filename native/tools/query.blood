@@ -5,12 +5,17 @@ priv fn reject(reason: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
+priv fn misuse(reason: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("mise-blood: $reason")
+    2
+}
+
 priv fn print_lines(lines: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError } {
     if !lines.is_empty() { std.sys.Stdio.write_out("${std.text.join(lines, "\n")}\n")? }
 }
 
 priv fn current(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    if args.len() > 2 { return reject("expected current [tool]") }
+    if args.len() > 2 || args.len() == 2 && args[1].starts_with("-") { return misuse("expected current [tool]") }
     let name = unalias(args.get(1) ?? "")
     let selected: Map<str, Vec<str>> = Map.new()
     for v in r.selected {
@@ -18,7 +23,7 @@ priv fn current(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.S
         if v.version == "latest" && !v.installed { continue }
         selected.push_entry(v.name.clone(), v.version.clone())
     }
-    if !name.is_empty() && selected.is_empty() && installed_backend(r.roots, name).is_empty() {
+    if !name.is_empty() && selected.is_empty() && inventory_backend(r.roots, name).is_empty() {
         return reject("unknown tool")
     }
     let lines: Vec<str> = []
@@ -55,13 +60,20 @@ priv fn named(r: Resolved, spec: str, runtime: bool = false) -> Option<Version> 
     resolve_version(r.roots, name, request, "", .None)?
 }
 
+priv fn inline_selector(arg: str) -> Option<str> {
+    if arg.starts_with("--tool=") { return .Some(arg[7..].clone()) }
+    if arg.starts_with("-t=") { return .Some(arg[3..].clone()) }
+    if arg.starts_with("-t") && arg.len() > 2 { return .Some(arg[2..].clone()) }
+    .None
+}
+
 // An explicit selector may name a dormant Rustup slot. Resolve it with
 // the same lock checks as the query before the caller verifies its provider.
 pub fn query_rustup(mut r: Resolved, args: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
     for i in 1..args.len() {
         let spec = if args[0] == "bin-paths" || args[i - 1] == "--tool" || args[i - 1] == "-t" {
             args[i].clone()
-        } else { std.text.strip_prefix(args[i], "--tool=") ?? continue }
+        } else { inline_selector(args[i]) ?? continue }
         if !spec.starts_with("rust@") && !spec.starts_with("core:rust@") { continue }
         let .Some(tool) = named(r, spec, true)? else { continue }
         if tool.backend == "core:rust" &&
@@ -82,29 +94,32 @@ priv fn show_where(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sy
 
 priv fn which(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let program = ""
+    let complete = false
     let selector = ""
     let field = ""
     let i: u64 = 1
     while i < args.len() {
         let arg = args[i].clone()
-        if arg == "--plugin" || arg == "--version" {
-            if !field.is_empty() { return reject("choose --plugin or --version") }
+        if arg == "--complete" { complete = true }
+        else if arg == "--plugin" || arg == "--version" {
+            if !field.is_empty() && field != arg { return misuse("choose --plugin or --version") }
             field = arg
         } else if arg == "--tool" || arg == "-t" {
             i += 1
-            if i >= args.len() { return reject("--tool requires a tool name") }
+            if i >= args.len() { return misuse("--tool requires a tool name") }
             selector = args[i].clone()
-        } else if arg.starts_with("--tool=") {
-            selector = std.text.strip_prefix(arg, "--tool=") ?? ""
-            if selector.is_empty() { return reject("--tool requires a tool name") }
+        } else if inline_selector(arg) is .Some(value) {
+            selector = value
+            if selector.is_empty() { return misuse("--tool requires a tool name") }
         } else if !program.is_empty() || arg.starts_with("-") {
-            return reject("expected which [--tool tool[@version]] executable [--plugin | --version]")
+            return misuse("expected which [--tool tool[@version]] executable [--plugin | --version]")
         } else {
             program = arg
         }
         i += 1
     }
-    if program.is_empty() || program.contains("/") || program == ".." || program == "." {
+    if !complete && program.is_empty() { return misuse("expected an executable name") }
+    if program.contains("/") || program == ".." || program == "." {
         return reject("expected an executable name")
     }
     let list: Vec<Version> = []
@@ -120,6 +135,17 @@ priv fn which(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs
     // remain eligible, and a bare name does not activate a dormant install.
     for v in r.selected {
         if version.is_empty() || v.name != name { list.push(v.clone()) }
+    }
+    if complete {
+        let names: Set<str> = Set.new()
+        for path in paths_for(list) {
+            let items = std.sys.Fs.list(path) ?? continue
+            for item in items { let _ = names.insert(item.name.clone()) }
+        }
+        let values = names.items_view().to_vec()
+        values.sort()
+        print_lines(values)?
+        return 0
     }
     for index in path_order(list) {
         let tool = list[index]
@@ -148,7 +174,8 @@ priv struct Bin {
 }
 
 priv fn bin_paths(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    let versions: Vec<Version> = []
+    let explicit: Map<str, Vec<Version>> = Map.new()
+    let bare: Set<str> = Set.new()
     let names = false
     let json = false
     let filter = false
@@ -156,32 +183,44 @@ priv fn bin_paths(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Env, std.sy
         let arg = args[i]
         if arg == "--bin-names" { names = true }
         else if arg == "--json" || arg == "-J" { json = true }
-        else if arg.starts_with("-") { return reject("unsupported bin-paths flag") }
+        else if arg.starts_with("-") { return misuse("unsupported bin-paths flag") }
         else {
             filter = true
             let (name, version) = split_spec(arg)
             if version.is_empty() {
                 if !valid_name(name) || arg.ends_with("@") { return reject("invalid tool request") }
-                for v in r.selected {
-                    if v.name == name { versions.push(v.clone()) }
-                }
+                let _ = bare.insert(name)
                 continue
             }
+            if !explicit.contains(name) { explicit.insert(name.clone(), []) }
             let .Some(tool) = named(r, arg, true)? else {
                 if r.strict.contains(name) { continue }
                 return reject("invalid tool request")
             }
-            versions.push(tool)
+            explicit.push_entry(name, tool)
         }
     }
-    let paths = if filter { paths_for(versions) } else { r.paths.clone() }
+    // Bare arguments filter the configured order. Explicit requests take
+    // priority, with multiple versions kept together in argument order.
+    let paths = if filter {
+        let versions: Vec<Version> = []
+        for group in explicit.values_view() {
+            for tool in group { versions.push(tool.clone()) }
+        }
+        for tool in r.selected {
+            if bare.contains(tool.name) && !explicit.contains(tool.name) { versions.push(tool.clone()) }
+        }
+        paths_for(versions)
+    } else { r.paths.clone() }
     if !json && !names {
         print_lines(paths)?
         return 0
     }
     let bins: Vec<Bin> = []
     for dir in paths {
-        for entry in std.sys.Fs.list(dir)? {
+        if !installed_dir(dir) { continue }
+        let entries = std.sys.Fs.list(dir) ?? continue
+        for entry in entries {
             let full = "$dir/${entry.name}"
             if std.sys.which(full, .BinaryOnly).is_some() {
                 bins.push(Bin { name: entry.name.clone(), path: full, symlink: entry.kind is .Symlink })
@@ -199,7 +238,7 @@ priv fn bin_paths(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Env, std.sy
     0
 }
 
-pub fn query(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn query(r: Resolved, args: Vec<str>, context: Inspection = Inspection {}) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     if !r.unsupported.is_empty() { return reject(r.unsupported[0]) }
     if args.is_empty() { return reject("expected a tool command") }
     match args[0] {
@@ -207,107 +246,8 @@ pub fn query(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env,
         "where" => show_where(r, args)?,
         "which" => which(r, args)?,
         "bin-paths" => bin_paths(r, args)?,
-        "ls" | "list" => list_versions(r, args)?,
-        "tool" => tool_info(r, args)?,
+        "ls" | "list" => list_versions(r, args, context)?,
+        "tool" => tool_info(r, args, context)?,
         _ => reject("unsupported tool command"),
     }
-}
-
-
-// Report only locally observed fields. Registry descriptions, package
-// options and verification claims require backend metadata.
-@derive(std.Json)
-priv struct ToolInfo {
-    pub backend: str,
-    pub installed_versions: Vec<str>,
-    pub requested_versions: Option<Vec<str>>,
-    pub active_versions: Option<Vec<str>>,
-    pub config_source: Option<Map<str, str>>,
-}
-
-priv fn tool_info(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
-    let name = ""
-    let field = ""
-    let json = false
-    for i in 1..args.len() {
-        let arg = args[i]
-        if arg == "--json" || arg == "-J" {
-            json = true
-        } else if arg.starts_with("-") {
-            if !field.is_empty() { return reject("choose one tool field") }
-            field = arg.clone()
-        } else if !name.is_empty() || !valid_name(arg) {
-            return reject("expected tool name")
-        } else {
-            name = unalias(arg)
-        }
-    }
-    if name.is_empty() { return reject("expected tool name") }
-    let active: Vec<str> = []
-    let requested: Vec<str> = []
-    let source: Option<Map<str, str>> = .None
-    let location = "[none]"
-    let backend = installed_backend(r.roots, name)
-    for v in r.selected {
-        if v.name != name { continue }
-        active.push(v.version.clone())
-        requested.push(v.requested.clone())
-        if source.is_none() {
-            source = .Some(source_of(v.source, source_version(v), v.idiomatic))
-            location = display_source(v.source, source_version(v))
-            backend = v.backend.clone()
-        }
-    }
-    if r.inactive.lookup(name) is .Some(req) {
-        requested = req.excluded.clone()
-        let first = requested.get(0) ?? ""
-        location = display_source(req.source, first)
-        source = .Some(source_of(req.source, first))
-    }
-    let installed: Vec<str> = []
-    if !name.contains(":") || metadata(r.roots, name).is_some() {
-        let root = "${r.roots.installs}/${folder(name)}"
-        for raw in versions(r.roots, name, true)? {
-            let version = raw.clone()
-            for v in r.selected {
-                if v.graph_pin && v.name == name && v.install_path == "$root/$raw" { version = v.version.clone() }
-            }
-            installed.push(version)
-        }
-    }
-    if installed.is_empty() && active.is_empty() && backend.is_empty() {
-        return reject("unknown tool")
-    }
-    let active_text = if source.is_none() { "[none]" } else { std.text.join(active, " ") }
-    let requested_text = if requested.is_empty() { "[none]" } else { std.text.join(requested, " ") }
-    let installed_text = std.text.join(installed, " ")
-    let info = ToolInfo {
-        backend: backend.clone(),
-        installed_versions: installed,
-        requested_versions: if requested.is_empty() { .None } else { .Some(requested) },
-        active_versions: if source.is_none() { .None } else { .Some(active) },
-        config_source: source,
-    }
-    let output = match field {
-        "--backend" => {
-            if backend.is_empty() { return reject("backend is unavailable in local metadata") }
-            if json { std.json.encode(backend) } else { backend }
-        },
-        "--config-source" => if json { std.json.encode_pretty(info.config_source) } else { location },
-        "--installed" => if json { std.json.encode_pretty(info.installed_versions) } else { installed_text },
-        "--active" => if json { std.json.encode_pretty(info.active_versions) } else { active_text },
-        "--requested" => if json { std.json.encode_pretty(info.requested_versions) } else { requested_text },
-        "" => {
-            if json { std.json.encode_pretty(info) }
-            else {
-                let text = "Backend:            $backend\nInstalled Versions: $installed_text\n"
-                text.push("Active Version:     $active_text\nRequested Version:  $requested_text\n")
-                text.push("Config Source:      $location")
-                text
-            }
-        },
-        _ => return reject("unsupported tool field"),
-    }
-    std.sys.Stdio.write_out("$output\n")?
-    0
 }

@@ -109,12 +109,15 @@ Remove tool selections from the local mise.toml. Keep installed files.
         "current" => "current [TOOL]\nPrint active versions. For JSON use 'ls --current --json'.\n"
         "ls" | "list" => """
 ls [TOOL ...] [--json] [--current | --installed | --missing]
-Inspect installations and requests. Filter with --backend NAME or --prefix VERSION.
+Inspect installations and requests. Filter with --backend NAME or
+--prefix VERSION. Use --project for the nearest project's requests,
+--global for global sources or --no-global for local requests.
 """
         "tool" => """
 tool TOOL [--json]
-Inspect a tool or select --active, --installed, --requested, --backend or
---config-source.
+Inspect a tool or select --active, --installed, --requested, --backend,
+--description, --url, --config-source or --tool-options. Reported security
+capabilities describe upstream backends. No asset verification runs.
 """
         "which" => "which [--tool TOOL[@VERSION]] COMMAND [--version | --plugin]\nLocate a command or report its provider.\n"
         "where" => "where TOOL[@VERSION]\nPrint the installation directory of a selected tool.\n"

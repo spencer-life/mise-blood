@@ -541,6 +541,9 @@ pub fn resolve(c: Catalog, use_environment: bool = true) -> Resolved needs { std
                 r.unsupported.push("unsupported version request for $key")
                 continue
             }
+            if req.source.starts_with("MISE_") && req.versions.len() > 1 {
+                v.original = std.sys.Env.var(req.source) ?? spec.clone()
+            }
             if idiomatic {
                 v.idiomatic = true
                 v.requested = spec.clone()

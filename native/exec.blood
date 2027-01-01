@@ -76,7 +76,8 @@ priv fn with_environment(p: Project, cli: Cli, inherited: Option<std.sys.EnvMap>
         request_tools(mut catalog, cli.rest.slice(0, i))?
         argv = cli.rest.slice(i + 1, cli.rest.len())
     }
-    let resolved = mbl.tools.resolve(catalog)?
+    let project_list = (cli.verb == "ls" || cli.verb == "list") && cli.rest.contains("--project")
+    let resolved = mbl.tools.resolve(catalog, !project_list)?
     if cli.verb != "env" && cli.verb != "exec" {
         let args = cli.rest.clone()
         args.insert(0, cli.verb.clone()) ?? return 2
@@ -86,7 +87,7 @@ priv fn with_environment(p: Project, cli: Cli, inherited: Option<std.sys.EnvMap>
                 runtime_paths(mut resolved, p, project_env(p)?)?
             }
         }
-        return mbl.tools.query(resolved, args)?
+        return mbl.tools.query(resolved, args, inspection(p, cli.verb, catalog)?)?
     }
     let changes = if cli.no_env { Changes {} } else { project_env(p)? }
     runtime_paths(mut resolved, p, changes)?

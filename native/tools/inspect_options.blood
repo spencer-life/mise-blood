@@ -1,0 +1,150 @@
+namespace mbl.tools
+
+// Only the read-only tool command collects option tables. Never render a
+// template or expose arbitrary install variables, authentication or URLs.
+pub struct Inspection {
+    pub settings: Map<str, bool> = Map.new(),
+    pub global: Vec<str> = [],
+    pub nearest: Vec<str> = [],
+    pub disabled: Vec<str> = [],
+    pub overrides: Map<str, str> = Map.new(),
+    entries: Map<str, toml.Value> = Map.new(),
+}
+
+priv fn preferred_backend(info: Inspection, name: str) -> Option<str> {
+    if info.overrides.is_empty() || name.contains(":") { return .None }
+    let canonical = if mbl.registry.lookup(name) is .Some(t) { t.canonical.clone() } else { name.clone() }
+    let key = std.text.ascii_upper_str(canonical).replace("-", "_").replace(".", "_")
+    info.overrides.lookup("MISE_BACKENDS_$key")
+}
+
+pub fn inspect_layer(mut info: Inspection, c: Catalog, doc: toml.Value, source: str) {
+    if doc.get_table("settings") is .Some(s) {
+        for field in ["all_compile", "github_attestations", "gpg_verify"] {
+            if s.get_bool(field) is .Some(b) { info.settings.insert(field.clone(), b) }
+        }
+        for key in ["ruby", "python", "node", "swift"] {
+            let .Some(settings) = s.get_table(key) else { continue }
+            for field in ["compile", "github_attestations", "gpg_verify"] {
+                if settings.get_bool(field) is .Some(b) { info.settings.insert("${key}_$field", b) }
+            }
+        }
+    }
+    let .Some(.Table(items)) = doc.get("tools") else { return }
+    for item in items {
+        if item.value is .Str(_) { continue }
+        let name = unalias(item.key)
+        if c.requests.get_view(name) is .Some(request) && request.source == source {
+            info.entries.insert(name, item.value.clone())
+        }
+    }
+}
+
+priv fn option_list(item: toml.Value) -> Option<std.json.Value> {
+    let words: Vec<str> = []
+    if item is .Str(s) { words.push(s.clone()) }
+    else if item is .Array(entries) {
+        for entry in entries {
+            let .Str(word) = entry else { return .None }
+            words.push(word.clone())
+        }
+    } else { return .None }
+    for word in words {
+        if !valid_name(word) || word.contains("@") { return .None }
+    }
+    .Some(std.json.Value.parse(std.json.encode(words)) ?? return .None)
+}
+
+priv fn default_options() -> Map<str, std.json.Value> {
+    let opts: Map<str, std.json.Value> = Map.new()
+    opts.insert("os", .Null)
+    opts.insert("depends", .Null)
+    opts.insert("install_env", std.json.object().finish())
+    opts.insert("lazy", .Null)
+    opts.insert("lazy_bins", std.json.Value.parse("[]") ?? .Null)
+    opts.insert("auto_update", .Null)
+    opts
+}
+
+priv fn request_options(mut opts: Map<str, std.json.Value>, value: toml.Value) -> bool {
+    let .Table(fields) = value else { return true }
+    for field in fields {
+        let key = field.key
+        let item = field.value
+        let encoded: std.json.Value = match key {
+            "version" | "prefix" | "path" => continue
+            "os" | "depends" | "lazy_bins" => option_list(item) ?? return false
+            "lazy" => {
+                let .Bool(b) = item else { return false }
+                .Bool(b)
+            }
+            "auto_update" | "compile" | "bump" | "prerelease" | "symlink_bins" => {
+                if item is .Bool(b) { .Str("$b") }
+                else if item is .Str(word) && (word == "true" || word == "false" ||
+                    key == "auto_update" && valid_name(word) && !word.contains("@")) { .Str(word.clone()) }
+                else { return false }
+            }
+            _ => return false
+        }
+        opts.insert(key.clone(), encoded)
+    }
+    true
+}
+
+priv fn tool_options(info: Inspection, name: str, defaults: Map<str, std.json.Value>,
+    mut requested: Vec<str>, configured: bool) -> Option<Map<str, std.json.Value>> {
+    let opts = default_options()
+    for k in defaults.keys_view() {
+        if defaults.lookup(k) is .Some(value) { opts.insert(k.clone(), value) }
+    }
+    if !configured { return .Some(opts) }
+    let .Some(item) = info.entries.get_view(name) else { return .Some(opts) }
+    if item is .Array(entries) {
+        let first = true
+        let complete: Vec<str> = []
+        for entry in entries {
+            complete.push(spec_from(entry))
+            if first && include_version(entry) {
+                if !request_options(mut opts, entry) { return .None }
+                first = false
+            }
+        }
+        // The ordered request list includes OS exclusions. The active list
+        // and the first applicable options omit them.
+        if complete.len() > requested.len() { requested = complete }
+    } else if include_version(item) && !request_options(mut opts, item) { return .None }
+    .Some(opts)
+}
+
+priv fn debug_option(item: std.json.Value) -> str {
+    if item.is_str() { return "String(${item.encode()})" }
+    if item.is_bool() { return "Boolean(${item.encode()})" }
+    if item.is_number() { return "Integer(${item.encode()})" }
+    if item.is_array() {
+        let values: Vec<str> = []
+        for i in 0..item.len() {
+            if item.at_view(i) is .Some(child) { values.push(debug_option(child)) }
+        }
+        return "Array([${std.text.join(values, ", ")}])"
+    }
+    let table: Map<str, std.json.Value> = std.json.decode(item.encode()) ?? return "null"
+    let pairs: Vec<str> = []
+    for key in table.keys_view() {
+        let .Some(value) = table.get_view(key) else { continue }
+        pairs.push("${std.json.encode(key)}: ${debug_option(value)}")
+    }
+    "Table({${std.text.join(pairs, ", ")}})"
+}
+
+priv fn options_text(options: Map<str, std.json.Value>, sep: str) -> str {
+    let keys = options.keys_view().to_vec()
+    let pairs: Vec<str> = []
+    for key in keys {
+        if key == "os" || key == "depends" || key == "install_env" || key == "lazy" ||
+            key == "lazy_bins" || key == "auto_update" { continue }
+        let .Some(value) = options.get_view(key) else { continue }
+        pairs.push("$key=${debug_option(value)}")
+    }
+    if pairs.is_empty() && options == default_options() { return "[none]" }
+    std.text.join(pairs, sep)
+}

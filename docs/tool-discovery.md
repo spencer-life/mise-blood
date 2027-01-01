@@ -25,6 +25,23 @@ outside this command set. Discovery accepts ordinary backend identifiers in
 `MISE_BACKENDS_*` and reviewed `[tool_alias]` tables. It refuses credentials
 and URL-shaped overrides.
 
+## Installed tools and project scope
+
+Use `ls --current --json` for active versions. `ls --global` and
+`ls --no-global` filter by source after resolving overrides. `ls --project`
+looks at the nearest project directory and ignores environment version
+overrides. `which --tool node node` resolves a command from a specific tool.
+For several explicit versions, `bin-paths` keeps argument order where the
+Rust implementation can vary between invocations.
+
+`tool node --json` includes available backend metadata, installed and active
+versions, requested versions, configuration source and supported tool options.
+`--url`, `--description` and `--tool-options` select individual fields.
+Options from the bundled registry are inert strings. Credential-bearing
+backend identifiers and unsupported options are refused. Security capability
+fields describe the pinned upstream backend. They do not attest to an installed
+file or imply native support for that installation method.
+
 ## Version metadata
 
 `latest node@26` queries the public versions host and selects a stable

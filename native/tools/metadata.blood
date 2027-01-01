@@ -85,11 +85,16 @@ priv fn inventory(r: Resolved, filtered: bool) -> Vec<InstalledTool> needs { std
             found.push(tool)
         } else {
             let backend = guess_backend(dir.name)
-            if backend.is_empty() {
-                if native_record(r.roots, dir.name) is .Some(owner) { found.push(owner) }
+            if backend.is_empty() && native_record(r.roots, dir.name) is .Some(owner) {
+                found.push(owner)
                 continue
             }
-            if backend.starts_with("core:") || filtered || (r.selected.any { v => v.name == dir.name }) {
+            if backend.starts_with("core:") || filtered || mbl.registry.has_version_files(dir.name) ||
+                (r.selected.any { v => v.name == dir.name }) {
+                if backend.is_empty() {
+                    let .Some(t) = mbl.registry.lookup(dir.name) else { continue }
+                    backend = t.backends.get(0) ?? continue
+                }
                 found.push(InstalledTool { name: dir.name.clone(), backend })
             }
         }

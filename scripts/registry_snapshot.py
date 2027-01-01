@@ -7,6 +7,7 @@ Neither builds nor CLI use need Python, PyYAML, Rust or network access.
 
 import argparse
 import hashlib
+import json
 import tomllib
 from pathlib import Path
 
@@ -101,6 +102,77 @@ def aqua_search(name, package):
     return row.replace("\\", "\\\\").replace("$", "$$")
 
 
+def security_features(package):
+    """Mirror AquaBackend::security_features with no release assets or cache."""
+    variants = [package, *package.get("version_overrides", [])]
+
+    def enabled(items, field):
+        return [
+            item[field]
+            for item in items
+            if field in item and item[field].get("enabled") != "false"
+        ]
+
+    def first(items, field):
+        return next((item[field] for item in items if field in item), "")
+
+    features = {}
+    checks = enabled(variants, "checksum")
+    if checks:
+        features["checksum"] = first(
+            [v["checksum"] for v in variants if "checksum" in v], "algorithm"
+        )
+    recipes = variants + checks
+    attestations = enabled(recipes, "github_artifact_attestations")
+    if attestations:
+        features["github_attestations"] = first(attestations, "signer_workflow")
+    if any(
+        proof.get("signer_identity") and proof.get("signer_issuer")
+        for proof in enabled(variants, "slsa_provenance")
+    ):
+        features["slsa"] = ""
+    if any("key" in c or "bundle" in c for c in enabled(recipes, "cosign")):
+        features["cosign"] = ""
+    signatures = enabled(recipes, "minisign")
+    if signatures:
+        features["minisign"] = first(signatures, "public_key")
+    if any(any(c.isspace() for c in value) for value in features.values()):
+        raise ValueError("Unrepresentable Aqua capability")
+    return " ".join(k + (":" + v if v else "") for k, v in features.items())
+
+
+def catalog_text(name, records):
+    """Write key and value pairs for the read-only tool command."""
+    lines = []
+    for key, value in sorted(records.items()):
+        if not isinstance(value, str):
+            value = json.dumps(
+                value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            )
+        text = f"{key}|{value}"
+        if "|" in key or '"""' in text or any(ord(c) < 32 for c in text):
+            raise ValueError(f"Unexpected {name} metadata for {key}")
+        lines.append(text.replace("\\", "\\\\").replace("$", "$$"))
+    return f'priv const {name}: str = """\n' + "\n".join(lines) + '\n"""\n'
+
+
+def linux_backends(tool):
+    seen = set()
+    for backend in tool["backends"]:
+        entry = {"full": backend} if isinstance(backend, str) else backend
+        full = entry["full"]
+        platforms = set(entry.get("platforms", []))
+        if platforms and not platforms.intersection({"linux", "x64", "linux-x64"}):
+            continue
+        if full.startswith(("nix:", "spinel:")):
+            continue
+        if full.startswith("pipx:"):
+            full = "pypi:" + full[5:]
+        if full not in seen:
+            seen.add(full)
+            yield full, entry.get("options", {})
+
+
 def aqua_packages(path):
     import yaml
 
@@ -109,6 +181,9 @@ def aqua_packages(path):
     packages = yaml.load(path.read_bytes(), Loader=loader)["packages"]
     bins = {}
     search = []
+    details = {}
+    capabilities = {}
+    aliases = {}
     for package in packages:
         name = package.get("name")
         if not name and package.get("repo_owner"):
@@ -118,30 +193,23 @@ def aqua_packages(path):
             bins[name] = bin_names(package)
             if row := aqua_search(name, package):
                 search.append(row)
+            # Reuse the search description unless truncated or absent there.
+            description = package.get("description")
+            if description and (not row or "\n" in description):
+                details[name] = json.dumps(description, ensure_ascii=False)
+            if features := security_features(package):
+                capabilities[name] = features
             for alias in package.get("aliases", []):
                 bins[alias["name"]] = bins[name]
-    return bins, search
+                aliases[alias["name"]] = name
+    return bins, search, aliases, details, capabilities
 
 
 def row(name, tool, packages):
-    backends = []
-    options = [
-        {"full": entry} if isinstance(entry, str) else entry
-        for entry in tool["backends"]
-    ]
-    for entry in options:
-        full = entry["full"]
-        platforms = set(entry.get("platforms", []))
-        if platforms and not platforms.intersection({"linux", "x64", "linux-x64"}):
-            continue
-        if full.startswith(("nix:", "spinel:")):
-            continue
-        if full.startswith("pipx:"):
-            full = "pypi:" + full[5:]
-        if full not in backends:
-            backends.append(full)
+    backends = [full for full, _ in linux_backends(tool)]
+    original = tool["backends"][0]
+    first = original if isinstance(original, str) else original["full"]
     bins = tool.get("bins")
-    first = options[0]["full"]
     if bins is None and first.startswith("aqua:"):
         bins = packages[first[5:]]
         if not bins:
@@ -175,11 +243,21 @@ def render(upstream):
         raise ValueError(f"Expected mise {SOURCE} and its vendored Aqua registry")
     if license_file.read_bytes() != (ROOT / "LICENSE").read_bytes():
         raise ValueError("Check the upstream MIT notice before regenerating")
-    packages, search = aqua_packages(source)
+    packages, search, aliases, details, capabilities = aqua_packages(source)
     rows = {}
+    defaults = {}
+    deprecated = {}
+    idiomatic = []
     for path in files:
         tool = tomllib.loads(path.read_text(encoding="utf-8"))
         body = row(path.stem, tool, packages)
+        if "idiomatic_files" in tool:
+            idiomatic.append(path.stem)
+        if "deprecated" in tool:
+            deprecated[path.stem] = tool["deprecated"]
+        for full, options in linux_backends(tool):
+            if options:
+                defaults[f"{path.stem}:{full}"] = options
         for key in [path.stem, *tool.get("aliases", [])]:
             if (
                 key in rows
@@ -208,6 +286,17 @@ def render(upstream):
         + fallback
         + '\n"""\n'
     )
+    # These options are presentation data only. No hooks, expressions or
+    # commands from a registry entry are evaluated by the inventory command.
+    for name, entries in [
+        ("AQUA_ALIASES", aliases),
+        ("AQUA_DESCRIPTIONS", details),
+        ("AQUA_CAPABILITIES", capabilities),
+        ("TOOL_DEFAULTS", defaults),
+        ("DEPRECATIONS", deprecated),
+    ]:
+        data += "\n" + catalog_text(name, entries)
+    data += f'\npriv const IDIOMATIC_TOOLS: str = "{" ".join(idiomatic)}"\n'
     return data, notice.read_bytes()
 
 

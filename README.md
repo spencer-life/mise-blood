@@ -77,7 +77,7 @@ state separate from regular mise, and leaves the new files under `build/`.
 | Install from a lockfile | `install --dry-run`, `install --locked`, `install --locked --archive FILE node` |
 | Activate a shell | `activate bash`, `activate zsh`, `completion bash`, `deactivate` |
 | Preview updates | `outdated --json`, `outdated --installed`, `upgrade --dry-run` |
-| Select installed tools | `current`, `ls --current --json`, `where node`, `which python`, `bin-paths` |
+| Select installed tools | `current`, `ls --current --json`, `tool node --json`, `which python`, `bin-paths` |
 | Update a project | `use node@26`, `use --pin node@26`, `unuse --no-prune node`, `config set env.MODE dev` |
 | Review project trust | `trust --show`, `trust DIR`, `untrust DIR` |
 | Diagnose a project | `doctor`, `doctor --json` |

@@ -1,0 +1,38 @@
+namespace mbl
+
+// List scopes filter the effective requests. Only --project ignores the
+// environment before selecting the nearest configuration directory.
+priv fn inspection(p: Project, verb: str, catalog: mbl.tools.Catalog) -> mbl.tools.Inspection
+    needs { std.sys.Env } fails { Problem } {
+    let info = mbl.tools.Inspection {}
+    if verb != "ls" && verb != "list" && verb != "tool" { return info }
+    for (key, value) in std.sys.Env.vars() {
+        if !key.starts_with("MISE_BACKENDS_") { continue }
+        if !public_backend(value) { fail invalid("unsupported backend override") }
+        info.overrides.insert(key.clone(), value.clone())
+    }
+    if verb == "tool" {
+        for layer in p.files { mbl.tools.inspect_layer(mut info, catalog, layer.doc, layer.source) }
+        for key in ["all_compile", "github_attestations", "gpg_verify", "node_gpg_verify", "swift_gpg_verify",
+            "ruby_compile", "ruby_github_attestations", "python_compile", "python_github_attestations"] {
+            let env = "MISE_${std.text.ascii_upper_str(key)}"
+            if std.sys.Env.var(env).is_some() { info.settings.insert(key.clone(), flag_env(env)?) }
+        }
+    } else {
+        let nearest = ""
+        for f in p.files {
+            if f.global { info.global.push(f.source.clone()) }
+            else {
+                if f.root != nearest {
+                    nearest = f.root.clone()
+                    info.nearest.clear()
+                }
+                info.nearest.push(f.source.clone())
+            }
+        }
+        info.disabled = if std.sys.Env.var_non_empty("MISE_DISABLE_TOOLS") is .Some(names) {
+            names.split(",").map { name => name.trim() }
+        } else { catalog.disabled.clone() }
+    }
+    info
+}
