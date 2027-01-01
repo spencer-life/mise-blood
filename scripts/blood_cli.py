@@ -156,6 +156,7 @@ def main() -> None:
                 EXE,
                 "--check-only",
                 "--repository",
+                "--local-install",
             ],
         ]:
             subprocess.run([sys.executable, *command], cwd=ROOT, env=env, check=True)

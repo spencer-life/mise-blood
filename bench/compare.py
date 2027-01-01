@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from statistics import median
 
+import local_install
 import repository
 from workloads import CASES, FORMAT_INPUT, Case, Fixture, check_edit, expect, validate
 
@@ -118,6 +119,13 @@ def file_state(path):
 
 
 def measure(binary, case, fixtures, *, rss=False, preflight=False):
+    if case == local_install.CASE:
+        args = fixtures["empty"].install_args
+        if preflight:
+            with project_for(case, fixtures) as fixture:
+                local_install.check(binary, args, fixture, run, corrupt=True)
+        with project_for(case, fixtures) as fixture:
+            return local_install.check(binary, args, fixture, run, rss=rss)
     if preflight and case.name in ("validate", "validate-500"):
         rejected_graph(binary, fixtures)
     with project_for(case, fixtures) as fixture:
@@ -264,7 +272,10 @@ def report(data):
         f"Each case used {data['warmup']} warmup and {data['runs']} measured pairs.",
         "Each sample launched a new process. CLI state stayed separate for each "
         "side and each case.",
-        "Cold cases used fresh projects with empty CLI state and cache for each "
+        "Cold cases used fresh projects and CLI state. Only the local install "
+        "case preloaded a cached archive. OS caches stayed warm."
+        if local_install.CASE.label in data["cases"]
+        else "Cold cases used fresh projects with empty CLI state and cache for each "
         "launch. OS caches stayed warm in both modes.",
         "Order alternated. All selected checks passed before and during timing.",
         "Both sides used `MISE_TASK_HISTORY=0` with a check for history writes."
@@ -315,7 +326,7 @@ def report(data):
         "",
         "Checks cover the named behavior. Task JSON checks selected fields. "
         "The pinned project runs local stand-ins for developer tools. "
-        "No package downloads or installations are measured.",
+        "No network downloads are measured.",
         "",
         "| Case | Project | Arguments | Check |",
         "| --- | --- | --- | --- |",
@@ -336,9 +347,27 @@ def report(data):
             f"{b['stdout_bytes']:g} / {a['stdout_bytes']:g} |"
         )
         state = "First use" if case["first_use"] else "Reused"
-        commands.append(
-            f"| `{name}` | {state} | `{shlex.join(case['argv'])}` | {case['check']} |"
-        )
+        invocation = shlex.join(case["argv"])
+        if "install_argv" in case:
+            invocation = " / ".join(shlex.join(case["install_argv"][s]) for s in SIDES)
+        commands.append(f"| `{name}` | {state} | `{invocation}` | {case['check']} |")
+    if local_install.CASE.label in data["cases"]:
+        case = data["cases"][local_install.CASE.label]
+        commands += [
+            "",
+            "Both local installs verified and extracted the same SHA-256-pinned "
+            "synthetic TAR. The preflight also rejected an altered payload. "
+            "Timing excludes lookup and execution checks. Arguments above "
+            "are shown in before / after order.",
+            "",
+        ]
+        for side, args in case["install_argv"].items():
+            method = (
+                "read a hard link to the archive and recorded its digest"
+                if "--archive" in args
+                else "used a seeded cache and created three aliases and a shim"
+            )
+            commands.append(f"- {side.capitalize()} {method}.")
     if "cold-use-pin" in data["cases"]:
         samples = data["cases"]["cold-use-pin"]["samples"]
         commands += [
@@ -371,7 +400,14 @@ def arguments():
         help="include this checkout's format:check using its installed tools",
     )
     parser.add_argument(
-        "--case", action="append", choices=[c.label for c in [*CASES, REPOSITORY]]
+        "--local-install",
+        action="store_true",
+        help="include an offline install from a synthetic SHA-256-pinned archive",
+    )
+    parser.add_argument(
+        "--case",
+        action="append",
+        choices=[c.label for c in [*CASES, REPOSITORY, local_install.CASE]],
     )
     parser.add_argument(
         "--runs", type=int, default=60, help="measured pairs (default 60)"
@@ -396,8 +432,13 @@ def arguments():
     )
     options = parser.parse_args()
     if options.list:
-        for c in [*CASES, REPOSITORY]:
-            print(f"{c.label:20} {shlex.join(c.args)}")
+        for c in [*CASES, REPOSITORY, local_install.CASE]:
+            suffix = (
+                " [Blood adds --archive benchtool.tar]"
+                if c == local_install.CASE
+                else ""
+            )
+            print(f"{c.label:20} {shlex.join(c.args)}{suffix}")
         parser.exit()
     for path in (options.before, options.after):
         if (
@@ -438,6 +479,10 @@ def main():
         options.case or []
     ):
         cases.append(REPOSITORY)
+    if (options.local_install and not options.case) or local_install.CASE.label in (
+        options.case or []
+    ):
+        cases.append(local_install.CASE)
     binaries = {"before": options.before, "after": options.after}
     signal.signal(signal.SIGALRM, timeout)
     with tempfile.TemporaryDirectory(prefix="mise-compare-") as tmp:
@@ -479,6 +524,10 @@ def main():
                     fixture.env["MISE_TASK_HISTORY"] = "0"
         for side in SIDES:
             data[side] = describe(binaries[side], fixtures[side]["empty"])
+            if local_install.CASE in cases:
+                fixtures[side]["empty"].install_args = local_install.argv(
+                    data[side]["binary"]
+                )
             print(f"{side}: {data[side]['version']}", flush=True)
         failures = 0
         for c in cases:
@@ -504,6 +553,13 @@ def main():
             return
         for c in cases:
             result = compare(c, binaries, fixtures, options)
+            if c == local_install.CASE:
+                result["fixture"] = "cached-archive"
+                result["archive_sha256"] = local_install.DIGEST
+                result["archive_bytes"] = len(local_install.archive())
+                result["install_argv"] = {
+                    side: fixtures[side]["empty"].install_args for side in SIDES
+                }
             data["cases"][c.label] = result
             s = result["summary"]
             print(

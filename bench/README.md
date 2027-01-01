@@ -8,7 +8,7 @@ after="$PWD/build/mise-blood"
 /usr/bin/python3 bench/compare.py --list
 /usr/bin/python3 bench/compare.py --before "$before" --after "$after" --check-only
 /usr/bin/python3 bench/compare.py --before "$before" --after "$after" \
-  --repository --runs 60 --warmup 8 --rss-runs 5 --out build/bench-results
+  --repository --local-install --runs 60 --warmup 8 --rss-runs 5 --out build/bench-results
 ```
 
 Use `--case hello --case cold-hello` to select individual workloads. Omit `--rss-runs` to detect GNU time automatically, or set it to zero to skip memory sampling. For a control run, pass the same executable to both arguments and use another results directory. Run the harness tests with `/usr/bin/python3 -m unittest discover -s bench`.
@@ -32,7 +32,7 @@ Every sample launches a new process. Each workload gets a separate project, cach
 
 Five `cold-` cases repeat listing 500 tasks, a shell task, a pinned environment, an install dry run and a CI task graph. Two more measure configuration changes only on first use. Each first-use invocation gets a new project and home, empty CLI cache and state, and its own copy of any required mock installations. This applies even to preflight, warmups and separate memory runs. Fixture construction and cleanup happen outside the timer.
 
-First use measures CLI initialization with warm operating system caches. The runner never flushes the page cache, restarts the machine, downloads packages or times installation. Compare the two binaries within each row. Reused and first-use rows are measured at different times, so their difference can include scheduling and load changes.
+First use measures CLI initialization with warm operating system caches. The runner never flushes the page cache, restarts the machine, downloads packages or uses a real tool store. Compare the two binaries within each row. Reused and first-use rows are measured at different times, so their difference can include scheduling and load changes.
 
 ## What counts as a match
 
@@ -85,6 +85,32 @@ The runner checks any generated runtime links against the two fixture slots
 and the shim against the CLI executable. Each measured edit records
 `node_aliases` and `node_shim` in `raw.json`. The summary reports these
 additional effects for the pin comparison.
+
+### Optional local installation
+
+Use `--local-install` to include an offline installation of a missing tool,
+or select `--case cold-install-archive` to run it alone. The default suite
+excludes this case. Each invocation starts with an empty install tree, a fresh
+project and CLI state, and a cache seeded with one 10 KiB synthetic TAR. The
+lock pins its SHA-256.
+Both copies of the fixture contain a hard link from the project to the same
+archive in that fixture’s cache. The release URL serves as a cache key only.
+
+- Rust runs `install --locked -q` against its pinned download cache. The
+  fixture uses the [mise 2026.12.19 cache layout](https://github.com/jdx/mise/blob/0390ac454c75d81dcb838089254506834998da1c/crates/mise-util/src/http/cas.rs).
+- Blood runs `install --locked -q --archive benchtool.tar` on the local file.
+
+A separate preflight changes one byte in a valid TAR. Both sides must reject
+the mismatched digest and publish no installation. Rust must discard its
+invalid cache pin. After every successful install, checks verify the executable
+path, full contents, permissions, metadata, links, unchanged configuration
+and lock, then `which` and `exec` in separate untimed processes. The TAR’s
+only executable prints its argument. No other program is installed.
+
+Rust creates three runtime aliases and a shim. Blood records the archive
+digest. Their additional work is included in the timing. This row measures
+local verification, extraction and publication, and says nothing about
+download latency or installing a full toolchain.
 
 ### Pinned developer project
 
