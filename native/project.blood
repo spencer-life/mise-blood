@@ -125,6 +125,9 @@ priv fn reject_rc(path: str) needs { std.sys.Fs } fails { Problem, std.sys.IoErr
 priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
     let cwd = std.path.resolve(cli.dir)?
     if !(std.sys.Fs.stat(cwd)?.kind is .Dir) { fail invalid("invalid directory: $cwd") }
+    // Return before resolving global paths, reading TOML or walking ancestors.
+    // An empty project carries no edit authority and cannot delegate.
+    if cli.no_config { return Project { cwd, config_dir: "" } }
     let home = std.sys.Env.var_non_empty("HOME") ?? ""
     let xdg = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config"
     let config_dir = std.sys.Env.var_non_empty("MISE_CONFIG_DIR") ?? "$xdg/mise"

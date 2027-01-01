@@ -26,8 +26,14 @@ priv fn selected_env(changes: Changes) -> std.sys.EnvMap needs { std.sys.Env } f
     std.sys.EnvMap.apply(std.sys.Env.snapshot(), patch)
 }
 
+// std.sys.exec_replace has no directory parameter. Only the exec path
+// changes this process's working directory, immediately before replacement.
+priv extern service ExecDir {
+    fn enter(path: std.ffi.CStr) -> i32 = "chdir"
+}
+
 priv fn run_external(argv: Vec<str>, changes: Changes, cwd: str) -> u8 needs {
-    std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Stdio
+    std.sys.Env, std.sys.Fs, std.sys.ProcSys, ExecDir, std.sys.Stdio
 } fails { Problem, std.sys.IoError } {
     if argv.is_empty() { fail invalid("exec expects -- and a command") }
     let path = executable(argv[0], changes, cwd) catch {
@@ -36,33 +42,24 @@ priv fn run_external(argv: Vec<str>, changes: Changes, cwd: str) -> u8 needs {
             return 127
         }
     }
-    if cwd == std.path.resolve(".")? {
-        let selected = selected_env(changes)?
-        std.sys.exec_replace(path, argv, selected) catch {
-            std.os.Errno { code } => {
-                std.sys.Stdio.eprintln("mise-blood: cannot execute $path")
-                return if code == std.os.ENOENT { 127 } else { 126 }
-            }
+    let selected = selected_env(changes)?
+    if cwd != std.path.resolve(".")? {
+        provide { std.mem.Arena } {
+            let dest = std.ffi.CStr.from_str(cwd) ?? fail invalid("invalid working directory")
+            if ExecDir.enter(dest) != 0 { fail invalid("cannot enter $cwd") }
         }
-        return 126
     }
-    let cmd = std.sys.command(path)
-    cmd.args = argv.slice(1, argv.len())
-    cmd.cwd = cwd.clone()
-    cmd.env = .Some(child_env(changes))
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
-        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
-    })?
-    let exit = std.sys.IoChild.close_exit(move child)?
-    match exit {
-        .Code(status) => status
-        .Signal(number) => 128 + number
-        .Unknown => 1
+    std.sys.exec_replace(path, argv, selected) catch {
+        std.os.Errno { code } => {
+            std.sys.Stdio.eprintln("mise-blood: cannot execute $path")
+            return if code == std.os.ENOENT { 127 } else { 126 }
+        }
     }
+    126
 }
 
 priv fn with_environment(p: Project, cli: Cli) -> u8 needs {
-    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio
+    std.sys.Env, std.sys.Fs, ExecDir, std.sys.ProcSys, std.sys.Stdio
 } fails { Problem, std.sys.IoError } {
     let catalog = tool_catalog(p)?
     let argv: Vec<str> = []
@@ -130,9 +127,29 @@ priv fn safe_to_delegate(args: Vec<str>) -> bool needs { std.sys.Env, std.sys.Fs
     let cli = options(args) ?? return false
     let p = discover(cli) ?? return false
     check_policy(p) ?? return false
-    if !(authorized(p, p.cwd) ?? false) { return false }
+    if cli.no_config || !(authorized(p, p.cwd) ?? false) { return false }
+    // Unsupported metadata may come from any discovered task directory,
+    // including a default global directory without a matching TOML layer.
+    for path in task_dirs(p, true) {
+        if (std.sys.Fs.exists(path) ?? true) && !(authorized(p, path) ?? false) { return false }
+    }
+    for root in p.roots {
+        for name in task_dirs(p, false) {
+            let dir = std.path.join(root, name)
+            if (std.sys.Fs.exists(dir) ?? true) && !(authorized(p, dir) ?? false) { return false }
+        }
+    }
+    for f in p.hidden_layers {
+        if !(authorized(p, f.source) ?? false) { return false }
+    }
     for f in p.files {
         if !(authorized(p, f.source) ?? false) { return false }
+        let .Some(cfg) = f.doc.get_table("task_config") else { continue }
+        for name in (field_list(cfg, "includes") ?? return false) {
+            if name.contains("://") || name.contains("*") { return false }
+            let path = std.path.join(f.root, name)
+            if !(authorized(p, path) ?? false) { return false }
+        }
     }
     true
 }

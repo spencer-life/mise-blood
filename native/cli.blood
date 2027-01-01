@@ -2,7 +2,7 @@ namespace mbl
 
 priv const HELP: str = """
 mise-blood — task runner and environment manager
-Usage: mise-blood [-C DIR] [-E ENV] <command> [arguments]
+Usage: mise-blood [-C DIR] [-E ENV] [--no-config] <command> [arguments]
 
   tasks [ls] [--name-only | --json]      List available tasks
   tasks info NAME [--json]               Inspect a task
@@ -39,6 +39,7 @@ priv struct Cli {
     silent: bool = false,
     global_only: bool = false,
     no_env: bool = false,
+    no_config: bool = false,
     local_only: bool = false,
     jobs: u64 = 8,
     jobs_set: bool = false,
@@ -90,6 +91,7 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
     let c = Cli {}
     c.profile = std.sys.Env.var("MISE_ENV") ?? ""
     c.no_env = flag_env("MISE_NO_ENV")?
+    c.no_config = flag_env("MISE_NO_CONFIG")?
     c.quiet = flag_env("MISE_QUIET")?
     c.silent = flag_env("MISE_SILENT")?
     c.output_mode = std.sys.Env.var_non_empty("MISE_TASK_OUTPUT") ?? ""
@@ -132,6 +134,7 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
                 break
             }
             "--no-env" => c.no_env = true
+            "--no-config" => c.no_config = true
             "--no-color" | "--offline" | "--no-config-warnings" => {}
             "-g" | "--global" if c.verb.is_empty() || c.verb == "run" => c.global_only = true
             "--no-global" if c.verb == "run" => c.local_only = true

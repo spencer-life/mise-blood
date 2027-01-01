@@ -2,7 +2,7 @@ Package {
     name: "mbl"
     version: "0.1.0"
     entry: "mbl.main"
-    ffi: Ffi {}
+    ffi: Ffi { symbols: ["chdir"] }
     deps: [
         Dep { name: "toml", source: .Blood },
         Dep { name: "semver", source: .Blood },

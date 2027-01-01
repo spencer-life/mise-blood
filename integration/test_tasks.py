@@ -141,6 +141,44 @@ default = "echo default-task"
             self.assertEqual(self.call("run", "-q", name).stdout, f"local-{name}\n")
         self.assertEqual(self.compare("run", "-q"), "default-task\n")
 
+    def test_no_config_prevents_discovery_and_changes(self):
+        self.config.write_text('[env]\nLEAK="value"\n' + PROBE)
+        global_file = Path(self.env["MISE_CONFIG_DIR"]) / "config.toml"
+        global_file.write_text('[env]\nGLOBAL_VAR="secret"\n')
+        for flags, env in ((["--no-config"], {}), ([], {"MISE_NO_CONFIG": "1"})):
+            self.compare(*flags, "env", "--json", **env)
+            self.compare(*flags, "config", "ls", "--json", **env)
+            self.compare(*flags, "tasks", "--json", **env)
+            self.compare(
+                *flags, "exec", "--", "sh", "-c", 'echo "$LEAK:$GLOBAL_VAR"', **env
+            )
+            self.call(*flags, "run", "probe", status=None, **env)
+            self.call(*flags, "set", "LEAK=changed", status=None, **env)
+        self.assertFalse(self.marker.exists())
+        self.assertNotIn("changed", self.config.read_text())
+        self.config.write_text("broken = [")
+        result = self.call("env", "--json", MISE_NO_CONFIG="true")
+        self.assertEqual(json.loads(result.stdout), {"PATH": self.env["PATH"]})
+        self.call("env", "--json", MISE_NO_CONFIG="0", status=None)
+
+    def test_exec_preserves_pid_after_directory_change(self):
+        # A supervisor must be able to signal the command through the same
+        # process ID, including when the user supplied -C.
+        sub = self.p / "sub"
+        sub.mkdir()
+        with subprocess.Popen(
+            [self.blood, "-C", "sub", "exec", "--", "sh", "-c", 'echo "$$"; pwd'],
+            env=self.env,
+            cwd=self.p,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as process:
+            stdout, stderr = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0, stderr)
+            self.assertEqual(stdout.splitlines(), [str(process.pid), str(sub)])
+
     def test_invalid_exec_requires_delimiter_and_command(self):
         for args in (("/usr/bin/touch", "marker"), ("--",), ()):
             self.call("exec", *args, status=2)
@@ -262,6 +300,18 @@ later = { depends = ["explicit"], run = "touch marker" }
         self.assertEqual(json.loads(result)["CHOICE"], "local")
         self.compare("env", "--json", MISE_NO_ENV="true")
         self.compare("exec", "--", "sh", "-c", "echo $CHOICE", MISE_NO_ENV="1")
+
+    def test_default_task_metadata_cannot_trigger_automatic_fallback(self):
+        directory = Path(self.env["MISE_CONFIG_DIR"]) / "tasks"
+        directory.mkdir()
+        script = directory / "unrelated"
+        script.write_text('#!/bin/sh\n#MISE sources=[{file="x"}]\necho other\n')
+        script.chmod(0o700)
+        result = self.call(
+            "run", "--dry-run", "probe", MISE_BLOOD_FALLBACK="/bin/echo", status=None
+        )
+        self.assertEqual(result.stdout, "")
+        self.assertFalse(self.marker.exists())
 
     def test_untrusted_include_cannot_select_fallback(self):
         self.config.write_text('[task_config]\nincludes = ["../offsite.toml"]\n')

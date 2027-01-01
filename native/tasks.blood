@@ -158,12 +158,15 @@ priv fn include_tasks(mut b: Book, root: str, entry: str, global: bool) needs { 
     } else { fail unsupported("include file $path") }
 }
 
+priv fn task_dirs(p: Project, global: bool) -> Vec<str> {
+    if global { return [std.path.join(p.config_dir, "tasks")] }
+    ["mise-tasks", ".mise-tasks", ".mise/tasks", ".config/mise/tasks", "mise/tasks"]
+}
+
 priv fn tasks_at(mut b: Book, p: Project, root: str, global: bool) needs { std.sys.Fs, std.sys.Env } fails { Problem, std.sys.IoError } {
     let boundary = b.excluded.len()
     let custom = false
-    let includes: Vec<str> = if global { [std.path.join(p.config_dir, "tasks")] } else {
-        ["mise-tasks", ".mise-tasks", ".mise/tasks", ".config/mise/tasks", "mise/tasks"]
-    }
+    let includes = task_dirs(p, global)
     for f in p.files {
         if f.global != global || (!global && f.root != root) { continue }
         if f.doc.get_table("task_config") is .Some(cfg) {
@@ -197,6 +200,7 @@ priv fn tasks_at(mut b: Book, p: Project, root: str, global: bool) needs { std.s
 
 priv fn task_book(p: Project, cli: Cli) -> Book needs { std.sys.Fs, std.sys.Random, std.sys.Env } fails { Problem, std.sys.IoError } {
     let b = Book { tasks: std.SecureMap.new()?, aliases: std.SecureMap.new()? }
+    if cli.no_config { return b }
     load_exclusions(mut b, p)?
     if !cli.local_only && !(cli.verb == "tasks" && (cli.rest.contains("-l") || cli.rest.contains("--local") || cli.rest.contains("--no-global"))) {
         tasks_at(mut b, p, p.config_dir, true)?

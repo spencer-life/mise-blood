@@ -42,7 +42,7 @@ priv fn args_for(cli: Cli) -> Vec<str> {
 }
 
 priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random,
-    std.sys.Process, std.sys.ProcSys, std.sys.Signals, std.os.EpollSys, std.os.Libc, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    std.sys.Process, std.sys.ProcSys, ExecDir, std.sys.Signals, std.os.EpollSys, std.os.Libc, std.sys.Clock } fails { Problem, std.sys.IoError } {
     let cli = options(args)?
     if cli.verb == "version" {
         output("mise-blood 0.1.0 (mise 2026.12.19 compatibility target)\n")?
@@ -64,6 +64,10 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         (cli.verb == "config" && (sub == "get" || sub == "set" || sub == "unset"))
     if editing && cli.verb == "fmt" && (cli.rest.contains("-s") || cli.rest.contains("--stdin")) {
         return mbl.editor.run("", args_for(cli), [])?
+    }
+    if cli.no_config && (editing || cli.verb == "link" || cli.verb == "ln" ||
+        cli.verb == "install" || cli.verb == "i") {
+        fail invalid("local configuration and tool updates require configuration discovery")
     }
     let p = discover(cli)?
     check_policy(p)?
@@ -145,7 +149,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.ProcSys, std.os.EpollSys, std.os.Libc } {
+    provide { std.sys.Host, std.sys.ProcSys, ExecDir, std.os.EpollSys, std.os.Libc } {
         let args = std.os.args()
         let fallback = std.sys.Env.var_non_empty("MISE_BLOOD_FALLBACK") ?? ""
         if (args.get_cloned(0) ?? "") == "--upstream" {
