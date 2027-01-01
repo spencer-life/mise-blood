@@ -26,6 +26,9 @@ priv struct Change {
 
 priv struct Request {
     mode: Mode,
+    user: bool = false,
+    override_file: bool = false,
+    append: bool = false,
     setting: Option<toml.Value> = .None,
     parts: Vec<str> = [],
     join: bool = false,
@@ -349,10 +352,11 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection
             }
         }
     }
-    let file = if plan.global { "config.toml" } else { "mise.toml" }
+    if (!selecting && !alias_edit && r.user != plan.global) || (r.override_file && !r.user) { fail usage() }
+    let file = if r.override_file { "config.override.toml" } else if plan.global { "config.toml" } else { "mise.toml" }
     if plan.global {
-        if (!selecting && !alias_edit) || plan.prepare { fail usage() }
-        global_location(cwd)?
+        if plan.prepare { fail usage() }
+        global_location(cwd, file)?
     } else if writing { authorize(cwd, trusted)? }
 
     // Pin the Linux configuration directory even across renames. A lock on its
@@ -371,7 +375,7 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection
         }
     }
     let path = "$pinned/$file"
-    if plan.global { global_guard(cwd, dir, pinned)? }
+    if plan.global { global_guard(cwd, dir, pinned, false, r.user)? }
     let before = snapshot(path, writing, plan.global)?
     if plan.directory is .Some(dir_stat) {
         if std.sys.Fs.stat_fd(dir)? != dir_stat || before != plan.original {
@@ -402,8 +406,8 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection
     if r.mode == .Check { fail Issue { message: "mise.toml needs formatting" } }
     if next.len() + plan.pending.len() * 32 > LIMIT { fail Issue { message: "edited document exceeds 16 MiB" } }
     if plan.global {
-        global_location(cwd)?
-        global_guard(cwd, dir, pinned)?
+        global_location(cwd, file)?
+        global_guard(cwd, dir, pinned, false, r.user)?
     }
     if std.path.resolve(pinned)? != cwd || snapshot(path, true, plan.global)? != before ||
         (selecting && has_lockfile(pinned)?) {

@@ -446,3 +446,40 @@ skip = ["z", "a", "z"]""",
         self.call("settings", "set", "-l", "sops.age_key=private", status=1)
         self.call("settings", "ls", "--json", "--toml", status=None)
         self.assertEqual(self.config.read_bytes(), before)
+
+    def test_local_add_and_assignment_forms(self):
+        actions = (
+            ("-l", "jobs=4"),
+            ("--local", "task.history", "false"),
+            ("create", "-l", "color", "no"),
+            ("add", "--local", "disable_hints", "b,a,b"),
+            ("--local", "add", "disable_hints=b,c"),
+            ("add", "-l", "idiomatic_version_file_enable_tools=ruby,go"),
+            ("add", "-l", "idiomatic_version_file_enable_tools=go,python"),
+            ("add", "-l", "env_file=.env.dev:.env.local"),
+            ("add", "-l", "env_file", ".env.local"),
+            ("set", "-l", "env_shell_expand=false"),
+            ("rm", "-l", "jobs"),
+        )
+        expected = []
+        for binary in (self.rust, self.blood):
+            self.config.write_text(SOURCE)
+            for i, args in enumerate(actions):
+                with self.subTest(args=args, binary=binary):
+                    self.call("settings", *args, binary=binary)
+                    parsed = tomllib.loads(self.config.read_text())
+                    if binary == self.rust:
+                        expected.append(parsed)
+                    else:
+                        self.assertEqual(parsed, expected[i])
+        self.compare("settings", "get", "disable_hints")
+        self.compare("settings", "--local", "-J")
+        before = self.config.read_bytes()
+        for args in (
+            ("-l", "jobs", "--override", "1"),
+            ("add", "-l", "trusted_config_paths=/untrusted"),
+            ("add", "-l", "env_file=a\n[env]\nBAD=1"),
+            ("--local", "task.history", "bad"),
+        ):
+            self.call("settings", *args, status=None)
+        self.assertEqual(self.config.read_bytes(), before)

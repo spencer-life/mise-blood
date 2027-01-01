@@ -95,7 +95,7 @@ priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 nee
     }
     let selecting = cli.verb == "use" || cli.verb == "unuse"
     let reading_values = cli.verb == "vars" || (cli.verb == "set" && !(cli.rest.any { s => s.contains("=") }))
-    let setting_edit = cli.verb == "settings" && (cli.rest.contains("set") || cli.rest.contains("unset"))
+    let setting_edit = editing_settings(cli)
     let editing = selecting || setting_edit || (cli.verb == "set" && !reading_values) || cli.verb == "unset" || cli.verb == "fmt" ||
         (cli.verb == "config" && (sub == "get" || sub == "set" || sub == "unset"))
     if editing && cli.verb == "fmt" && (cli.rest.contains("-s") || cli.rest.contains("--stdin")) {
@@ -107,6 +107,9 @@ priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 nee
     }
     if selecting && (cli.global_only || cli.rest.contains("-g") || cli.rest.contains("--global")) {
         return global_selection(cli)?
+    }
+    if setting_edit && !cli.rest.contains("-l") && !cli.rest.contains("--local") {
+        return edit_user_config(cli)?
     }
     let p = discover(cli)?
     check_policy(p)?

@@ -3,7 +3,7 @@ namespace mbl
 // Keep edit permissions separate from the much broader discovery schema.
 @derive(Copy, std.Eq)
 priv enum SettingKind {
-    Toggle, Count, Duration, Output, Names,
+    Toggle, Count, Duration, Output, Names, Paths,
 }
 
 @derive(Copy)
@@ -14,17 +14,17 @@ priv struct Setting {
 
 priv fn setting(key: str) -> Option<Setting> {
     match key {
-        "jobs" | "task.history_limit" => .Some(Setting { kind: .Count, writable: true })
+        "jobs" | "task.history_limit" | "task.monorepo_depth" | "http_retries" => .Some(Setting { kind: .Count, writable: true })
         "pin" | "offline" | "prefer_offline" | "quiet" | "silent" | "task.quiet" | "task.skip_depends" |
         "task.history" | "task.timings" | "task.source_freshness_equal_mtime_is_fresh" |
-        "task.disable_spec_from_run_scripts" => .Some(Setting { writable: true })
+        "task.disable_spec_from_run_scripts" | "task.show_full_cmd" | "task.ls_global" |
+        "task.monorepo_respect_gitignore" | "env_shell_expand" | "color" => .Some(Setting { writable: true })
         "task.timeout" => .Some(Setting { kind: .Duration, writable: true })
         "task.output" => .Some(Setting { kind: .Output, writable: true })
-        "locked" | "experimental" | "verbose" | "raw" | "task.logs" | "task.show_full_cmd" |
-        "lockfile_idiomatic_version_files" | "task.ls_global" | "task.monorepo_respect_gitignore" |
+        "locked" | "experimental" | "verbose" | "raw" | "task.logs" | "lockfile_idiomatic_version_files" |
         "task.source_freshness_hash_contents" => .Some(Setting {})
-        "task.monorepo_depth" => .Some(Setting { kind: .Count })
-        "idiomatic_version_file_enable_tools" | "idiomatic_version_file_disable_files" =>
+        "env_file" => .Some(Setting { kind: .Paths, writable: true })
+        "disable_hints" | "idiomatic_version_file_enable_tools" | "idiomatic_version_file_disable_files" =>
             .Some(Setting { kind: .Names, writable: true })
         "task.skip" => .Some(Setting { kind: .Names })
         _ => .None
@@ -58,11 +58,16 @@ priv fn setting_input(kind: SettingKind, raw: str, writing: bool) -> toml.Value 
             if writing && raw != "silent" && raw != "interleave" { fail unsupported("task output style") }
             .Str(raw.clone())
         }
-        .Names => {
+        .Names | .Paths => {
+            if raw == "[]" || raw.is_empty() { return .Array([]) }
+            let separator = if kind == .Paths { ":" } else { "," }
             let items: Vec<toml.Value> = []
-            for word in raw.split(",") {
+            let seen: std.Set<str> = std.Set.new()
+            for word in raw.split(separator) {
                 let name = word.trim()
-                if !name.is_empty() { items.push(.Str(name)) }
+                if !name.is_empty() && (kind == .Paths || seen.insert(name.clone())) {
+                    items.push(.Str(name))
+                }
             }
             .Array(items)
         }
@@ -74,7 +79,8 @@ pub fn setting_change(key: str, raw: Option<str>) -> Option<toml.Value> fails { 
     let .Some(spec) = setting(key) else { fail unsupported("editing this setting") }
     if !spec.writable { fail unsupported("editing this setting") }
     let .Some(value) = raw else { return .None }
-    .Some(normalized_setting(key, setting_input(spec.kind, value, true)?))
+    if value.contains("\n") || value.contains("\r") { fail invalid("expected a single setting value") }
+    .Some(setting_input(spec.kind, value, true)?)
 }
 
 priv fn legacy_task_setting(key: str) -> bool {
@@ -92,7 +98,8 @@ pub fn valid_setting_type(key: str, value: toml.Value) -> bool {
         .Toggle => value is .Bool(_)
         .Count => value is .Int(n) && (key != "jobs" || n >= 0)
         .Duration | .Output => value is .Str(_)
-        .Names => value is .Array(items) && !(items.any { item => !(item is .Str(_)) })
+        .Paths if value is .Str(_) => true
+        .Paths | .Names => value is .Array(items) && !(items.any { item => !(item is .Str(_)) })
     }
 }
 
@@ -129,12 +136,6 @@ priv fn check_settings_target(p: Project, cli: Cli) needs { std.sys.Env } fails 
 }
 
 // These fields are sorted sets in upstream settings, including local listings.
-priv fn normalized_setting(key: str, result: toml.Value) -> toml.Value {
-    if (key == "task.skip" || key == "task_skip" || key == "idiomatic_version_file_enable_tools" ||
-        key == "idiomatic_version_file_disable_files") { return sorted_names(result) }
-    result.clone()
-}
-
 priv fn sorted_names(result: toml.Value) -> toml.Value {
     if result is .Array(items) {
         let unique: std.Set<str> = std.Set.new()

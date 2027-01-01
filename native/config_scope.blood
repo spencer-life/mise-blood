@@ -1,0 +1,31 @@
+namespace mbl
+
+// A user's preferences never inherit policy, commands or path selectors
+// from the project in which the command happens to run.
+priv fn edit_user_config(cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if cli.no_config || cli.local_only || cli.global_only || !cli.profile.is_empty() ||
+        flag_env("MISE_AUTO_ENV")? || flag_env("MISE_ENV_CONF_D")? {
+        fail invalid("user configuration edits require a single scope without profiles")
+    }
+    if cli.dir != "." {
+        let dir = std.path.resolve(cli.dir)?
+        let root = mbl.layout.config_dir()
+        if !(std.sys.Fs.stat(dir)?.kind is .Dir) || dir == root || std.path.is_under_in(.Posix, dir, root) {
+            fail invalid("choose a working directory outside the user configuration directory")
+        }
+    }
+    check_policy(Project { cwd: "", config_dir: "" })?
+    mbl.editor.edit_user(args_for(cli))?
+}
+
+priv fn editing_settings(cli: Cli) -> bool {
+    if cli.verb != "settings" { return false }
+    let args = cli.rest.filter { arg => arg != "-l" && arg != "--local" && arg != "--override" }
+    let first = args.get_cloned(0) ?? return false
+    match first {
+        "get" | "ls" | "list" => false
+        "set" | "create" | "add" | "unset" | "remove" | "rm" | "del" | "delete" => true
+        _ => !first.starts_with("-") && (first.contains("=") || (args.len() == 2 && !args[1].starts_with("-")))
+    }
+}

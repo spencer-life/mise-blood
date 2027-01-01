@@ -350,10 +350,12 @@ settings get [--local] KEY
 settings ls [KEY] [--local | --all] [--json | --json-extended | --toml]
 Read an effective value or list declarations with their source files.
 Use --all for defaults, or --local for the nearest project file.
-Writes require --local and a trusted project.
+Writes target an approved user configuration directory by default.
+Use --local for this trusted project or --override for user overrides.
 
-  settings set --local KEY VALUE
-  settings unset --local KEY
+  settings set [--local | --override] KEY VALUE
+  settings add [--local | --override] KEY VALUE
+  settings unset [--local | --override] KEY
 
 Example: miseblood settings set --local jobs 4
 """
