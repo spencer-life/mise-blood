@@ -1,7 +1,36 @@
 namespace mbl
 
-// Registration is additive. Never replace a cd wrapper, a Rust mise
-// function or another tool's prompt hook.
+// Registration is additive. Leave existing wrappers and hooks alone.
+// Bash has no native chpwd event. Refresh after successful directory changes
+// so a second command on the same input line sees the new project. Keep the
+// ordinary prompt check for builtin cd, other wrappers and file changes.
+priv const BASH_DIRECTORY: str = r#"    if ! builtin alias @NAME@ >/dev/null 2>&1 && ! builtin declare -F @NAME@ >/dev/null 2>&1; then
+        function @NAME@ {
+            builtin @NAME@ "$@" || return $?
+            \__miseblood_hook || :
+            return 0
+        }
+        builtin typeset -g __MBL_@SLOT@
+        __MBL_@SLOT@="$(builtin declare -f @NAME@)"
+    fi
+"#
+
+priv const BASH_UNDO_DIRECTORY: str = r#"        if [[ -n "${__MBL_@SLOT@-}" ]]; then
+            if builtin test "$(builtin declare -f @NAME@ 2>/dev/null || :)" = "$__MBL_@SLOT@"; then
+                builtin unset -f @NAME@
+            fi
+            builtin unset -v __MBL_@SLOT@
+        fi
+"#
+
+priv fn bash_directories(template: str) -> str {
+    let code = ""
+    for name in ["cd", "pushd", "popd"] {
+        code.push(template.replace("@NAME@", name).replace("@SLOT@", std.text.ascii_upper_str(name)))
+    }
+    code
+}
+
 priv const BASH_REGISTER: str = r#"    local __mb_kind __mb_entry
     case "$(builtin declare -p PROMPT_COMMAND 2>/dev/null || :)" in
         '') __mb_kind=absent ;;
@@ -85,7 +114,7 @@ else
 function __miseblood_init {
     @LOCAL@
     local __mb_key
-    for __mb_key in __MBL_ACTIVE __MBL_BINDING __MBL_MARKER_OWNED __MBL_PROMPT_KIND __MBL_PRECMD __MBL_CHPWD __MBL_WRAPPER __MBL_TOOL_OLD __MBL_TOOL_LAST; do
+    for __mb_key in __MBL_ACTIVE __MBL_BINDING __MBL_CD __MBL_PUSHD __MBL_POPD __MBL_MARKER_OWNED __MBL_PROMPT_KIND __MBL_PRECMD __MBL_CHPWD __MBL_WRAPPER __MBL_TOOL_OLD __MBL_TOOL_LAST; do
         if builtin typeset -p -- "$__mb_key" >/dev/null 2>&1; then
             builtin printf '%s\n' 'miseblood: private shell state already exists' >&2
             return 1
@@ -129,6 +158,7 @@ function __miseblood_init {
             \__miseblood_restore || return 1
         fi
 @SESSION_REMOVE@
+@UNDO_DIRECTORIES@
 @REMOVE@
         if [[ "${__MBL_MARKER_OWNED-}" == 1 ]]; then
             if builtin test "${__MISEBLOOD_SHELL-}" = @SHELL@; then builtin unset -v __MISEBLOOD_SHELL; fi
@@ -137,6 +167,7 @@ function __miseblood_init {
         builtin unset -v __MBL_ACTIVE __MBL_BINDING
         builtin unset -f __miseblood_hook __miseblood_remove
     }
+@DIRECTORIES@
     @REFRESH@
 }
 if [[ -n "${BASH_VERSION-}" ]]; then builtin export -nf __miseblood_init; fi
@@ -158,6 +189,8 @@ priv fn prompt_script(shell: str, executable: str, manual: bool = false, quiet: 
         .replace("@GUARD@", shell_guard(shell)).replace("@SHELL@", shell)
         .replace("@RESTORE@", if bash { "builtin declare -F __miseblood_restore >/dev/null" }
             else { r"(( $+functions[__miseblood_restore] ))" })
+        .replace("@DIRECTORIES@", if bash && !manual { bash_directories(BASH_DIRECTORY) } else { "" })
+        .replace("@UNDO_DIRECTORIES@", if bash && !manual { bash_directories(BASH_UNDO_DIRECTORY) } else { "" })
         .replace("@REGISTER@", if manual { "" } else if bash { BASH_REGISTER } else { ZSH_REGISTER })
         .replace("@REMOVE@", if manual { "" } else if bash { BASH_REMOVE } else { ZSH_REMOVE })
         .replace("@REFRESH@", if manual { ":" } else { r"\__miseblood_hook" })

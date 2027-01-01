@@ -33,3 +33,13 @@ always checks the current project. It starts no background operations.
 `miseblood complete`, `miseblood completion` and `miseblood completions`
 all print the same [completion script](port.md#completion-and-prompt-behavior)
 for the selected shell.
+
+## Directory changes
+
+In Bash, automatic activation wraps `cd`, `pushd` and `popd` only when the
+name has no existing function or alias. A successful change refreshes the
+project before the next command on the same input line. A failed change
+keeps the original status and project. Zsh uses its native directory hook.
+Both shells also check the project at the prompt, including when you
+bypass a wrapper with `builtin cd`. Deactivation leaves later replacements
+and other prompt hooks intact.

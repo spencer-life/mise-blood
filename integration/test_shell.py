@@ -321,6 +321,62 @@ _.path="bin"
                     ],
                 )
 
+    def test_bash_refreshes_during_directory_changes_like_upstream(self):
+        for folder in ["first", "second"]:
+            (self.project / folder).mkdir()
+            (self.project / folder / "mise.toml").write_text(
+                f'[env]\nLABEL="{folder}"\n'
+            )
+        code = r"""
+        eval "$("$1" activate bash)"
+        cd first && printf 'cd=%s\n' "$LABEL"
+        pushd ../second >/dev/null && printf 'pushd=%s\n' "$LABEL"
+        if cd ./missing 2>/dev/null; then exit 1; fi
+        printf 'failed=%s\n' "$LABEL"
+        popd >/dev/null && printf 'popd=%s\n' "$LABEL"
+        cd .. && printf 'left=%s\n' "${LABEL-removed}"
+        eval "$("$1" deactivate)"
+        """
+        expected = [
+            "cd=first",
+            "pushd=second",
+            "failed=second",
+            "popd=first",
+            "left=removed",
+        ]
+        for binary in (self.reference, self.blood):
+            with self.subTest(binary=binary):
+                result = self.session("bash", self.env, code, binary)
+                self.assertEqual(result.stdout.splitlines(), expected)
+                self.assertEqual(result.stderr, "")
+
+    def test_bash_keeps_custom_directory_functions_and_later_replacements(self):
+        code = r"""
+        cd() { builtin cd "$@" && printf 'prior\n'; }
+        alias popd="printf 'other'"
+        shopt -s expand_aliases
+        set -a
+        eval "$("$1" activate bash)"
+        [[ "$(alias popd)" == *other* ]]
+        cd .
+        [[ "$(type -t pushd)" == function ]]
+        /bin/bash --noprofile --norc -c '[[ "$(type -t pushd)" == builtin ]]'
+        pushd() { printf 'replacement\n'; }
+        miseblood deactivate
+        [[ "$(alias popd)" == *other* ]]
+        cd .
+        pushd
+        unset -f cd pushd
+        unalias popd
+        eval "$("$1" activate bash)"
+        for key in cd pushd popd; do [[ "$(type -t "$key")" == function ]]; done
+        miseblood deactivate
+        for key in cd pushd popd; do [[ "$(type -t "$key")" == builtin ]]; done
+        """
+        result = self.session("bash", self.env, code, self.blood)
+        self.assertEqual(result.stdout.splitlines(), ["prior", "prior", "replacement"])
+        self.assertEqual(result.stderr, "")
+
     def test_clean_interactive_prompts_refresh_after_cd_and_keep_exit_status(self):
         first = self.project / "first"
         second = self.project / "second"
