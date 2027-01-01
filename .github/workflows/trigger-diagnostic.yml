@@ -1,0 +1,16 @@
+name: Trigger diagnostic
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [diagnostics/pr-trigger-check-20261231]
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo event-delivered
