@@ -1,0 +1,69 @@
+namespace mbl
+
+test "script declarations are literal and positional references may be reused" {
+    let text = "python3 show.py {{ arg(name='who') }} --name={{arg(name='who')}} {{option(name=\"out-file\", short = 'o')}} {{flag(name='verbose', short='v')}}"
+    let plan = collect_declarations([text], "", "")?
+    assert plan.fields.len() == 3 && plan.commands.len() == 1
+    assert plan.fields[0].name == "who" && plan.fields[0].required
+    assert plan.fields[1].name == "out-file" && plan.fields[1].key == "out_file"
+    assert plan.fields[1].placeholder == "[out-file]" && !plan.fields[1].required
+    assert plan.fields[2].boolean && plan.fields[2].short == "-v"
+    assert !has_declarations(["echo {{env.ARG}}", "echo arg(name)", "echo {{env.NAME}} 'arg(literal)'"])
+    assert has_declarations(["echo {{ arg (name = 'x') }}"])
+}
+
+test "script declarations use fixed shell source and skip absent words only" {
+    provide { std.sys.Env.Test } {
+        let text = "python3 show.py {{arg(name='who')}} {{option(name='value')}} {{flag(name='loud')}}"
+        let plan = collect_declarations([text], "", "")?
+        let literal = "'quoted' $(printf other); ☂\n"
+        let env = Changes {}
+        let args: Vec<str> = [literal.clone(), "--value="]
+        let result = task_arguments("", args, env, false)?
+        let commands = declared_commands(plan, args, env, false, mut result)?
+        let cmd = commands[0]
+        assert cmd.args[2] == r#""$@""#
+        assert cmd.args[4] == "python3" && cmd.args[5] == "show.py"
+        assert cmd.args[6] == literal && cmd.args[7] == "" && cmd.args[8] == "false"
+        assert result.env.contains("usage_who=$literal") && result.env.contains("usage_value=")
+        let missing = task_arguments("", [], env, false)?
+        assert (try declared_commands(plan, [], env, false, mut missing)).is_err()
+    }
+}
+
+test "script declarations refuse nonliteral attributes, duplicates and complex shell syntax" {
+    for expr in [
+        "arg()", "arg(name=env.INPUT)", "arg(name='x', name='y')", "arg(name='x', var=true)",
+        "arg(name='x') | safe", "arg(name='x', short='x')", "option(name='x', short='xx')",
+        "flag(name='x', default=true)", "flag(name='x', long='alternative')", "flag(name='x', required='true')",
+    ] {
+        assert (try declaration_field(expr)).is_err()
+    }
+    for script in [
+        "{{arg(name='cmd')}}", "printf '{{arg(name=\"who\")}}'", "echo \"{{arg(name='x')}}\"",
+        "echo {{arg(name='x')}} && true", "echo {{arg(name='x')}} > output", "echo {{arg(name='x')}}\ntrue",
+        "echo $(printf test) {{arg(name='x')}}", "echo {{arg(name='x')}} {{env.TEST}}",
+        "sh -c {{arg(name='x')}}", "eval {{arg(name='x')}}", "echo {{arg(name='x')}} {{flag(name='x')}}",
+        "echo {{flag(name='verbose',short='v')}} {{option(name='value',short='v')}}",
+    ] {
+        assert (try collect_declarations([script.clone()], "", "")).is_err()
+    }
+    let script = "echo {{arg(name='who')}}"
+    assert (try collect_declarations([script.clone()], "", "bash -c")).is_err()
+    assert (try collect_declarations([script], "arg \"x\"", "")).is_err()
+}
+
+test "script declaration setting honors project layers and the environment override" {
+    provide { std.sys.Env.Test } {
+        let p = Project { cwd: "/", config_dir: "/" }
+        let config = parsed("[settings.task]\ndisable_spec_from_run_scripts=true", "test")?
+        p.unfiltered.push(Layer { global: true, source: "config.toml", root: "/", doc: config })
+        assert declarations_disabled(p)?
+        std.sys.Env.Test.set("MISE_TASK_DISABLE_SPEC_FROM_RUN_SCRIPTS", "false")
+        assert !declarations_disabled(p)?
+        std.sys.Env.Test.set("MISE_TASK_DISABLE_SPEC_FROM_RUN_SCRIPTS", "YES")
+        assert declarations_disabled(p)?
+        std.sys.Env.Test.set("MISE_TASK_DISABLE_SPEC_FROM_RUN_SCRIPTS", "invalid")
+        assert (try declarations_disabled(p)).is_err()
+    }
+}

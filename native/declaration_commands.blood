@@ -1,0 +1,148 @@
+namespace mbl
+
+// Each word is either literal text or a single unquoted declaration with
+// literal affixes. No shell syntax is reconstructed from supplied values.
+priv struct DeclarationWord {
+    text: str,
+    key: str = "",
+    suffix: str = "",
+    boolean: bool = false,
+}
+
+priv struct Declarations {
+    fields: Vec<UsageField> = [],
+    seen: Map<str, str> = Map.new(),
+    commands: Vec<Vec<DeclarationWord>> = [],
+}
+
+priv fn declaration_word(ch: u8) -> bool {
+    std.text.is_ascii_alnum(ch) || ch == '_' || ch == '-' || ch == '.' || ch == '/' ||
+        ch == ':' || ch == '+' || ch == '=' || ch == ',' || ch == '@' || ch == '%' || ch == '!'
+}
+
+priv fn remember_declaration(mut plan: Declarations, expression: str) -> DeclarationWord fails { Problem } {
+    let field = declaration_field(expression)?
+    let word = DeclarationWord { text: "", key: field.key.clone(), boolean: field.boolean }
+    if plan.seen.lookup(field.key) is .Some(prior) {
+        if !field.positional || prior != expression { fail declaration_error() }
+        return word
+    }
+    if plan.fields.len() >= 128 { fail declaration_error() }
+    if !field.short.is_empty() {
+        if plan.seen.contains(field.short) { fail declaration_error() }
+        plan.seen.insert(field.short.clone(), "")
+    }
+    plan.seen.insert(field.key.clone(), expression.clone())
+    plan.fields.push(field)
+    word
+}
+
+priv fn declaration_script(mut plan: Declarations, text: str) fails { Problem } {
+    let words: Vec<DeclarationWord> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let ch = text.byte(i)
+        if ch == ' ' || ch == '\t' { i += 1; continue }
+        if words.len() >= 2048 { fail declaration_error() }
+        let start = i
+        if ch == '\'' || ch == '"' {
+            if words.is_empty() { fail declaration_error() }
+            i += 1
+            while i < text.len() && text.byte(i) != ch {
+                if ch == '"' && (text.byte(i) == '\\' || text.byte(i) == 36 || text.byte(i) == 96) {
+                    fail declaration_error()
+                }
+                i += 1
+            }
+            if i == text.len() { fail declaration_error() }
+            let literal = text[start + 1..i].clone()
+            if literal.contains("{{") { fail declaration_error() }
+            words.push(DeclarationWord { text: literal })
+            i += 1
+        } else {
+            while i < text.len() && declaration_word(text.byte(i)) { i += 1 }
+            let prefix = text[start..i].clone()
+            if i + 1 < text.len() && text.byte(i) == '{' && text.byte(i + 1) == '{' {
+                if words.is_empty() { fail declaration_error() }
+                let end = text.find_from("}}", i + 2) ?? fail declaration_error()
+                let word = remember_declaration(mut plan, text[i + 2..end].trim().clone())?
+                word.text = prefix
+                i = end + 2
+                let suffix = i
+                while i < text.len() && declaration_word(text.byte(i)) { i += 1 }
+                word.suffix = text[suffix..i].clone()
+                words.push(word)
+            } else {
+                if prefix.is_empty() { fail declaration_error() }
+                if words.is_empty() {
+                    if prefix.contains("=") || prefix.starts_with("-") || prefix.starts_with("!") { fail declaration_error() }
+                    let name = std.path.file_name(prefix) ?? fail declaration_error()
+                    match name {
+                        "eval" | "trap" | "source" | "." | "exec" | "env" | "command" |
+                        "sh" | "bash" | "dash" | "zsh" | "fish" | "ksh" | "ash" |
+                        "if" | "case" | "while" | "until" | "for" | "do" | "done" | "then" | "fi" => fail declaration_error()
+                        _ => {}
+                    }
+                }
+                words.push(DeclarationWord { text: prefix })
+            }
+        }
+        if i < text.len() && text.byte(i) != ' ' && text.byte(i) != '\t' { fail declaration_error() }
+    }
+    if words.is_empty() { fail declaration_error() }
+    plan.commands.push(words)
+}
+
+priv fn collect_declarations(scripts: Vec<str>, spec: str, shell: str) -> Declarations fails { Problem } {
+    if !spec.is_empty() || !shell.is_empty() || scripts.len() > 128 { fail declaration_error() }
+    let plan = Declarations {}
+    let size: u64 = 0
+    for script in scripts {
+        size += script.len()
+        if size > 65536 || script.contains("{%") || script.contains("{#") || script.contains("\0") {
+            fail declaration_error()
+        }
+        declaration_script(mut plan, script.trim().clone())?
+    }
+    if plan.fields.is_empty() { fail declaration_error() }
+    plan
+}
+
+// Pass a fixed source string to sh so ordinary built-ins like printf retain
+// their usual behavior. Neither static words nor input data can change it.
+priv fn declaration_command(words: Vec<DeclarationWord>, values: Map<str, str>, bypass: bool) -> std.sys.Command {
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args = ["-e", "-c", r#""$@""#, "sh"]
+    for word in words {
+        if word.key.is_empty() { cmd.args.push(word.text.clone()); continue }
+        let value: Option<str> = if bypass { .None } else { values.lookup(word.key) }
+        if !bypass && value.is_none() && word.boolean { value = .Some("false") }
+        // An omitted optional value removes the word. An explicitly supplied
+        // empty string is a real argument, even with no literal affixes.
+        if value.is_none() && word.text.is_empty() && word.suffix.is_empty() { continue }
+        let body = value ?? ""
+        cmd.args.push("${word.text}$body${word.suffix}")
+    }
+    cmd
+}
+
+priv fn declared_commands(plan: Declarations, args: Vec<str>, env: Changes, raw: bool, mut arguments: TaskArguments)
+    -> Vec<std.sys.Command> needs { std.sys.Env } fails { Problem } {
+    let bypass = raw || args.contains("-h") || args.contains("--help")
+    let values: Map<str, str> = Map.new()
+    if !bypass {
+        values = usage_values(plan.fields, args, env)?
+        for key in values.keys_view() {
+            if values.get_view(key) is .Some(value) { arguments.env.push("usage_$key=$value") }
+        }
+    }
+    let commands: Vec<std.sys.Command> = []
+    for i in 0..plan.commands.len() {
+        let cmd = declaration_command(plan.commands[i], values, bypass)
+        if bypass && i + 1 == plan.commands.len() {
+            for arg in args { cmd.args.push(arg.clone()) }
+        }
+        commands.push(cmd)
+    }
+    commands
+}

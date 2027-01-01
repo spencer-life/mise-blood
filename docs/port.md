@@ -69,6 +69,13 @@ bypasses usage parsing. The parser caps specifications at 64 KiB, 2,048 tokens
 and 128 fields. Advanced usage constructs, completion commands, generated help
 parity and arbitrary template expressions need upstream mise.
 
+For older projects, the port recognizes deprecated declarations such as
+`echo {{ arg(name='who') }}`, `{{ option(name='output', short='o') }}` and
+`{{ flag(name='verbose', short='v') }}`. Use an unquoted declaration after a
+fixed command in a simple argument list. Values are passed as separate
+arguments. Quoted declarations, complex shell expressions, mixed usage
+specifications and custom shells require Rust. Prefer `usage` for new tasks.
+
 Blood reads existing task history without adding runs. It does not implement
 the full task cache, remote task sources, daemons, interactive prompts,
 secret providers, sandboxing, change detection across a monorepo or watch mode.

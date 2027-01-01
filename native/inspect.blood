@@ -171,12 +171,11 @@ priv fn detail_env(raw: toml.Value) -> Vec<str> fails { Problem } {
 }
 
 priv fn detail_json(row: TaskInfo) -> str fails { Problem } {
-    for line in row.run {
-        if line.contains("arg(") || line.contains("option(") || line.contains("flag(") {
-            fail unsupported("task argument template")
-        }
-    }
-    let usage = usage_metadata(row)?
+    detail_with_usage(row, declaration_metadata(row)?)?
+}
+
+priv fn detail_with_usage(row: TaskInfo, schema: Usage) -> str fails { Problem } {
+    let usage = schema.clone()
     let detail: Map<str, std.json.Value> = std.json.decode(std.json.encode(row)) ?? fail invalid("invalid task metadata")
     for key in ["usage", "args", "global", "timeout"] { let _ = detail.shift_remove(key) }
     let before = detail_dependencies(mut detail, "depends", row.depends)?
@@ -213,7 +212,9 @@ priv fn print_info(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, s
         if !item.usage.is_empty() && !t.blocked.is_empty() { fail unsupported(t.blocked) }
         if t.spec.get("env") is .Some(raw) { item.env = detail_env(raw)? }
         item.history = prior(root, history_dir(root), t.name)
-        output(detail_json(item)?)?
+        if has_declarations(item.run) && declarations_disabled(p)? {
+            output(detail_with_usage(item, usage_metadata(item)?)?)?
+        } else { output(detail_json(item)?)? }
         output("\n")?
         return
     }

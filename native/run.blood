@@ -113,6 +113,13 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
         cmd.args = call.args.clone()
         job.commands.push(cmd)
         job.display.push(file)
+    } else if has_declarations(t.run) {
+        if declarations_disabled(p)? { fail invalid("task argument declarations disabled by settings.task.disable_spec_from_run_scripts") }
+        let plan = collect_declarations(t.run, spec, shell)?
+        for command in declared_commands(plan, call.args, env, raw_args, mut arguments)? {
+            job.commands.push(command.clone())
+        }
+        for script in t.run { job.display.push(script.clone()) }
     } else {
         for i in 0..t.run.len() {
             let text = task_render(t.run[i], t.root, p.cwd, env, raw_args)?
