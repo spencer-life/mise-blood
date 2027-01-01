@@ -203,9 +203,26 @@ shell timings, separate controls or individual workloads.
 
 ## Development
 
+After setup, use the isolated project wrapper to run the same tasks with
+either CLI. Put `--blood` first to select the local build. The wrapper
+uses regular mise by default and never substitutes one runner for the other.
+
 ```sh
-python3 scripts/mise_project.py run ci
+python3 scripts/mise_project.py --blood tasks --name-only
+python3 scripts/mise_project.py --blood run --timings format:check ::: lint
+python3 scripts/mise_project.py --blood run ci
 python3 scripts/mise_project.py run security
 ```
+
+| Task | When to run it |
+| --- | --- |
+| `format:check` and `lint` | Check formatting, source, Markdown and project configuration without editing files. |
+| `blood:build` and `blood:package` | Compile the release executable or create its Linux archive. |
+| `ci` | Run the repository checks, Blood tests, integration tests and benchmark correctness checks. |
+| `benchmark` | Build the CLI and time the two implementations on comparable inputs. |
+
+The [task definitions](mise.toml) still call external tools. For example,
+`format:check` invokes Ruff and Taplo. An explicit `mise` in a task still
+means regular mise. Setup, reference validation and benchmarks use it.
 
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Development setup](docs/environments.md)

@@ -105,13 +105,31 @@ def environment(root: Path, inherited: dict[str, str]) -> dict[str, str]:
     return env
 
 
+def project_command(root: Path, argv: list[str]) -> list[str]:
+    """Select the runner explicitly. Never change PATH or retry with another CLI."""
+    if argv[:1] == ["--blood"]:
+        binary = root / "build" / "mise-blood"
+        if (
+            binary.parent.is_symlink()
+            or binary.is_symlink()
+            or not binary.is_file()
+            or not os.access(binary, os.X_OK)
+        ):
+            raise SystemExit(
+                "Expected a local build/mise-blood executable. "
+                "Run python3 scripts/blood_cli.py build first."
+            )
+        return [str(binary), *argv[1:]]
+    mise = shutil.which("mise")
+    if mise is None:
+        raise SystemExit("mise is required; install it from the official source")
+    return [mise, *argv]
+
+
 def main() -> int:
     root = Path(__file__).resolve().parents[1]
-    binary = shutil.which("mise")
-    if binary is None:
-        raise SystemExit("mise is required; install it from the official source")
     return subprocess.run(
-        [binary, *sys.argv[1:]],
+        project_command(root, sys.argv[1:]),
         cwd=root,
         env=environment(root, dict(os.environ)),
         check=False,

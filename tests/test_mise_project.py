@@ -4,11 +4,48 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from scripts.mise_project import environment
+from scripts.mise_project import environment, project_command
 
 
 class MiseProjectTests(unittest.TestCase):
+    def test_project_runner_is_an_explicit_choice(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch("scripts.mise_project.shutil.which", return_value="/tools/mise"):
+                self.assertEqual(
+                    project_command(root, ["run", "task", "--", "--blood"]),
+                    ["/tools/mise", "run", "task", "--", "--blood"],
+                )
+                with self.assertRaisesRegex(SystemExit, "blood_cli.py build"):
+                    project_command(root, ["--blood", "tasks"])
+            binary = root / "build" / "mise-blood"
+            binary.parent.mkdir()
+            binary.write_text("#!/bin/sh\n")
+            binary.chmod(0o700)
+            with patch("scripts.mise_project.shutil.which", return_value=None):
+                self.assertEqual(
+                    project_command(root, ["--blood", "run", "ci"]),
+                    [str(binary), "run", "ci"],
+                )
+
+    def test_native_runner_rejects_linked_binary_or_build_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "target"
+            target.mkdir()
+            other = target / "mise-blood"
+            other.touch(mode=0o700)
+            (root / "build").symlink_to(target, target_is_directory=True)
+            with self.assertRaisesRegex(SystemExit, "build/mise-blood"):
+                project_command(root, ["--blood", "tasks"])
+            second = root / "second"
+            (second / "build").mkdir(parents=True)
+            (second / "build/mise-blood").symlink_to(other)
+            with self.assertRaisesRegex(SystemExit, "build/mise-blood"):
+                project_command(second, ["--blood", "tasks"])
+
     def test_rejects_linked_state_without_overwriting_the_target(self):
         for part in (".repo-state", ".repo-state/mise", ".repo-state/mise/config"):
             with self.subTest(part=part), tempfile.TemporaryDirectory() as directory:
