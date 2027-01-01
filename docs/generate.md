@@ -63,6 +63,61 @@ metadata and local `core.hooksPath` overrides require manual installation.
 An existing user hook is preserved. To undo an installation, remove the
 generated file after checking that you have no local edits to keep.
 
+## Pinning the CLI for another environment
+
+The Linux installer, CI workflow and dev container templates calculate
+the SHA-256 digest of the exact `miseblood` executable that generates
+them. Supply the uncompressed Linux x86-64 executable.
+Distribute that same build in `vendor/miseblood-linux-x86_64`, set
+`MISEBLOOD_BINARY_SOURCE` to its path, or provide an HTTPS download URL
+in `MISEBLOOD_BINARY_URL`. In a checkout of this repository, the scripts
+can also use `build/miseblood`. Generation itself stays offline.
+
+```sh
+miseblood generate install-script
+miseblood generate install-script --localize --write
+./bin/miseblood --version
+```
+
+The default output is a shell script intended for the project's `bin`
+directory. `--write` creates `bin/miseblood`. Pass a different relative path
+after `--write` if needed. On first use, the script verifies the executable
+before installing a private copy. Later runs verify the installed bytes.
+An unexpected existing file stops installation. Regenerate the script with
+the new build to change the digest. The version option only accepts the
+running release.
+
+The default installation is under the user's miseblood data directory.
+`--localize` keeps config, data, cache and state in separate subdirectories
+of `.miseblood` for this command. Override the root with `--localized-dir`
+and exclude local state from Git. The wrapper does not grant project trust.
+
+## CI and dev containers
+
+```sh
+miseblood generate github-action --name checks --task ci
+miseblood generate devcontainer --name example
+```
+
+Inspect each template before adding `--write`. Written files go to
+`.github/workflows/checks.yml` and `.devcontainer/devcontainer.json` for
+these examples. Templates use `install --locked` in the workspace. Review
+the project's lockfile, tools and tasks before enabling them. Trust is scoped
+to the generated job or setup command and is never saved as a user grant.
+
+The GitHub workflow targets the current branch and also responds to tags,
+pull requests and manual dispatch. It checks out with read-only permissions,
+disables saved checkout credentials and runs the selected task. To use a URL,
+set the GitHub Actions repository variable `MISEBLOOD_BINARY_URL` to a
+public HTTPS location for the raw binary. Keep credentials out of this
+variable. Upgrade pull request generation is unsupported.
+
+The dev container uses a Linux image with GNU coreutils. It installs the
+verified binary in `~/.local/bin`. Use `--image` to select another compatible
+image. `--mount-mise-data` adds a named volume and uses `sudo` inside the
+container to create a private directory for tools on that volume. Without
+this flag the setup needs no elevated privileges.
+
 ## File safety
 
 The generators write below the selected directory and refuse links,

@@ -1,7 +1,11 @@
 """Generate files and inspect wrappers in disposable, explicitly trusted roots."""
 
+import hashlib
+import json
 import os
 import re
+import textwrap
+from pathlib import Path
 
 from integration.test_shell import ShellFixture
 
@@ -200,3 +204,116 @@ class GenerateGitHook(GenerationFixture):
         (self.git / "config").write_text("[core]\nhooksPath = .hooks\n")
         self.generate("git-pre-commit", "--hook", "pre-push", "--write", ok=False)
         self.assertEqual(list(hook.parent.iterdir()), [hook])
+
+
+class GenerateInstaller(GenerationFixture):
+    def test_pins_current_build_and_localizes_only_child_state(self):
+        digest = hashlib.sha256(self.blood.read_bytes()).hexdigest()
+        source = self.generate("install-script")
+        self.assertIn(digest, source)
+        self.assertEqual(source, self.generate("bootstrap"))
+        self.generate(
+            "install-script",
+            "--write",
+            "scripts/local/tool",
+            "--localize",
+            "--localized-dir",
+            "project's (literal) state",
+        )
+        self.assertFalse((self.project / "project's (literal) state").exists())
+        script = self.project / "scripts/local/tool"
+        state = self.project / "project's (literal) state"
+        result = self.invoke(
+            [script, "dirs", "--json"],
+            self.env | {"MISEBLOOD_BINARY_SOURCE": str(self.blood)},
+        )
+        dirs = json.loads(result.stdout)
+        for scope in ("config", "cache", "data", "state"):
+            self.assertEqual(dirs[scope], str(state / scope))
+        self.assertEqual(dirs["shims"], str(state / "data/shims"))
+        installed = list((state / "data/cli").iterdir())
+        self.assertEqual(len(installed), 1)
+        self.assertEqual(hashlib.sha256(installed[0].read_bytes()).hexdigest(), digest)
+        self.assertEqual(
+            self.invoke([script, "--version"], self.env).stdout,
+            self.invoke([self.blood, "--version"], self.env).stdout,
+        )
+
+    def test_rejects_tampered_input_and_never_overwrites_other_programs(self):
+        self.generate("install-script", "--write")
+        script = self.project / "bin/miseblood"
+        source = self.project / "vendor/miseblood-linux-x86_64"
+        source.parent.mkdir()
+        source.write_text("#!/bin/sh\ntouch executed\n")
+        source.chmod(0o700)
+        target = self.root / "stage/miseblood"
+        env = self.env | {"MISEBLOOD_INSTALL_PATH": str(target)}
+        failed = self.invoke([script, "--version"], env, ok=False)
+        self.assertIn("SHA-256", failed.stderr)
+        self.assertEqual(list(target.parent.iterdir()), [])
+        target.write_text("untouched")
+        self.invoke([script, "--version"], env, ok=False)
+        self.assertEqual(target.read_text(), "untouched")
+        self.assertFalse((self.project / "executed").exists())
+        self.generate("install-script", "--version", "999.9.9", ok=False)
+        self.generate(
+            "install-script", "--localize", "--localized-dir=../other", ok=False
+        )
+
+    def test_devcontainer_template_and_user_controlled_fields(self):
+        options = ["--name", 'demo "app"', "-i", "example/base:1"]
+        data = json.loads(self.generate("devcontainer", *options))
+        self.assertEqual(data["name"], 'demo "app"')
+        self.assertEqual(data["image"], "example/base:1")
+        self.assertEqual(data["mounts"], [])
+        self.assertEqual(data["waitFor"], "postCreateCommand")
+        self.assertNotIn("features", data)
+        self.invoke(
+            data["postCreateCommand"],
+            self.env | {"MISEBLOOD_BINARY_SOURCE": str(self.blood)},
+        )
+        self.assertTrue((Path(self.env["HOME"]) / ".local/bin/miseblood").is_file())
+        self.assertFalse((self.project / "ran").exists())
+        self.generate("devcontainer", "--mount-mise-data", "--write")
+        file = self.project / ".devcontainer/devcontainer.json"
+        mounted = json.loads(file.read_text())
+        self.assertEqual(mounted["mounts"][0]["type"], "volume")
+        self.assertEqual(
+            mounted["containerEnv"]["MISEBLOOD_DATA_DIR"], "/mnt/miseblood-data/tools"
+        )
+        self.generate("devcontainer", "--image", "bad\nimage", ok=False)
+        self.generate("devcontainer", "--name", "${localEnv:USER}", ok=False)
+
+    def test_workflow_uses_checked_out_branch_and_runs_reviewed_fixture(self):
+        git = self.project / ".git"
+        git.mkdir()
+        (git / "HEAD").write_text("ref: refs/heads/feature/@TASK@\n")
+        self.config.write_text('[tasks]\nci="printf generated"\n')
+        source = self.generate("github-action", "--name", "tests", "-t", "ci")
+        branch = re.search(r"^    branches: (.+)$", source, re.MULTILINE)[1]
+        self.assertEqual(json.loads(branch), ["feature/@TASK@"])
+        self.assertIn("contents: read", source)
+        self.assertIn("persist-credentials: false", source)
+        self.assertNotIn("pull_request_target", source)
+        self.assertNotIn("secrets.", source)
+        self.assertRegex(source, r"uses: actions/checkout@[0-9a-f]{40}\n")
+        script = textwrap.dedent(source.partition("run: |\n")[2])
+        self.assertTrue(script.startswith("set -eu\n"))
+        env = self.env | {
+            "GITHUB_WORKSPACE": str(self.project),
+            "RUNNER_TEMP": self.env["TMPDIR"],
+            "MISEBLOOD_TASK": "ci",
+            "MISEBLOOD_BINARY_SOURCE": str(self.blood),
+        }
+        self.assertEqual(
+            self.invoke(["/bin/sh", "-ec", script], env).stdout, "generated"
+        )
+        self.generate("github-action", "--write", "--name=tests")
+        target = self.project / ".github/workflows/tests.yml"
+        self.assertEqual(target.read_text(), source)
+        target.write_text("existing")
+        self.generate("github-action", "--write", "--name=tests", ok=False)
+        self.assertEqual(target.read_text(), "existing")
+        self.generate("github-action", "--write", "--name=../../outside", ok=False)
+        self.generate("github-action", "--task", "${{ secrets.TOKEN }}", ok=False)
+        self.generate("github-action", "--upgrade-pr", ok=False)

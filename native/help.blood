@@ -325,7 +325,12 @@ generate task-docs [--style simple|detailed] [-o FILE [--inject]]
 generate task-docs --multi [--index] -o DIR
 generate task-stubs [--dir DIR] [--mise-bin PATH] [--dry-run]
 generate git-pre-commit [--hook HOOK] [--task TASK] [--write] [-- FLAGS]
-Generate task documentation, executable Linux task wrappers or a Git hook.
+generate install-script [--localize] [--localized-dir DIR] [--write [PATH]]
+generate github-action [--name NAME] [--task TASK] [--write]
+generate devcontainer [--name NAME] [--image IMAGE] [--mount-mise-data] [--write]
+The installer, container and CI templates check this binary's SHA-256.
+Supply the same build in vendor/miseblood-linux-x86_64 or via an HTTPS
+MISEBLOOD_BINARY_URL. The generated scripts never download during generation.
 Only --write installs a hook. Existing user scripts are preserved.
 """
         "complete" | "completion" | "completions" => """
