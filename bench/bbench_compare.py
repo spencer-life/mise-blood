@@ -117,7 +117,7 @@ def measure(case, runner, binaries, f, runs, warmup):
     _, err, _ = compare.run(runner, args, f)
     if err or output_digest(case, binaries, f) != digest:
         raise ValueError("bbench emitted diagnostics or CLI output changed")
-    if snapshot(f) != original or any((f.root / "state/task-history").rglob("*.json")):
+    if snapshot(f) != original or compare.wrote_history(f):
         raise ValueError("fixture changed or task history was written")
     return checked_results(
         json.loads(private.read_text()), commands, digest, runs, warmup

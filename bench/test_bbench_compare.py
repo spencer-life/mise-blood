@@ -94,6 +94,30 @@ class BbenchTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     bc.checked_results(report, COMMANDS, DIGEST, 2, 1)
 
+    def test_unexpected_history_in_either_store_invalidates_the_control(self):
+        case = bc.SELECTED["registry-node"]
+
+        def run(binary, args, fixture):
+            if binary != "bbench":
+                return STDOUT, "", {}
+            records = fixture.root / "state" / subdir / "task-history" / "project"
+            records.mkdir(parents=True)
+            (records / "run.json").write_text("{}")
+            Path(args[args.index("--json") + 1]).write_text(json.dumps(example()))
+            return "", "", {}
+
+        for subdir in ("", "mise-blood"):
+            with (
+                self.subTest(store=subdir),
+                tempfile.TemporaryDirectory() as tmp,
+                patch.object(bc.compare, "run", run),
+                self.assertRaisesRegex(ValueError, "history was written"),
+            ):
+                fixture = bc.fixture(Path(tmp), "empty")
+                bc.measure(
+                    case, "bbench", ("private/before", "private/after"), fixture, 2, 1
+                )
+
     def test_direct_mode_and_independent_postflight(self):
         case = bc.SELECTED["registry-node"]
         calls = []

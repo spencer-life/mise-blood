@@ -21,7 +21,8 @@ executable copies. The fixture supplies a clean environment, limits trust to
 the project and sets `MISE_OFFLINE=1`, `MISE_AUTO_INSTALL=0`, `MISE_TASK_HISTORY=0`
 and `BLOOD_SHIM_OFF=1` for both. bbench launches each CLI directly in ABBA
 order with piped output. The `hello` task and mock Node program exercise the
-CLIs’ own command execution.
+CLIs’ own command execution. After timing, the harness checks both task
+history directories for unexpected writes.
 
 Python checks both outputs against the fixture and each other before and
 after timing. bbench verifies exit status and SHA-256 of unsorted stdout in

@@ -32,11 +32,11 @@ Every sample launches a new process. Each workload gets a separate project, cach
 
 Five `cold-` cases repeat listing 500 tasks, a shell task, a pinned environment, an install dry run and a CI task graph. Two more measure configuration changes only on first use. Each first-use invocation gets a new project and home, empty CLI cache and state, and its own copy of any required mock installations. This applies even to preflight, warmups and separate memory runs. Fixture construction and cleanup happen outside the timer.
 
-First use measures CLI initialization with warm operating system caches. The runner never flushes the page cache, restarts the machine, downloads packages or uses a real tool store. Compare the two binaries within each row. Reused and first-use rows are measured at different times, so their difference can include scheduling and load changes.
+First use measures CLI initialization with warm operating system caches. The runner never flushes the page cache, restarts the machine, downloads packages or uses a real tool store for portable cases. Compare the two binaries within each row. Reused and first-use rows are measured at different times, so their difference can include scheduling and load changes.
 
 ## What counts as a match
 
-Each side receives a separate temporary copy of the same inputs. The runner constructs the entire child environment, including isolated home, config, data, state, system, cache and temporary directories. It trusts only the generated project, restricts config discovery to the fixture, sets `MISE_OFFLINE=1` and `MISE_AUTO_INSTALL=0`, and supplies `PATH=/usr/bin:/bin`. No user task, managed credential or installed runtime is needed.
+Each side receives a separate temporary copy of the same inputs. The runner constructs the entire child environment, including isolated home, config, data, state, system, cache and temporary directories. It trusts only the generated project, restricts config discovery to the fixture, sets `MISE_OFFLINE=1` and `MISE_AUTO_INSTALL=0`, and supplies `PATH=/usr/bin:/bin`. The portable cases use system utilities and Python. No user task, managed credential or managed runtime is needed.
 
 Both binaries must satisfy independent assertions in [workloads.py](workloads.py) before any timings are reported. `--check-only` performs this preflight, identifies the failing case and side, and exits nonzero on mismatch. It writes no results. Timed, warmup and memory samples are all checked again outside the timer. A mismatch, timeout or changed executable stops the comparison. The runner refuses to overwrite existing results.
 
@@ -48,8 +48,28 @@ Both binaries must satisfy independent assertions in [workloads.py](workloads.py
 - The tool fixture supplies a local executable in the Node 26.15.0 install layout. It verifies paths, version, active installation, command arguments, environment and a nested override. The configuration list must return both full source records in precedence order.
 - The formatter reads 48 task tables through redirected standard input. Its complete output must equal the expected formatted text, preserve the parsed TOML values and leave the project directory empty.
 - The [argument example](../examples/usage/mise.toml) passes a name with a space and a language flag with a fixed set of choices. Output must match the Spanish greeting and standard error must be empty.
-- The history fixture supplies 100 synthetic tasks with ten stored runs each. The check compares all summary fields, including failed runs and median duration. The variables fixture checks 100 key/value pairs. The bare execution case runs `/usr/bin/true` with configuration disabled and requires empty output.
+- The history fixture supplies 100 synthetic tasks with ten stored runs each. The check compares all summary fields, including failed runs and median duration. The variables fixture checks 100 key/value pairs. The bare execution case runs `/usr/bin/printf` with configuration disabled and requires an exact marker and empty standard error. A separate preflight uses `/usr/bin/false` and requires exit status 1.
 - Version checks allow each binary to identify itself. Extra fields, history, help text, formatting and diagnostics can differ outside the stated checks. Compare output byte counts alongside timings.
+
+### Python workload and direct control
+
+Use `--case payload --case exec-payload --case direct-payload` to compare a
+task, a tool environment and the same work outside mise. All three rows
+run the same script with the system Python at `/usr/bin/python3`. Each
+launch must read the project label, parse 20,000 JSON records, print the
+expected label and sum, leave all inputs unchanged and emit no diagnostics.
+
+- `payload` runs `run -q payload`, including task dispatch and the task shell.
+- `exec-payload` runs `exec -- python3 summarize.py` with the same project.
+- `direct-payload` launches `/usr/bin/python3 summarize.py` directly on
+  both sides. The harness supplies the label that mise normally sets.
+
+The direct A/A control gives context for the time spent in Python and the
+variation between two identical commands. The three rows run in separate
+batches. Compare their total times without subtracting the child median.
+The report separates this control from CLI ratios and stores its samples
+under `controls` in `raw.json`. The interpreter version and SHA-256 are also
+recorded. Each CLI row still includes its full child runtime.
 
 ### Environment and tool discovery
 
@@ -60,7 +80,8 @@ Both binaries must satisfy independent assertions in [workloads.py](workloads.py
   None of these cases contact the release service.
 - `outdated-json` and `upgrade-preview` use a missing exact request, local
   inputs and offline mode. They measure generation of a report and a
-  proposed update, with no release downloads or tool changes.
+  proposed update. Both must leave the project and tool data directories
+  empty. Each CLI can maintain its own bookkeeping in isolated state.
 - `path-exec` runs `printf` by name through `--no-config exec` in a project with deliberately malformed TOML. Its exact output must preserve a space, a literal dollar sign and an empty argument.
 - `env-bash` checks the complete shell text for removing an inherited variable, quoting spaces and an apostrophe, and prepending a project directory to PATH. The runner never evaluates the shell text.
 - `tool-installed` asks for installed Node versions across three major versions. It checks all 48 entries in numeric order, including double-digit minor versions.
@@ -148,7 +169,7 @@ formatter identities and rechecks them at the end.
 
 ## How to interpret the results
 
-`summary.md` reports wall time, CPU, peak memory, executable size, command arguments and the scope of each check. `raw.json` records release labels and SHA-256 digests, operating system and architecture, available CPU count, input mode, every pair in launch order and summaries. It omits hostnames, executable paths, environment dumps and task output.
+`summary.md` reports wall time, CPU, peak memory, executable size, command arguments and the scope of each check. `raw.json` records release labels and SHA-256 digests, operating system and architecture, available CPU count, input mode, every pair in launch order and summaries. It omits hostnames, caller-supplied executable paths, environment dumps and task output.
 
 Each pair runs both implementations, alternating which runs first. Timing starts immediately before `posix_spawn` and ends when `wait4` returns. Standard output and errors go to temporary files. CPU includes user and system time, including work by waited-for children. Peak resident memory is measured separately with GNU time to keep its wrapper out of wall and CPU measurements. Linux reports the largest observed process footprint. Concurrent worker memory is measured individually.
 

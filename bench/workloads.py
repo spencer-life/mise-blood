@@ -61,10 +61,10 @@ FILE_TASK = """#!/bin/sh
 #MISE description="Run the script"
 echo hello from file
 """
-PAYLOAD = """import hashlib
-import json
+PAYLOAD = """import json
+import os
 with open("records.jsonl", encoding="utf-8") as src:
-    print(sum(json.loads(line)["id"] for line in src))
+    print(os.environ["BENCH_LABEL"], sum(json.loads(line)["id"] for line in src))
 """
 NODE = "26.15.0"
 OLD_NODE = "24.13.0"
@@ -180,6 +180,15 @@ class Case:
         return f"cold-{self.name}" if self.first_use else self.name
 
 
+DIRECT_PAYLOAD = Case(
+    "direct-payload",
+    "direct",
+    ("/usr/bin/python3", "summarize.py"),
+    "Python A/A control, no CLI",
+)
+PAYLOADS = ("payload", "exec-payload", DIRECT_PAYLOAD.name)
+
+
 CASES = [
     Case("version", "empty", ("--version",), "one version line"),
     Case("registry-node", "empty", ("registry", "node"), "core:node"),
@@ -219,8 +228,8 @@ CASES = [
     Case(
         "bare-exec",
         "empty",
-        ("--no-config", "exec", "--", "/usr/bin/true"),
-        "successful process replacement",
+        ("--no-config", "exec", "--", "/usr/bin/printf", r"ran\n"),
+        "absolute executable, marker and failure propagation",
     ),
     Case(
         "path-exec",
@@ -259,7 +268,19 @@ CASES = [
         "two overlapping 30 ms workers",
     ),
     Case("fresh", "small", ("run", "-q", "fresh"), "up-to-date output skipped"),
-    Case("payload", "small", ("run", "-q", "payload"), "sum 20,000 JSON records"),
+    Case(
+        "payload",
+        "payload",
+        ("run", "-q", "payload"),
+        "environment and sum of 20,000 JSON records",
+    ),
+    Case(
+        "exec-payload",
+        "payload",
+        ("exec", "--", "python3", "summarize.py"),
+        "same environment and JSON sum via exec",
+    ),
+    DIRECT_PAYLOAD,
     Case(
         "upstream-chain",
         "large",
@@ -498,7 +519,7 @@ class Fixture:
                 shutil.copyfile(LARGE / f"{name}.in", p / name)
             for name in LARGE_SCRIPTS:
                 script(p / "mise-tasks" / name, (LARGE / "scripts" / name).read_text())
-        elif kind == "small":
+        elif kind in ("small", "payload", "direct"):
             config.write_text(SMALL)
             script(p / "mise-tasks" / "hello-file", FILE_TASK)
             source = p / "input.dat"
@@ -507,6 +528,11 @@ class Fixture:
             (p / "output.dat").write_text("ready\n")
             (p / "summarize.py").write_text(PAYLOAD)
             (p / "records.jsonl").write_text(records())
+            if kind == "direct":
+                # Supply the project label since this A/A control skips mise.
+                self.env["BENCH_LABEL"] = "snow day"
+            if kind != "small":
+                self.original = snapshot(self)
         elif kind == "dry-run":
             config.write_text(
                 '[tasks.prepare]\nrun = "echo first >> marker"\n'
@@ -730,6 +756,11 @@ def check_pinned(name, fixture, stdout, stderr):
 
 def validate(name: str, fixture: Fixture, stdout: str, stderr: str):
     p = fixture.project
+    if name in ("outdated-json", "upgrade-preview"):
+        # Both trees start empty. Rust can write bookkeeping to the isolated
+        # state directory, but neither command should edit the project or store.
+        expect(list(p.iterdir()), [])
+        expect(list((fixture.root / "data").iterdir()), [])
     if name == "version":
         if len(stdout.splitlines()) != 1 or not re.search(r"\d+\.\d+", stdout):
             raise ValueError("expected one line with a version number")
@@ -812,7 +843,10 @@ def validate(name: str, fixture: Fixture, stdout: str, stderr: str):
         expect(json.loads(stdout), fixture.expected)
         expect(stderr, "")
     elif name == "bare-exec":
-        expect((stdout, stderr), ("", ""))
+        expect((stdout, stderr), ("ran\n", ""))
+    elif name in PAYLOADS:
+        expect((stdout, stderr), (f"snow day {sum(range(20000))}\n", ""))
+        expect(snapshot(fixture), fixture.original)
     elif name == "tool-json":
         expect(stderr, "")
         expect(
@@ -938,7 +972,6 @@ def validate(name: str, fixture: Fixture, stdout: str, stderr: str):
             "hello": "hello",
             "file": "hello from file",
             "args": "<snow day>\n<ready>\n<a b>\n<x$y>",
-            "payload": str(sum(range(20000))),
             "upstream-chain": "\n".join(f"build {i}" for i in range(1, 9)),
             "where": str(install),
             "which": f"{install}/bin/node",

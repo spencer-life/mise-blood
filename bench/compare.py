@@ -21,7 +21,17 @@ from statistics import median
 
 import local_install
 import repository
-from workloads import CASES, FORMAT_INPUT, Case, Fixture, check_edit, expect, validate
+from workloads import (
+    CASES,
+    DIRECT_PAYLOAD,
+    FORMAT_INPUT,
+    PAYLOADS,
+    Case,
+    Fixture,
+    check_edit,
+    expect,
+    validate,
+)
 
 REPOSITORY = Case(
     "repository-format",
@@ -118,6 +128,14 @@ def file_state(path):
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
 
 
+def wrote_history(fixture):
+    state = Path(fixture.env["MISE_STATE_DIR"])
+    return any(
+        any((folder / "task-history").rglob("*.json"))
+        for folder in (state, state / "mise-blood")
+    )
+
+
 def measure(binary, case, fixtures, *, rss=False, preflight=False):
     if case == local_install.CASE:
         args = fixtures["empty"].install_args
@@ -146,18 +164,26 @@ def measure(binary, case, fixtures, *, rss=False, preflight=False):
         if case.name == "fresh":
             artifact = fixture.project / "output.dat"
             original = file_state(artifact)
-        stdout, stderr, sample = run(binary, case.args, fixture, rss=rss)
+        if preflight and case.name == "bare-exec":
+            out, err, _ = run(
+                binary,
+                ("--no-config", "exec", "--", "/usr/bin/false"),
+                fixture,
+                expected_status=1,
+            )
+            expect((out, err), ("", ""))
+        if case == DIRECT_PAYLOAD:
+            binary, args = Path(case.args[0]), case.args[1:]
+        else:
+            args = case.args
+        stdout, stderr, sample = run(binary, args, fixture, rss=rss)
         if case.name == "fresh":
             expect(file_state(artifact), original)
         if case.fixture != "history" and (
             fixture.env.get("MISE_TASK_HISTORY") == "0"
             or (preflight and case.name == "hello")
         ):
-            state = Path(fixture.env["MISE_STATE_DIR"])
-            wrote = any(
-                any((folder / "task-history").rglob("*.json"))
-                for folder in (state, state / "mise-blood")
-            )
+            wrote = wrote_history(fixture)
             if fixture.env.get("MISE_TASK_HISTORY") == "0" and wrote:
                 raise ValueError(
                     "history was recorded during the disabled-history control"
@@ -185,11 +211,16 @@ def measure(binary, case, fixtures, *, rss=False, preflight=False):
         return sample
 
 
-def describe(binary, fixture):
+def describe(binary, fixture, *, python=False):
     version, err, _ = run(binary, ("--version",), fixture)
     validate("version", fixture, version, err)
     # Keep release labels, never the caller's path or custom build metadata.
-    family = "mise-blood" if version.startswith("mise-blood ") else "mise"
+    if python:
+        if err or not version.startswith("Python "):
+            raise ValueError("expected system Python for the JSON workload")
+        family = "Python"
+    else:
+        family = "mise-blood" if version.startswith("mise-blood ") else "mise"
     release = re.search(r"\d+(?:\.\d+){1,3}", version).group()
     with binary.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
@@ -351,6 +382,28 @@ def report(data):
         if "install_argv" in case:
             invocation = " / ".join(shlex.join(case["install_argv"][s]) for s in SIDES)
         commands.append(f"| `{name}` | {state} | `{invocation}` | {case['check']} |")
+    if control := data.get("controls", {}).get(DIRECT_PAYLOAD.label):
+        b, a = (control["summary"][side] for side in SIDES)
+        rows.extend(
+            [
+                "",
+                "## Direct Python control",
+                "",
+                f"Both arms ran `{shlex.join(control['argv'])}` directly with "
+                f"{data['payload_python']['version']}. Neither invoked mise. "
+                "This A/A check is separate from the CLI comparisons. "
+                "No child time was subtracted.",
+                "",
+                "| Arm | p50 (ms) | p95 (ms) | CPU (ms) | Peak RSS (MiB) |",
+                "| --- | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for arm, stats in (("A", b), ("B", a)):
+            rss = f"{stats['rss_mib']:.2f}" if data["rss_runs"] else "—"
+            rows.append(
+                f"| {arm} | {stats['median_ms']:.3f} | {stats['p95_ms']:.3f} | "
+                f"{stats['cpu_ms']:.3f} | {rss} |"
+            )
     if local_install.CASE.label in data["cases"]:
         case = data["cases"][local_install.CASE.label]
         commands += [
@@ -438,6 +491,8 @@ def arguments():
                 if c == local_install.CASE
                 else ""
             )
+            if c == DIRECT_PAYLOAD:
+                suffix = " [direct Python A/A control only]"
             print(f"{c.label:20} {shlex.join(c.args)}{suffix}")
         parser.exit()
     for path in (options.before, options.after):
@@ -529,6 +584,10 @@ def main():
                     data[side]["binary"]
                 )
             print(f"{side}: {data[side]['version']}", flush=True)
+        if any(case.name in PAYLOADS for case in cases):
+            data["payload_python"] = describe(
+                Path(DIRECT_PAYLOAD.args[0]), fixtures["before"]["empty"], python=True
+            )
         failures = 0
         for c in cases:
             for side in SIDES:
@@ -546,13 +605,24 @@ def main():
                 digests = repository.tool_identities(fixtures[side][REPOSITORY.label])
                 expect(data["repository"].setdefault("formatters", digests), digests)
             data["repository"]["git_commit"] = repository.revision()
+        controls = int(DIRECT_PAYLOAD in cases)
         print(
-            f"Preflight passed for all {len(cases)} cases on both binaries.", flush=True
+            f"Preflight passed for {len(cases) - controls} paired CLI cases"
+            + (" and the direct Python A/A control." if controls else "."),
+            flush=True,
         )
         if options.check_only:
             return
         for c in cases:
             result = compare(c, binaries, fixtures, options)
+            if c == DIRECT_PAYLOAD:
+                data.setdefault("controls", {})[c.label] = result
+                arms = [result["summary"][side]["median_ms"] for side in SIDES]
+                print(
+                    f"{c.label:20} {arms[0]:7.3f} / {arms[1]:7.3f} ms (Python A/A)",
+                    flush=True,
+                )
+                continue
             if c == local_install.CASE:
                 result["fixture"] = "cached-archive"
                 result["archive_sha256"] = local_install.DIGEST
@@ -566,6 +636,15 @@ def main():
                 f"{c.label:20} {s['before']['median_ms']:7.3f} → "
                 f"{s['after']['median_ms']:7.3f} ms {s['ratio']:6.2f}×",
                 flush=True,
+            )
+        if "payload_python" in data:
+            expect(
+                describe(
+                    Path(DIRECT_PAYLOAD.args[0]),
+                    fixtures["before"]["empty"],
+                    python=True,
+                ),
+                data["payload_python"],
             )
         for side in SIDES:
             if REPOSITORY in cases:

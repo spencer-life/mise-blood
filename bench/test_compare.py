@@ -1,6 +1,9 @@
 """Fast, offline checks for experiment isolation, validation and statistics."""
 
+import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +19,7 @@ from workloads import (
     OLD_NODE,
     Fixture,
     check_edit,
+    script,
     validate,
 )
 
@@ -261,6 +265,122 @@ class ComparisonTests(unittest.TestCase):
             (fixture.project / "marker").touch()
             with self.assertRaises(ValueError):
                 validate(name, fixture, out, err)
+
+    def test_offline_previews_leave_the_project_and_store_empty(self):
+        fixture = Fixture(self.root / "preview", "empty")
+        previews = (
+            ("upgrade-preview", "Would install node@27.1.0\n"),
+            (
+                "outdated-json",
+                json.dumps(
+                    {
+                        "node": {
+                            "name": "node",
+                            "requested": "27.1.0",
+                            "current": None,
+                            "bump": None,
+                            "latest": "27.1.0",
+                            "source": {"type": "argument"},
+                        }
+                    }
+                ),
+            ),
+        )
+        for name, text in previews:
+            validate(name, fixture, text, "")
+            for path in (fixture.project / "mise.toml", fixture.root / "data/installs"):
+                path.touch()
+                with self.subTest(case=name, path=path), self.assertRaises(ValueError):
+                    validate(name, fixture, text, "")
+                path.unlink()
+
+    def test_bare_exec_requires_a_marker_and_propagates_child_failure(self):
+        case = next(c for c in CASES if c.name == "bare-exec")
+        fixtures = compare.case_projects(self.root, [case])
+        with self.assertRaises(ValueError):
+            validate(case.name, fixtures[case.label], "", "")
+        with patch.object(
+            compare,
+            "run",
+            side_effect=[("", "", reading(3)), ("ran\n", "", reading(2))],
+        ) as run:
+            result = compare.measure("cli", case, fixtures, preflight=True)
+        self.assertEqual(result, reading(2))
+        self.assertEqual(run.call_args_list[0].args[1][-1], "/usr/bin/false")
+        self.assertEqual(run.call_args_list[0].kwargs, {"expected_status": 1})
+        self.assertEqual(run.call_args_list[1].args[1], case.args)
+
+    def test_payloads_require_the_project_environment_sum_and_unchanged_inputs(self):
+        scripts = []
+        for case in (c for c in CASES if c.name in compare.PAYLOADS):
+            fixture = Fixture(self.root / case.label, case.fixture)
+            scripts.append((fixture.project / "summarize.py").read_bytes())
+            self.assertEqual(
+                "BENCH_LABEL" in fixture.env, case == compare.DIRECT_PAYLOAD
+            )
+            valid = "snow day 199990000\n"
+            validate(case.name, fixture, valid, "")
+            for out, err in (
+                ("199990000\n", ""),
+                ("snow day 0\n", ""),
+                (valid, "warn"),
+            ):
+                with self.subTest(case=case.name), self.assertRaises(ValueError):
+                    validate(case.name, fixture, out, err)
+            (fixture.project / "records.jsonl").write_text("{}\n")
+            with self.assertRaises(ValueError):
+                validate(case.name, fixture, valid, "")
+        self.assertEqual(len(scripts), 3)
+        self.assertEqual(len(set(scripts)), 1)
+
+    def test_direct_python_control_bypasses_clis_and_stays_out_of_their_results(self):
+        # A CLI stub answering only the metadata probe fails any other command.
+        cli = self.root / "mise"
+        script(
+            cli,
+            '#!/bin/sh\n[ "$1" = --version ] || exit 93\necho "mise 2026.12.19"\n',
+        )
+        out = self.root / "result"
+        subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                compare.__file__,
+                "--before",
+                cli,
+                "--after",
+                cli,
+                "--case",
+                "direct-payload",
+                "--warmup",
+                "0",
+                "--runs",
+                "2",
+                "--rss-runs",
+                "0",
+                "--out",
+                out,
+            ],
+            env={
+                "PATH": "/usr/bin:/bin",
+                "TMPDIR": str(self.root),
+                "HOME": str(self.root),
+            },
+            capture_output=True,
+            timeout=15,
+            check=True,
+        )
+        raw = json.loads((out / "raw.json").read_text())
+        self.assertEqual(raw["cases"], {})
+        self.assertEqual(list(raw["controls"]), ["direct-payload"])
+        control = raw["controls"]["direct-payload"]
+        self.assertEqual(control["argv"], ["/usr/bin/python3", "summarize.py"])
+        self.assertEqual([r["first"] for r in control["samples"]], ["before", "after"])
+        self.assertEqual(len(raw["payload_python"]["sha256"]), 64)
+        summary = (out / "summary.md").read_text()
+        self.assertIn("Direct Python control", summary)
+        self.assertNotIn("| `direct-payload`", summary)
+        self.assertNotIn(str(self.root), json.dumps(raw) + summary)
 
     def test_paired_interval_preserves_correlated_latency(self):
         samples = [
