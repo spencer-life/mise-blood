@@ -60,6 +60,8 @@ These reports and `dirs --json` use `schema_version` 1. See the
 
 ## Tasks
 
+See [task selection and sorting](tasks-parity.md) for tag filters and global scope.
+
 | Command | Native behavior |
 | --- | --- |
 | `tasks --name-only`, `tasks --json` | Merge task tables, aliases, tags and executable file tasks. Respect local and global scopes, hidden tasks and supported includes and exclusions. |

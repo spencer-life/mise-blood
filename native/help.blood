@@ -61,6 +61,7 @@ arguments such as --help. Use 'run TASK --help' for a task's own usage.
   -c, --continue-on-error Continue independent work on failure
   --timings               Print elapsed time per task
   --timeout 30s           Bound the whole task graph
+  --tag NAME              Select matching roots (can repeat)
   --skip-deps             Run selected tasks only
   --skip-tools            Skip tool activation
   --global, --no-global   Select global or local task definitions
@@ -71,6 +72,8 @@ Example: miseblood run -j 4 --timings lint ::: test
         "tasks" | "task" | "t" => """
 tasks [ls] [--json | --name-only | --extended]
 List project tasks and aliases. Filter with --tag TAG or include --hidden.
+Sort with --sort name|alias|source|description and --sort-order asc|desc.
+Use tasks NAME -J for JSON details or tasks run for the task runner.
 
   tasks info NAME [--json]       Show a task definition and usage
   tasks deps [NAME] [--dot]      Inspect dependencies

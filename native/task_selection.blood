@@ -1,0 +1,172 @@
+namespace mbl
+
+priv fn has_tag(t: Task, tags: Vec<str>) -> bool {
+    if tags.is_empty() { return true }
+    for tag in tags { if t.tags.contains(tag) { return true } }
+    false
+}
+
+priv fn list_scope(s: str) -> bool {
+    match s {
+        "-g" | "--global" | "-l" | "--local" | "--no-global" | "--include-global" => true
+        _ => false
+    }
+}
+
+// The last explicit list scope wins, even if the options span "ls".
+// Normalize before discovery, never altering a task's own argument vector.
+priv fn normalize_list_scope(mut args: Vec<str>) {
+    if args.is_empty() || args.contains("--") { return }
+    match args[0] {
+        "add" | "rm" | "remove" | "set" | "edit" | "deps" | "graph" | "history" |
+        "info" | "log" | "plan" | "validate" => return
+        _ => {}
+    }
+    let scope = ""
+    let count: u64 = 0
+    for arg in args {
+        if list_scope(arg) { scope = arg.clone(); count += 1 }
+    }
+    if count <= 1 { return }
+    let kept: Vec<str> = []
+    for arg in args { if !list_scope(arg) { kept.push(arg.clone()) } }
+    kept.push(scope)
+    args = kept
+}
+
+priv struct TaskListOptions {
+    column: str = "name",
+    direction: str = "asc",
+    tags: Vec<str> = [],
+    extended: bool = false,
+    names_only: bool = false,
+    json: bool = false,
+    ls: bool = false,
+    custom: bool = false,
+    complete: bool = false,
+    word: str = "",
+    all: bool = false,
+    scope: bool = false,
+    hidden: bool = false,
+    task: str = "",
+}
+
+priv fn task_list_options(args: Vec<str>) -> TaskListOptions fails { Problem } {
+    let opts = TaskListOptions {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        if arg.starts_with("-") && arg != "--json" && arg != "-J" { opts.custom = true }
+        match arg {
+            "ls" if !opts.ls => opts.ls = true
+            "--json" | "-J" => opts.json = true
+            "--name-only" => opts.names_only = true
+            "--hidden" => opts.hidden = true
+            "--no-header" | "--no-headers" => {}
+            "-x" | "--extended" => opts.extended = true
+            "-a" | "--all" => opts.all = true
+            "--complete" => opts.complete = true
+            "--complete-word" => opts.word = option_value(args, mut i)?
+            "--tag" => opts.tags.push(option_value(args, mut i)?)
+            "--sort" => opts.column = option_value(args, mut i)?
+            "--sort-order" => opts.direction = option_value(args, mut i)?
+            _ if arg.starts_with("--complete-word=") => opts.word = arg[16..].clone()
+            _ if arg.starts_with("--tag=") => opts.tags.push(arg[6..].clone())
+            _ if arg.starts_with("--sort=") => opts.column = arg[7..].clone()
+            _ if arg.starts_with("--sort-order=") => opts.direction = arg[13..].clone()
+            _ if list_scope(arg) => opts.scope = true
+            _ if !arg.starts_with("-") && opts.task.is_empty() => opts.task = arg.clone()
+            _ => fail unsupported("tasks $arg")
+        }
+        i += 1
+    }
+    if opts.direction != "asc" && opts.direction != "desc" { fail invalid("expected --sort-order asc or desc") }
+    match opts.column {
+        "name" | "source" | "alias" | "description" => {}
+        _ => fail invalid("expected --sort name, source, alias or description")
+    }
+    if opts.names_only && (opts.extended || opts.json) {
+        fail invalid("--name-only conflicts with --json and --extended")
+    }
+    opts
+}
+
+priv fn list_globals(opts: TaskListOptions, p: Project) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if opts.scope || opts.complete { return true }
+    if std.sys.Env.var("MISE_TASK_LS_GLOBAL").is_some() { return flag_env("MISE_TASK_LS_GLOBAL")? }
+    let listed = true
+    for layer in settings_layers(p) {
+        let .Some(settings) = layer.doc.get_table("settings") else { continue }
+        let .Some(task) = settings.get_table("task") else { continue }
+        if task.get("ls_global").is_none() { continue }
+        require_trust(p, layer.source)?
+        listed = run_setting_bool(task, "ls_global", listed)?
+    }
+    listed
+}
+
+priv fn selected_tasks(b: Book, opts: TaskListOptions, p: Project) -> Vec<str>
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if opts.all && (p.files.any { f => f.doc.get("monorepo").is_some() || (f.doc.get_bool("monorepo_root") ?? false) }) {
+        fail unsupported("monorepo task discovery")
+    }
+    let globals = list_globals(opts, p)?
+    let names: Vec<str> = []
+    let hidden: Vec<str> = []
+    for t in b.tasks.values_view() {
+        if t.hidden && !opts.hidden { continue }
+        if !has_tag(t, opts.tags) { continue }
+        if t.global && !globals { hidden.push(t.name.clone()) }
+        else { names.push(t.name.clone()) }
+    }
+    // If filtering would hide every match, mise shows matching global tasks.
+    if names.is_empty() { names = move hidden }
+    else if !hidden.is_empty() && !opts.names_only && !opts.json && !opts.complete {
+        let noun = if hidden.len() == 1 { "task" } else { "tasks" }
+        std.sys.Stdio.eprintln("miseblood: ${hidden.len()} global $noun hidden by task.ls_global, use --include-global to list them")
+    }
+    // Preserve ascending name order within ties, even in descending mode.
+    names.sort()
+    if opts.column == "name" {
+        if opts.direction == "desc" { names.reverse() }
+        return names
+    }
+    let rows: Vec<(str, str)> = []
+    for name in names {
+        let .Some(t) = b.tasks.get_view(name) else { continue }
+        let key = match opts.column {
+            "alias" => std.text.join(t.aliases, ", ")
+            "description" => t.description.clone()
+            _ => t.source.clone()
+        }
+        rows.push((key, name.clone()))
+    }
+    if opts.direction == "desc" { rows.sort_by { a, b => std.text.cmp(b.0, a.0) } }
+    else { rows.sort_by { a, b => std.text.cmp(a.0, b.0) } }
+    rows.map { row => row.1.clone() }
+}
+
+priv fn print_task_candidates(b: Book, names: Vec<str>, word: str)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if word.starts_with(":") { return }
+    let text = ""
+    for name in names {
+        let .Some(task) = b.tasks.get_view(name) else { continue }
+        let label = task_label(task)
+        if !completion_name(label) { continue }
+        let description = task.description.replace("\n", " ").replace("\t", " ").replace("\r", " ")
+        let escaped = std.text.escape_term_hazards(description).replace(":", "\\:")
+        text.push("${label.replace(":", "\\:")}:$escaped\n")
+    }
+    output(text)?
+}
+
+test "task list scope follows the last explicit flag" {
+    provide { std.sys.Env.Test } {
+        assert options(["tasks", "--global", "ls", "--include-global"])?.rest == ["ls", "--include-global"]
+        let cmd = options(["t", "run", "--tag=lint", "--tag", "tests", "root", "--tag", "forward"])?
+        assert cmd.verb == "run" && cmd.task_tags == ["lint", "tests"]
+        assert cmd.rest == ["root", "--tag", "forward"]
+    }
+}

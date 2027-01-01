@@ -50,7 +50,7 @@ priv fn inspect_plan(mut cli: Cli) -> PlanReport
     check_policy(p)?
     task_settings(mut cli, p)?
     let b = task_book(p, cli)?
-    let requested = task_requests(cli, cli.rest)?
+    let requested = task_requests(b, cli, cli.rest)?
     let ready = prepare_tasks(p, cli, b, requested)?
     describe_plan(b, ready, cli.force)?
 }

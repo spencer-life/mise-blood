@@ -183,11 +183,29 @@ priv struct PreparedTasks {
     budget: u64,
 }
 
-priv fn task_requests(cli: Cli, rest: Vec<str>) -> Vec<Call> fails { Problem } {
+priv fn task_requests(b: Book, cli: Cli, rest: Vec<str>) -> Vec<Call> fails { Problem } {
     if cli.output_mode != "" && cli.output_mode != "interleave" && cli.output_mode != "silent" {
         fail unsupported("task output mode ${cli.output_mode}")
     }
-    requests(rest)?
+    if cli.task_tags.is_empty() { return requests(rest)? }
+    let calls: Vec<Call> = if rest.is_empty() { [Call { name: "**" }] } else { requests(rest)? }
+    let selected: Vec<Call> = []
+    // Filter only requests. A matching root still needs every prerequisite
+    // and every follow-up regardless of their own tags.
+    for call in calls {
+        for name in expand_names(b, call.name)? {
+            let .Some(t) = b.tasks.get_view(name) else { fail invalid("missing task") }
+            if has_tag(t, cli.task_tags) {
+                selected.push(Call { name: name.clone(), args: call.args.clone(), help: call.help })
+            }
+        }
+    }
+    if selected.is_empty() {
+        let labels = std.text.join(cli.task_tags, " or ")
+        if calls[0].name == "**" { fail invalid("no task has the tag $labels") }
+        fail invalid("no task matching ${calls[0].name} has the tag $labels")
+    }
+    selected
 }
 
 // Both execution and JSON inspection validate the entire graph here. This
@@ -239,7 +257,7 @@ priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
     std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.ProcSys,
     std.sys.Signals, std.os.EpollSys, std.os.Libc, std.sys.Clock
 } fails { std.sys.IoError, Problem } {
-    let requested = task_requests(cli, rest)?
+    let requested = task_requests(b, cli, rest)?
     for req in requested {
         if !req.help { continue }
         let .Some(t) = b.tasks.get_view(canonical_name(b, req.name)) else { fail invalid("unknown task: ${req.name}") }

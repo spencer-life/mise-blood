@@ -1,0 +1,24 @@
+# Task compatibility
+
+These behaviors are tested against [mise 2026.12.19](https://github.com/jdx/mise/tree/0390ac454c75d81dcb838089254506834998da1c) in isolated Linux projects.
+See [task execution](port.md#tasks) for the base scheduler and trust rules.
+
+## Select tasks
+
+- `miseblood tasks --tag lint --tag format --name-only` lists visible tasks with either tag.
+  `miseblood run --tag lint --tag format` selects matching roots, including hidden tasks.
+  Dependencies and follow-ups keep their own rules. Use `run -n --json --tag lint` to review the graph before running.
+- `miseblood run --tag slow 'test:*'` filters an explicit selection. Tags on file tasks
+  and inherited from templates count. An empty selection fails before any task runs.
+  Put filters before the first name so they do not become arguments to that task.
+- Use `miseblood t` for `tasks`, `tasks run` for `run`, and `tasks NAME -J` for `tasks info NAME --json`.
+  `tasks list` describes the task named `list` when one exists. Use `tasks ls` to list tasks unconditionally.
+- Sort by name, alias, source or description with `tasks ls --sort description --sort-order desc`.
+  Sorting affects the table, JSON and name-only output. A tie keeps ascending task name order.
+- Set `task.ls_global = false` under `[settings]` to hide global tasks when project tasks match.
+  A tag matching only global tasks still shows those tasks. Use `--include-global` to list both,
+  `--global` to list only global tasks, or `--no-global` to exclude them.
+  This setting changes listing only. The shell can still complete and run global tasks.
+
+The [selection tests](../integration/test_task_selection.py) compare names, JSON and execution
+with the reference CLI. Remote task files and full monorepo discovery remain unsupported.

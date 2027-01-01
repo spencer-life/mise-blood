@@ -188,13 +188,13 @@ priv fn detail_with_usage(row: TaskInfo, schema: Usage) -> str fails { Problem }
 priv fn print_info(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let name: str = ""
     for i in 1..args.len() {
-        if args[i] == "--json" { continue }
+        if args[i] == "--json" || args[i] == "-J" { continue }
         if !name.is_empty() || args[i].starts_with("-") { fail unsupported("tasks info ${args[i]}") }
         name = args[i].clone()
     }
     if name.is_empty() { fail invalid("tasks info expects a task name") }
     let .Some(t) = b.tasks.get_view(canonical_name(b, name)) else { fail invalid("unknown task: $name") }
-    if args.contains("--json") {
+    if args.contains("--json") || args.contains("-J") {
         let root = history_root(p)
         let item = info(t, p.cwd)
         // A file reference is stored as written in the metadata. Check its
@@ -237,31 +237,22 @@ priv fn pad(text: str, width: u64) -> str {
 
 priv fn list_tasks(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
     let cwd = p.cwd
-    let tags: Vec<str> = []
-    let i: u64 = 0
-    while i < args.len() {
-        match args[i] {
-            "ls" | "list" | "--name-only" | "--json" | "--global" | "--local" | "--no-global" |
-            "-g" | "-l" | "--include-global" | "--hidden" | "--no-header" | "--no-headers" |
-            "-x" | "--extended" => {}
-            "--tag" => tags.push(option_value(args, mut i)?)
-            _ => fail unsupported("tasks ${args[i]}")
-        }
-        i += 1
+    let opts = task_list_options(args)?
+    if !opts.task.is_empty() && (opts.task != "list" || b.tasks.contains(canonical_name(b, "list"))) {
+        if opts.custom || opts.ls { fail invalid("task list options cannot be used with task info") }
+        let detail: Vec<str> = ["info", opts.task.clone()]
+        if opts.json { detail.push("--json") }
+        print_info(b, detail, p)?
+        return
     }
-    let json = args.contains("--json")
-    let extended = args.contains("--extended") || args.contains("-x")
-    let names_only = args.contains("--name-only")
-    if names_only && (extended || json) { fail invalid("--name-only conflicts with --json and --extended") }
-    let names: Vec<str> = []
-    for t in b.tasks.values_view() {
-        if t.hidden && !args.contains("--hidden") { continue }
-        let matched = tags.is_empty()
-        for tag in tags { if t.tags.contains(tag) { matched = true } }
-        if !matched { continue }
-        names.push(t.name.clone())
+    let names = selected_tasks(b, opts, p)?
+    if opts.complete {
+        print_task_candidates(b, names, opts.word)?
+        return
     }
-    names.sort()
+    let names_only = opts.names_only
+    let extended = opts.extended
+    let json = opts.json
     if names_only {
         let text = ""
         for name in names {

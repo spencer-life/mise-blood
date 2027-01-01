@@ -17,19 +17,19 @@ priv const COMPLETE_GLOBALS: str = """
 priv const COMPLETE_RUN: str = """
 -C --cd -E --env -P --profile -j --jobs -g --global --no-global --no-config --no-env
 --offline --verbose --quiet -q --silent -S --dry-run -n --json --force -f --continue-on-error -c
---timings --no-timings --skip-deps --skip-tools --timeout --output -o --shell -s
+--timings --no-timings --skip-deps --skip-tools --tag --timeout --output -o --shell -s
 --dir -d --tool -t --help -h
 """
 
 priv const COMPLETE_LIST: str = """
 --json --name-only --extended -x --global -g --local -l --no-global --include-global
---hidden --tag --no-header
+--hidden --tag --no-header --sort --sort-order --all -a -J
 """
 
 priv fn completion_flags(verb: str, sub: str) -> str {
     match verb {
         "tasks" => match sub {
-            "info" => "--json"
+            "info" => "--json -J"
             "deps" => "--dot"
             "history" => "--summary -s --json -J --source"
             "validate" => ""
@@ -71,7 +71,7 @@ priv fn completion_flags(verb: str, sub: str) -> str {
 priv fn completion_words(verb: str) -> str {
     match verb {
         "help" | "capabilities" => COMPLETE_COMMANDS
-        "tasks" => "ls list info deps history validate"
+        "tasks" => "ls list info deps history validate run"
         "config" => "ls list get set unset"
         "settings" => "ls list get set unset"
         "vars" | "backends" | "backend" | "backend-list" | "b" => "ls list"

@@ -30,6 +30,7 @@ priv struct Cli {
     output_mode: str = "",
     shell: str = "",
     task_dir: str = "",
+    task_tags: Vec<str> = [],
     tools: Vec<str> = [],
 }
 
@@ -169,6 +170,8 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
                 c.timings = .Some(!s.starts_with("--no-"))
                 c.timings_set = true
             }
+            "--tag" if c.verb == "run" => c.task_tags.push(option_value(a, mut i)?)
+            _ if c.verb == "run" && s.starts_with("--tag=") => c.task_tags.push(s[6..].clone())
             "--skip-deps" if c.verb == "run" => c.skip_deps = true
             "--timeout" if c.verb == "run" => c.timeout = .Some(option_value(a, mut i)?)
             _ if c.verb == "run" && s.starts_with("--timeout=") => c.timeout = .Some(s[10..].clone())
@@ -192,6 +195,10 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
                     "cfg" | "toml" => "config"
                     _ => s.clone()
                 }
+                if c.verb == "tasks" && (a.get_cloned(i + 1) ?? "") == "run" {
+                    i += 1
+                    c.verb = "run"
+                }
                 if c.verb != "run" {
                     i += 1
                     break
@@ -212,6 +219,7 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
     }
     c.profile = std.text.join(selected, ",")
     c.rest = a.slice(i, a.len())
+    if c.verb == "tasks" { normalize_list_scope(mut c.rest) }
     if c.plan_json && !c.dry { fail invalid("run --json requires --dry-run (-n)") }
     if c.verb.is_empty() { c.verb = "help" }
     // Once a task name is present the task's usage schema owns its flags.
