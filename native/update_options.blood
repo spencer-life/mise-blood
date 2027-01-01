@@ -1,7 +1,9 @@
 namespace mbl
 
 priv struct UpdateOptions {
-    preview: bool = false,
+    upgrade: bool = false,
+    apply: bool = false,
+    quiet: bool = false,
     dry_code: bool = false,
     bump: bool = false,
     pin: bool = false,
@@ -60,51 +62,53 @@ priv fn preview_settings(mut o: UpdateOptions, p: Project)
 priv fn update_options(p: Project, cli: Cli) -> Option<UpdateOptions>
     needs { std.sys.Env } fails { Problem } {
     let o = UpdateOptions {
-        preview: cli.verb != "outdated", offline: cli.offline,
+        upgrade: cli.verb != "outdated", offline: cli.offline, quiet: cli.quiet || cli.silent,
         global: cli.global_only, local: cli.local_only,
     }
-    let dry = false
+    let dry = cli.dry
     let pin = false
     let i: u64 = 0
-    if o.preview { preview_settings(mut o, p)? }
+    if o.upgrade { preview_settings(mut o, p)? }
     while i < cli.rest.len() {
         let arg = cli.rest[i]
         match arg {
             "--offline" => o.offline = true
+            "-q" | "--quiet" | "-S" | "--silent" if o.upgrade => o.quiet = true
+            "-y" | "--yes" if o.upgrade => {}
             "--installed" => o.installed = true
             "--inactive" => o.inactive = true
             "--bump" | "-b" | "-l" => o.bump = true
             "--global" | "-g" => o.global = true
             "--no-global" | "--local" => o.local = true
             "--json" | "-J" => o.json = true
-            "-bJ" | "-Jb" if !o.preview => {
+            "-bJ" | "-Jb" if !o.upgrade => {
                 o.bump = true
                 o.json = true
             }
-            "--no-header" if !o.preview => {}
-            "--dry-run" | "-n" if o.preview => dry = true
-            "-bn" | "-nb" if o.preview => {
+            "--no-header" if !o.upgrade => {}
+            "--dry-run" | "-n" if o.upgrade => dry = true
+            "-bn" | "-nb" if o.upgrade => {
                 o.bump = true
                 dry = true
             }
-            "--dry-run-code" if o.preview => o.dry_code = true
-            "--pin" if o.preview => pin = true
-            "--prune" if o.preview => o.prune = "immediate"
-            "--no-prune" if o.preview => o.prune = ""
-            "--minimum-release-age" | "--before" if o.preview => {
+            "--dry-run-code" if o.upgrade => o.dry_code = true
+            "--pin" if o.upgrade => pin = true
+            "--prune" if o.upgrade => o.prune = "immediate"
+            "--no-prune" if o.upgrade => o.prune = ""
+            "--minimum-release-age" | "--before" if o.upgrade => {
                 o.age = option_value(cli.rest, mut i)?
                 let _ = release_cutoff(o.age, 0)?
             }
-            _ if o.preview && (arg.starts_with("--minimum-release-age=") || arg.starts_with("--before=")) => {
+            _ if o.upgrade && (arg.starts_with("--minimum-release-age=") || arg.starts_with("--before=")) => {
                 o.age = std.text.splitn(arg, "=", 2)[1].clone()
                 let _ = release_cutoff(o.age, 0)?
             }
-            "--exclude" | "-x" if o.preview => {
+            "--exclude" | "-x" if o.upgrade => {
                 let raw = option_value(cli.rest, mut i)?
                 let .Some((name, _)) = mbl.tools.release_request(raw, "") else { return .None }
                 o.exclude.push(name)
             }
-            _ if o.preview && arg.starts_with("--exclude=") => {
+            _ if o.upgrade && arg.starts_with("--exclude=") => {
                 let raw = arg[10..].clone()
                 let .Some((name, _)) = mbl.tools.release_request(raw, "") else { return .None }
                 o.exclude.push(name)
@@ -120,7 +124,8 @@ priv fn update_options(p: Project, cli: Cli) -> Option<UpdateOptions>
         i += 1
     }
     if o.global && o.local || o.inactive && (o.global || o.local) || pin && !o.bump { return .None }
-    if o.preview && !dry && !o.dry_code { fail unsupported("upgrade without --dry-run") }
+    o.apply = o.upgrade && !dry && !o.dry_code
+    if o.apply && o.json { fail invalid("upgrade --json requires --dry-run or --dry-run-code") }
     if pin { o.pin = true }
     .Some(o)
 }

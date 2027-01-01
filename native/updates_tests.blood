@@ -21,16 +21,18 @@ test "update comparisons use semantic precedence instead of string ordering" {
     assert (try current_order("other", "24.15.0")).is_err()
 }
 
-test "preview parsing only accepts explicit read-only operations" {
+test "the JSON preview requires a dry run and cannot activate upgrades" {
     provide { std.sys.Env.Test } {
         let p = Project { cwd: "/src", config_dir: "/config" }
-        assert (try update_options(p, options(["upgrade", "--bump"])?)).is_err()
+        let .Some(write) = update_options(p, options(["upgrade", "--bump"])?)? else { assert false }
+        assert write.apply && write.bump
+        assert (try update_options(p, options(["upgrade", "--json"])?)).is_err()
         assert update_options(p, options(["up", "-n", "--pr"])?)?.is_none()
         assert update_options(p, options(["up", "-n", "--pin"])?)?.is_none()
         assert update_options(p, options(["outdated", "--global", "--no-global"])?)?.is_none()
         let cli = options(["--offline", "up", "--dry-run-code", "-b", "node", "--no-prune"])?
         let .Some(o) = update_options(p, cli)? else { assert false }
-        assert o.preview && o.dry_code && o.bump && o.offline
+        assert o.upgrade && !o.apply && o.dry_code && o.bump && o.offline
         assert o.prune.is_empty() && o.named == ["node"]
     }
 }

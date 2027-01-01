@@ -48,13 +48,13 @@ priv fn preview_changes(rows: Vec<Change>, o: UpdateOptions) -> str needs { std.
 
 priv fn display_updates(o: UpdateOptions, report: Report) -> u8
     needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
-    if o.preview && o.json {
+    if o.upgrade && o.json {
         output("${std.json.encode_pretty(upgrade_plan(report, o))}\n")?
     } else if o.json {
         let objects: Map<str, UpdateInfo> = Map.new()
         for row in report.rows { objects.insert(row.info.name.clone(), row.info.clone()) }
         output("${std.json.encode_pretty(objects)}\n")?
-    } else if o.preview { output(preview_changes(report.rows, o))? }
+    } else if o.upgrade { output(preview_changes(report.rows, o))? }
     else { output(update_table(report.rows, o.bump))? }
     if !report.unchecked.is_empty() {
         std.sys.Stdio.eprintln("miseblood: Could not check for updates: ${std.text.join(report.unchecked, ", ")}")

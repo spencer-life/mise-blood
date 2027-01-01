@@ -38,7 +38,7 @@ priv fn update_prefix(request: str) -> str fails { Problem } {
 }
 
 // Keep the precision and spelling of the configured request, unless the CLI
-// explicitly asked the upgrade preview for a full pin.
+// explicitly asked for a full pin.
 priv fn update_bump(request: str, latest: str) -> Option<str> fails { Problem } {
     let prefix = update_prefix(request)?
     if prefix == "latest" { return .None }
@@ -113,7 +113,7 @@ priv fn check_request(p: Project, o: UpdateOptions, v: mbl.tools.Version,
     let prefix = update_prefix(v.requested)?
     let policy = release_policy(p, v.name, o.offline)?
     if !o.age.is_empty() { policy.age = o.age.clone() }
-    let explicit = o.preview && v.source.is_empty()
+    let explicit = o.upgrade && v.source.is_empty()
     let inactive = v.source == "unknown"
     let bump = o.bump && (!o.named.is_empty() || policy.bump) && !explicit
     let wanted = if bump || inactive { "latest" } else { prefix.clone() }
@@ -148,7 +148,7 @@ priv fn check_request(p: Project, o: UpdateOptions, v: mbl.tools.Version,
     let row = Change {
         info, backend: v.backend.clone(), source: v.source.clone(), install,
     }
-    if o.preview {
+    if o.upgrade {
         if explicit && original.requests.lookup(v.name) is .Some(req) {
             if req.versions.len() == 1 {
                 row.source = req.source.clone()
@@ -172,13 +172,14 @@ priv fn check_request(p: Project, o: UpdateOptions, v: mbl.tools.Version,
 }
 
 priv fn update_report(p: Project, cli: Cli) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.os.Libc }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.os.Libc, mbl.tools.Publish }
     fails { Problem, std.sys.IoError } {
     let .Some(o) = update_options(p, cli)? else {
-        std.sys.Stdio.eprintln("usage: outdated [--json] [--bump] [TOOL...] or upgrade --dry-run [--bump] [TOOL...]")
+        std.sys.Stdio.eprintln("usage: outdated [--json] [--bump] [TOOL...] or upgrade [--dry-run] [--bump] [TOOL...]")
         return 2
     }
     let original = update_catalog(p, o)?
+    let input: Option<UpgradeInput> = if o.apply { .Some(upgrade_input(p, cli, o, original)?) } else { .None }
     let catalog = original.clone()
     request_tools(mut catalog, o.explicit)?
     let selected = mbl.tools.resolve(catalog, !o.global && !o.local)?
@@ -214,5 +215,6 @@ priv fn update_report(p: Project, cli: Cli) -> u8
             report.unchecked.push("$name (unresolved prefix)")
         }
     }
+    if input is .Some(before) { return apply_upgrade(p, cli, o, before, report)? }
     display_updates(o, report)?
 }

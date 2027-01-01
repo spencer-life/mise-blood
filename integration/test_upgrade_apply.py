@@ -1,0 +1,244 @@
+"""Upgrade temporary installations without global state, tool execution or a network."""
+
+import fcntl
+import os
+import subprocess
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+
+from bench.workloads import script
+
+ROOT = Path(__file__).resolve().parents[1]
+BINARY = Path(os.getenv("MISEBLOOD_BIN", ROOT / "build/miseblood")).resolve()
+OLD = '# note\n[tools]\nnode = "24" # keep\n'
+LOCK = """# reviewed
+lockfile_version = 5
+
+[[tools.python]]
+version = "3.13.18"
+backend = "core:python"
+specifiers = ["3.13"]
+
+[tools.python."platforms.linux-x64"]
+checksum = "sha256:ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7"
+url = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18+20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
+
+[[tools.node]]
+version = "24.15.1" # preserve
+backend = "core:node"
+specifiers = ["24"]
+"""
+
+
+class Apply(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(os.umask, os.umask(0o077))
+        tmp = tempfile.TemporaryDirectory(prefix="mb-upgrade-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.project = self.root / "project"
+        self.project.mkdir()
+        self.config = self.project / "mise.toml"
+        self.lock = self.project / "mise.lock"
+        self.global_dir = self.root / "config"
+        self.global_config = self.global_dir / "config.toml"
+        self.data = self.root / "data"
+        self.cache = self.root / "cache"
+        self.state = self.root / "state"
+        self.env = {
+            "PATH": "/usr/bin:/bin",
+            "NO_COLOR": "1",
+            "MISE_OFFLINE": "1",
+            "MISEBLOOD_CEILING_PATHS": str(self.root),
+            "MISEBLOOD_TRUSTED_CONFIG_PATHS": f"{self.project}:{self.global_dir}",
+        }
+        for key in ("home", "config", "state", "data", "cache", "system_config"):
+            directory = self.root / key
+            directory.mkdir()
+            name = "HOME" if key == "home" else f"MISEBLOOD_{key.upper()}_DIR"
+            self.env[name] = str(directory)
+        for version in ("24.15.1", "26.18.1"):
+            self.install("node", version)
+        for version in ("3.13.18", "3.14.11"):
+            self.install("python", version)
+        self.config.write_text(OLD)
+
+    def install(self, tool, version):
+        target = self.data / "installs" / tool / version / "bin" / tool
+        script(target, "#!/bin/sh\ntouch executed; exit 7\n")
+        return target
+
+    def invoke(self, *args, status=0, **env):
+        p = subprocess.run(
+            [BINARY, *args],
+            cwd=self.project,
+            env=self.env | env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertFalse((self.project / "executed").exists())
+        if status is None:
+            self.assertIn(p.returncode, (1, 2), (args, p.stdout, p.stderr))
+            self.assertTrue(p.stderr)
+            self.assertEqual(p.stdout, "")
+        else:
+            self.assertEqual(p.returncode, status, (args, p.stdout, p.stderr))
+        return p
+
+    def upgrade(self, *args, **kw):
+        return self.invoke("upgrade", "--installed", "--no-prune", *args, **kw)
+
+    def test_precision_preserved_and_selection_matches(self):
+        for request, expected in [
+            ('"24"', "26"),
+            ('"24.15"', "26.18"),
+            ('"24.15.1"', "26.18.1"),
+            ('{prefix="24", os=["linux"]}', {"prefix": "26", "os": ["linux"]}),
+            (
+                '{version="24",minimum_release_age="0s",bump=true}',
+                {"version": "26", "minimum_release_age": "0s", "bump": True},
+            ),
+        ]:
+            with self.subTest(request=request):
+                self.config.write_text(OLD.replace('"24"', request))
+                self.upgrade("--bump")
+                text = self.config.read_text()
+                self.assertEqual(tomllib.loads(text)["tools"]["node"], expected)
+                self.assertIn("# keep\n", text)
+                self.assertTrue(text.startswith("# note\n"))
+                self.assertEqual(self.invoke("current", "node").stdout, "26.18.1\n")
+                before = self.config.stat()
+                self.upgrade("--bump")
+                self.assertEqual(before.st_ctime_ns, self.config.stat().st_ctime_ns)
+                self.assertFalse(self.lock.exists())
+
+    def test_explicit_updates_pin_and_prune_policy(self):
+        self.upgrade("node@26", "-b")
+        self.assertEqual(self.config.read_text(), OLD.replace("24", "26"))
+        self.config.write_text(OLD)
+        self.upgrade("node@26", "-b", "--pin")
+        self.assertEqual(self.config.read_text(), OLD.replace("24", "26.18.1"))
+        self.config.write_text(OLD)
+        self.upgrade("-b", "--exclude", "node")
+        self.assertEqual(self.config.read_text(), OLD)
+        self.upgrade("--bump", "--pin", "-q")
+        self.assertEqual(self.config.read_text(), OLD.replace("24", "26.18.1"))
+        self.assertTrue((self.data / "installs/node/24.15.1").is_dir())
+        self.config.write_text('[tools]\nnode={version="24",bump=false}\n')
+        self.upgrade("--bump")
+        self.assertIn('"24"', self.config.read_text())
+        self.upgrade("--bump", "node")
+        self.assertIn('"26"', self.config.read_text())
+
+    def test_locked_upgrade_rebinds_without_reformatting_other_tools(self):
+        self.config.write_text(OLD + 'python="3.13"\n')
+        self.lock.write_text(LOCK)
+        self.upgrade("-b", "python", MISE_LOCKED="1")
+        self.assertEqual(self.config.read_text(), OLD + 'python="3.14"\n')
+        result = self.lock.read_text()
+        self.assertTrue(result.startswith("# reviewed\n"))
+        self.assertTrue(result.endswith(LOCK[LOCK.index("[[tools.node]]") :]))
+        pin = tomllib.loads(result)["tools"]["python"][0]
+        self.assertEqual(pin["version"], "3.14.11")
+        self.assertEqual(pin["specifiers"], ["3.14"])
+        self.assertIn("3.14.11", pin["platforms.linux-x64"]["url"])
+        self.assertEqual(
+            pin["platforms.linux-x64"]["checksum"],
+            "sha256:af8720bd1e0d71d84f3da6cbf0d8ac93fc1bc381e868f173c880a3f134bd0b19",
+        )
+        self.assertEqual(
+            self.invoke("current", "python", MISE_LOCKED="1").stdout, "3.14.11\n"
+        )
+
+    def test_refresh_with_no_config_change_and_generate_when_requested(self):
+        text = '[tools]\npython="latest"\n'
+        self.config.write_text(text)
+        self.lock.write_text(LOCK.replace('["3.13"]', '["latest"]'))
+        before = self.config.stat()
+        self.upgrade(MISE_LOCKED="1")
+        self.assertIn("3.14.11", self.lock.read_text())
+        self.assertEqual(before.st_ctime_ns, self.config.stat().st_ctime_ns)
+        self.lock.unlink()
+        self.config.write_text('[tools]\npython="3.13"\n')
+        self.upgrade("-b", MISE_LOCKFILE="true")
+        self.assertIn("3.14.11", self.lock.read_text())
+        self.assertIn('specifiers = ["3.14"]', self.lock.read_text())
+
+    def test_global_upgrade_ignores_bad_local_sources(self):
+        self.config.write_text("[broken")
+        self.lock.write_text("[broken")
+        self.global_config.write_text(OLD)
+        self.upgrade("--global", "-b")
+        self.assertEqual(self.config.read_text(), "[broken")
+        self.assertEqual(self.lock.read_text(), "[broken")
+        self.assertEqual(self.global_config.read_text(), OLD.replace("24", "26"))
+        self.global_config.write_text(OLD)
+        self.upgrade(
+            "-g", "-b", MISEBLOOD_TRUSTED_CONFIG_PATHS=str(self.root), status=None
+        )
+        self.assertEqual(self.global_config.read_text(), OLD)
+
+    def test_risky_batches_never_edit_either_file(self):
+        original = OLD + 'python="3.13"\n'
+        self.config.write_text(original)
+        self.lock.write_text(LOCK)
+        # Node requires a fresh verified checksum and this fixture is offline.
+        self.upgrade("-b", status=None)
+        for key in ("MISE_LOCKFILE", "MISE_VERIFY_INSTALLS", "MISE_FORCE"):
+            value = "0" if key == "MISE_LOCKFILE" else "1"
+            self.upgrade("-b", "python", status=None, **{key: value})
+        self.assertEqual(self.config.read_text(), original)
+        self.assertEqual(self.lock.read_text(), LOCK)
+        foreign = LOCK.replace(
+            "[[tools.node]]",
+            '[tools.python."platforms.macos-arm64"]\nurl="other"\n[[tools.node]]',
+        )
+        self.lock.write_text(foreign)
+        self.upgrade("-b", "python", status=None)
+        self.assertEqual(self.config.read_text(), original)
+        self.assertEqual(self.lock.read_text(), foreign)
+
+    def test_config_and_slot_guards_run_before_edit(self):
+        for extra in (
+            {"MISEBLOOD_TRUSTED_CONFIG_PATHS": ""},
+            {"MISE_DATA_DIR": str(self.data)},
+            {"MISEBLOOD_STATE_DIR": str(self.cache)},
+            {"MISEBLOOD_INSTALLS_DIR": str(self.data / "installs")},
+            {"MISE_WRITE_TARGETS_TOOLS": "local"},
+            {"MISE_LOCKED": "1"},
+            {"MISEBLOOD_TOOL_NODE": "24.15.1"},
+        ):
+            self.upgrade("-b", status=None, **extra)
+            self.assertEqual(self.config.read_text(), OLD)
+        descriptor = os.open(self.project, os.O_DIRECTORY)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            self.upgrade("-b", status=None)
+        finally:
+            os.close(descriptor)
+        target = self.data / "installs/node/26.18.1/bin/node"
+        target.unlink()
+        target.symlink_to("/usr/bin/true")
+        self.upgrade("-b", status=None)
+        self.assertEqual(self.config.read_text(), OLD)
+
+    def test_unsupported_requests_and_partial_plans_do_not_apply(self):
+        for text in (
+            OLD + 'python="system"\n',
+            OLD + 'go="1.1.1"\n',
+            OLD + '[hooks]\npostinstall="touch executed"\n',
+            OLD.replace('"24"', '{version="24",postinstall="touch executed"}'),
+            OLD.replace('"24"', '["24", "26"]'),
+        ):
+            self.config.write_text(text)
+            self.upgrade("-b", status=None)
+            self.assertEqual(self.config.read_text(), text)
+        self.config.write_text(OLD)
+        self.invoke("up", "-b", "--json", "--installed", status=None)
+        self.invoke("up", "--exclude", "--dry-run", "-b", "--installed", status=None)
+        self.assertEqual(self.config.read_text(), OLD)
+        self.assertFalse(self.lock.exists())

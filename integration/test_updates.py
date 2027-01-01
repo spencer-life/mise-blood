@@ -194,6 +194,9 @@ class UpdateCompatibility(unittest.TestCase):
         self.c.config.write_text('[tools]\nnode="latest"\n')
         proc = self.c.invoke(self.c.blood, "outdated", "--offline", "--json")
         self.assertIn("offline", proc.stderr)
+        self.c.env["MISE_OFFLINE"] = "1"
+        # The oracle and the test binary share read-only fixtures here.
+        # Applying requires separate native storage.
         self.c.assert_refused("upgrade")
         self.c.assert_refused("up", "--bump")
         self.c.assert_refused("upgrade", "-n", "--pr")

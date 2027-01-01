@@ -1,0 +1,137 @@
+namespace mbl
+
+// The versions lookup chooses a candidate. Installing and editing still
+// require a stable, exact slot from the same reviewed backend as before.
+priv fn upgrade_version(row: Change, global: bool) -> mbl.tools.Version
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let name = row.info.name
+    let version = row.info.latest
+    let id = "$name@$version"
+    if !mbl.tools.selection_tool(name) || !mbl.tools.stable_triple(version) || row.backend != "core:$name" {
+        fail invalid("cannot safely upgrade $id with ${row.backend}")
+    }
+    let requested = mbl.tools.Catalog { installing: true }
+    let candidates = mbl.tools.install_selection(requested, [id.clone()])?
+    if candidates.len() != 1 { fail invalid("expected one exact installation for $id") }
+    let v = candidates[0]
+    if v.name != name || v.version != version || v.linked || v.backend != row.backend || v.graph_pin {
+        fail invalid("unexpected installation for $id")
+    }
+    if v.installed && !mbl.tools.exact_install(name, version, global)? {
+        fail invalid("incomplete, linked or unsafe installation for $id")
+    }
+    v.clone()
+}
+
+priv fn upgrade_release(p: Project, input: UpgradeInput, row: Change, v: mbl.tools.Version,
+    lock: toml.Value) -> mbl.tools.Release
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let pins = lock_records(lock, v.name)?
+    let selected = lock_slot(pins, upgrade_prior(row))?
+    if input.strict && selected.is_none() { fail invalid("missing original locked request for ${v.name}") }
+    if selected is .Some(index) {
+        let old = pins[index]
+        if old.graph != "" || (!old.backend.is_empty() && old.backend != v.backend) {
+            fail invalid("cannot switch a locked backend or dependency graph")
+        }
+        // Reinstalling the same release must honor the original URL and
+        // digest. A broken or foreign pin never triggers a new lookup.
+        if old.version == v.version {
+            if !old.release.reason.is_empty() || mbl.tools.plan_asset(v, old.release).is_none() {
+                fail invalid("missing or unsupported pinned release for ${v.name}@${v.version}")
+            }
+            return old.release.clone()
+        }
+    }
+    if v.name == "python" {
+        return mbl.tools.python_build(v.version) ?? fail invalid("no reviewed CPython build for ${v.version}")
+    }
+    let policy = release_policy(p, v.name, input.install.offline)?
+    if !policy.mirror || policy.offline { fail invalid("cannot verify a new locked release while offline or redirected") }
+    mbl.tools.official_release(v.name, v.version)?
+}
+
+priv fn recheck_upgrade(p: Project, cli: Cli, o: UpdateOptions, input: UpgradeInput, rows: Vec<Change>)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let current = discover(cli)?
+    check_policy(current)?
+    if p.cwd != current.cwd || p.files.len() != current.files.len() {
+        fail invalid("configuration scope changed during upgrade")
+    }
+    for i in 0..p.files.len() {
+        let old = p.files[i]
+        let fresh = current.files[i]
+        if old.source != fresh.source || old.global != fresh.global || old.asdf != fresh.asdf ||
+            toml.encode_json(old.doc, true) != toml.encode_json(fresh.doc, true) {
+            fail invalid("configuration changed during upgrade")
+        }
+    }
+    let checked = upgrade_input(current, cli, o, update_catalog(current, o)?)?
+    if checked.pair != input.pair { fail invalid("configuration or lockfile changed during upgrade") }
+    for row in rows {
+        let name = row.info.name
+        let version = row.info.latest
+        if !mbl.tools.exact_install(name, version, o.global)? { fail invalid("missing install for $name@$version") }
+        if input.write_lock || row.source.is_empty() || row.source == "unknown" { continue }
+        let next = upgrade_request(row)
+        if mbl.tools.local_choice(name, next, o.global)? != .Some(version.clone()) {
+            fail invalid("$name@$next would select another release. Retry with --bump --pin")
+        }
+    }
+}
+
+priv fn apply_upgrade(p: Project, cli: Cli, o: UpdateOptions, input: UpgradeInput, report: Report) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    if !report.unchecked.is_empty() {
+        fail invalid("cannot apply an incomplete upgrade: ${std.text.join(report.unchecked, ", ")}")
+    }
+    if report.rows.is_empty() {
+        if !o.quiet { std.sys.Stdio.eprintln("miseblood all tools are up to date") }
+        return 0
+    }
+    let config_text = upgrade_config(input, report.rows)?
+    let original_lock = if input.pair is .Some(pair) { pair.lock_text.clone() } else { "" }
+    let lock = parsed(original_lock, "mise.lock")?
+    let candidates: Vec<mbl.tools.Version> = []
+    let project = if input.pair is .Some(pair) { pair.cwd.clone() } else { "" }
+    for row in report.rows {
+        let v = upgrade_version(row, o.global)?
+        if !v.installed && input.install.offline { fail invalid("offline: missing ${v.name}@${v.version}") }
+        if !v.installed && !mbl.tools.direct_tool(v.name) { fail invalid("cannot install ${v.name} directly") }
+        candidates.push(v)
+    }
+    let proposed = candidates.filter { v => !v.installed }
+    if !proposed.is_empty() { mbl.tools.check_destinations(proposed, project)? }
+    let updates: Vec<LockUpdate> = []
+    let missing: Vec<mbl.tools.Version> = []
+    for i in 0..report.rows.len() {
+        let row = report.rows[i]
+        let v = candidates[i].clone()
+        if input.write_lock && std.path.is_abs(row.source) {
+            let release = upgrade_release(p, input, row, v, lock)?
+            updates.push(LockUpdate {
+                name: v.name.clone(), requested: upgrade_request(row), previous: upgrade_prior(row),
+                version: v.version.clone(), backend: v.backend.clone(), release: release.clone(),
+            })
+            v.release = .Some(release)
+        } else if input.strict { fail invalid("upgrade would bypass a required lockfile") }
+        if !v.installed { missing.push(v) }
+    }
+    let lock_text = updated_lock(original_lock, updates)?
+    // Validate the complete batch before downloading. A failed publication
+    // can leave a verified new slot for reuse but cannot change selections.
+    if o.prune == "immediate" { fail unsupported("immediate upgrade pruning") }
+    if !missing.is_empty() { let _ = install_missing(p, input.install, missing, project)? }
+    recheck_upgrade(p, cli, o, input, report.rows)?
+    if input.pair is .Some(pair) { mbl.editor.write_lock_pair(pair, lock_text, config_text)? }
+    if !o.quiet {
+        for row in report.rows {
+            std.sys.Stdio.eprintln("miseblood upgraded ${row.info.name}@${row.info.latest}")
+            if !o.prune.is_empty() && row.install && row.info.current is .Some(old) {
+                std.sys.Stdio.eprintln("miseblood kept ${row.info.name}@$old for recovery")
+            }
+        }
+    }
+    0
+}
