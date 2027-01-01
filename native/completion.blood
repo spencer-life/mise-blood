@@ -126,7 +126,7 @@ priv fn completion_words(verb: str) -> str {
         "deps" | "dep" | "prepare" => "install"
         "skills" | "skill" => "ls list sync add remove rm upgrade up"
         "cache" => "path dir clear clean c prune p"
-        "bootstrap" | "bs" => "plan status files mise-shell-activate shell"
+        "bootstrap" | "bs" => "plan status files mise-shell-activate shell linux systemd"
         "generate" | "gen" | "g" => "config task-docs task-stubs tool-stub git-pre-commit github-action devcontainer install-script"
         "tool-alias" | "alias" | "aliases" => "ls list get set add create unset rm remove del delete"
         "shell-alias" => "ls list get set add create unset rm remove del delete"
@@ -188,8 +188,9 @@ priv fn completion_context(mut cli: Cli, prefix: str) -> Suggestions {
         if prefix.starts_with("--shell=") { return attached_completions("--shell=", shells) }
     }
     if (cli.verb == "bootstrap" || cli.verb == "bs") && !flag {
-        if last == "--only" || last == "--skip" { return Suggestions { words: "files mise-shell-activate shell tools task" } }
-        if last == "files" { return Suggestions { words: "status apply" } }
+        if last == "--only" || last == "--skip" { return Suggestions { words: "files mise-shell-activate shell tools task linux-systemd-units" } }
+        if last == "linux" { return Suggestions { words: "systemd-units systemd" } }
+        if last == "files" || last == "systemd" || last == "systemd-units" { return Suggestions { words: "status apply" } }
         if last == "mise-shell-activate" || last == "shell" { return Suggestions { words: "status apply remove" } }
     }
     if cli.verb == "hook-env" && prefix.starts_with("--reason=") {

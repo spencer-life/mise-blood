@@ -453,6 +453,8 @@ bootstrap status [--json] [--missing | --last-applied]
 bootstrap plan [--json] [--detailed-exitcode] [--unprivileged]
 bootstrap files status [--json] [--missing]
 bootstrap files apply [--dry-run | --yes]
+bootstrap linux systemd-units status [--json] [--missing]
+bootstrap linux systemd-units apply --dry-run
 bootstrap mise-shell-activate status [--json] [--missing]
 bootstrap mise-shell-activate apply|remove [--dry-run | --yes]
 Inspect trusted file and directory declarations without invoking hooks or sudo.

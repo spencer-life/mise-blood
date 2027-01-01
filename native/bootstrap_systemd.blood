@@ -1,0 +1,166 @@
+namespace mbl
+
+@derive(std.Json)
+priv struct BootstrapUnitState {
+    name: str,
+    unit: str,
+    state: str = "skipped",
+    @std.Json(omit_empty)
+    path: str = "",
+    @std.Json(omit_empty)
+    active: Option<bool> = .None,
+    @std.Json(omit_empty)
+    enabled: Option<bool> = .None,
+    @std.Json(omit_empty)
+    desired: Option<bool> = .None,
+}
+
+@derive(std.Json)
+priv struct BootstrapSystemd {
+    @std.Json(omit_empty)
+    available: Option<bool> = .None,
+    @std.Json(omit_empty)
+    reason: str = "",
+    units: Vec<BootstrapUnitState> = [],
+}
+
+@derive(std.Json)
+priv struct BootstrapSystemdSkipped {
+    available: bool = false,
+    reason: str,
+}
+
+// Match discovery on Linux without connecting to a session bus or running
+// anything from PATH. A runtime directory alone is insufficient on WSL.
+priv fn bootstrap_systemd_reason() -> str needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    if std.sys.which("systemctl", .BinaryOnly).is_none() { return "`systemctl` not found" }
+    if std.os.current_euid() == .Some(0) && std.sys.Env.var_non_empty("SUDO_USER") is .Some(user) && user != "root" {
+        return "`systemctl --user` cannot target SUDO_USER. Run miseblood as the target user"
+    }
+    if std.sys.Env.var_non_empty("DBUS_SESSION_BUS_ADDRESS").is_some() { return "" }
+    if std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") is .Some(dir) && mbl.shell.safe_path(dir) {
+        if (std.sys.Fs.exists("$dir/systemd/private") ?? false) || (std.sys.Fs.exists("$dir/bus") ?? false) { return "" }
+    }
+    "systemd user manager not available"
+}
+
+priv fn bootstrap_unit_file(name: str, timer: bool) -> str {
+    if timer { "dev.miseblood.$name.timer" } else { "dev.miseblood.$name.service" }
+}
+
+priv fn bootstrap_entry_exists(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { return false }
+            fail std.sys.io(kind, path)
+        }
+    }
+    true
+}
+
+priv fn bootstrap_systemd_status(units: Vec<BootstrapUnit>) -> BootstrapSystemd
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let result = BootstrapSystemd {}
+    if units.is_empty() { return result }
+    result.reason = bootstrap_systemd_reason()
+    result.available = .Some(result.reason.is_empty())
+    let dir = bootstrap_path("~/.config/systemd/user")?
+    for item in units {
+        let names: Vec<str> = []
+        if item.absent {
+            for timer in [true, false] {
+                let file = bootstrap_unit_file(item.name, timer)
+                if bootstrap_entry_exists("$dir/$file")? { names.push(file) }
+            }
+        }
+        if names.is_empty() { names.push(bootstrap_unit_file(item.name, item.timer)) }
+        for file in names {
+            let entry = BootstrapUnitState { name: item.name.clone(), unit: file.clone() }
+            if result.reason.is_empty() {
+                let sibling = bootstrap_unit_file(item.name, !item.timer)
+                entry.path = "$dir/$file"
+                if bootstrap_entry_exists(entry.path)? || (!item.absent && bootstrap_entry_exists("$dir/$sibling")?) {
+                    // Do not infer live state from file contents or run
+                    // systemctl from a potentially project-controlled PATH.
+                    entry.state = if item.absent { "present" } else { "unknown" }
+                    entry.desired = .Some(false)
+                } else {
+                    entry.state = if item.absent { "absent" } else { "missing" }
+                    entry.active = .Some(false)
+                    entry.enabled = .Some(false)
+                    entry.desired = .Some(item.absent)
+                }
+            }
+            result.units.push(entry)
+        }
+    }
+    result
+}
+
+priv fn bootstrap_systemd_missing(report: BootstrapSystemd) -> bool {
+    report.units.any { entry => entry.desired == .Some(false) }
+}
+
+priv fn bootstrap_systemd_status_output(report: BootstrapSystemd, request: BootstrapRequest) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if request.json {
+        if report.units.is_empty() { output("{}\n")? }
+        else if !report.reason.is_empty() {
+            let skipped = BootstrapSystemdSkipped { reason: report.reason.clone() }
+            output("{\"systemd\":${std.json.encode(skipped)}}\n")?
+        } else {
+            output("{\"systemd\":${std.json.encode(report)}}\n")?
+        }
+    } else if !request.quiet {
+        let rows: Vec<Vec<str>> = []
+        for entry in report.units {
+            let state = if report.reason.is_empty() { entry.state.clone() } else { "skipped (${report.reason})" }
+            let path = if entry.path.is_empty() { " " } else { entry.path.clone() }
+            rows.push([entry.name.clone(), entry.unit.clone(), path, state])
+        }
+        output(bootstrap_table(rows))?
+    }
+    if request.missing && bootstrap_systemd_missing(report) { 1 } else { 0 }
+}
+
+priv fn bootstrap_word(word: str) -> str {
+    for i in 0..word.len() {
+        let c = word.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' && c != '.' && c != '/' && c != '@' {
+            return std.os.shell_quote(word)
+        }
+    }
+    word.clone()
+}
+
+priv fn bootstrap_systemd_preview(units: Vec<BootstrapUnit>, request: BootstrapRequest)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    if units.is_empty() { return }
+    if !request.preview { fail unsupported("changing systemd user units. Use apply --dry-run to preview") }
+    let report = bootstrap_systemd_status(units)?
+    if (report.units.any { entry => entry.state == "present" || entry.state == "unknown" }) {
+        fail unsupported("preview of existing systemd units requires live manager inspection")
+    }
+    if request.quiet { return }
+    if !report.reason.is_empty() {
+        if request.part.is_empty() {
+            output("bootstrap: follow-up if applied\n  - systemd: ${units.len()} unit(s) skipped (${report.reason})\n")?
+        } else { std.sys.Stdio.eprintln("miseblood: systemd units skipped (${report.reason})") }
+        return
+    }
+    let dir = bootstrap_path("~/.config/systemd/user")?
+    let writes = ""
+    let disable = ""
+    let activation = ""
+    for unit in units {
+        if unit.absent { continue }
+        let file = bootstrap_unit_file(unit.name, unit.timer)
+        let path = "$dir/$file"
+        writes.push("mkdir -p ${bootstrap_word(dir)}\nwrite ${bootstrap_word(path)}\n")
+        disable.push("systemctl --user disable $file\n")
+        if unit.enable { activation.push("systemctl --user enable $file\n") }
+        let action = if unit.start { "restart" } else { "stop" }
+        activation.push("systemctl --user $action $file\n")
+    }
+    if !writes.is_empty() { output("$writes${disable}systemctl --user daemon-reload\n$activation")? }
+}

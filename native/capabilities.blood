@@ -82,6 +82,8 @@ priv fn capabilities(command: str = "") -> Capabilities {
             example("bootstrap status --json"),
             example("bootstrap --dry-run"),
             example("bootstrap --only files --yes", ["write_user_files", "write_state"]),
+            example("bootstrap linux systemd-units status --json"),
+            example("bootstrap linux systemd-units apply --dry-run"),
             example("bootstrap files status --json"),
             example("bootstrap files apply --dry-run"),
             example("bootstrap files apply --yes", ["write_user_files"]),

@@ -124,3 +124,25 @@ only removes matching blocks. If the block created a new file and the
 file still contains just that block, removal restores its absence. If
 someone changed text in the block, review the changes before applying
 again or editing the startup file yourself.
+
+## Linux systemd user units
+
+```sh
+miseblood bootstrap linux systemd-units status --json --missing
+miseblood bootstrap linux systemd-units apply --dry-run
+```
+
+`bootstrap systemd` and `bootstrap linux systemd` are short forms.
+For `[bootstrap.linux.systemd.units]`, the preview distinguishes service
+and timer declarations and checks whether a user manager appears to be
+available. A missing manager, common in WSL sessions, reports skipped
+units. With a manager, missing files report `missing` or `absent` according
+to the requested state. A missing required unit makes `--missing` exit 1.
+
+The unit namespace is `dev.miseblood.` under `~/.config/systemd/user`.
+Existing unit files need a live manager to verify runtime state. This
+offline inspection reports `unknown` for them, or `present` when marked
+for removal, and exits 1 with `--missing`. It never runs `systemctl`,
+starts a service or writes a unit. Existing unit replacement, restart
+gates and apply are unsupported. Select `--skip linux-systemd-units`
+to omit the section when applying unrelated parts.

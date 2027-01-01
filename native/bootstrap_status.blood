@@ -32,7 +32,7 @@ priv struct BootstrapReport {
     macos_defaults: Map<str, Vec<str>> = Map.new(),
     launchd: Map<str, Vec<str>> = Map.new(),
     launchd_daemons: Map<str, Vec<str>> = Map.new(),
-    systemd: Map<str, Vec<str>> = Map.new(),
+    systemd: BootstrapSystemd = BootstrapSystemd {},
     login_shell: Option<str> = .None,
     tools: Vec<BootstrapTool> = [],
     plugin_deps: Vec<BootstrapResource> = [],
@@ -66,7 +66,7 @@ priv fn bootstrap_report(p: Project) -> BootstrapReport
     report.macos_defaults.insert("entries", [])
     report.launchd.insert("agents", [])
     report.launchd_daemons.insert("daemons", [])
-    report.systemd.insert("units", [])
+    report.systemd = bootstrap_systemd_status(bootstrap_units(p)?)?
     let files = bootstrap_files(p)?
     report.files = files.map { file => file.resource.clone() }
     report.mise_shell_activate = bootstrap_shell_status(bootstrap_shell_edits(p, false)?).mise_shell_activate
@@ -82,6 +82,10 @@ priv fn bootstrap_report_text(report: BootstrapReport) -> str {
     }
     for entry in report.mise_shell_activate {
         rows.push(["shell", entry.target.clone(), "${entry.shell} ${entry.path} ${entry.mode}", entry.state.clone()])
+    }
+    for unit in report.systemd.units {
+        let state = if report.systemd.reason.is_empty() { unit.state.clone() } else { "skipped (${report.systemd.reason})" }
+        rows.push(["systemd", unit.name.clone(), unit.unit.clone(), state])
     }
     for tool in report.tools {
         let label = std.text.escape_term_hazards("${tool.tool}@${tool.requested_version}")
@@ -99,6 +103,6 @@ priv fn bootstrap_status(p: Project, request: BootstrapRequest) -> u8
     else if !request.quiet { output(bootstrap_report_text(report))? }
     if request.missing && ((report.files.any { item => item.action != "noop" }) ||
         (report.mise_shell_activate.any { item => item.state != "applied" }) ||
-        (report.tools.any { item => !item.installed })) { return 1 }
+        bootstrap_systemd_missing(report.systemd) || (report.tools.any { item => !item.installed })) { return 1 }
     0
 }

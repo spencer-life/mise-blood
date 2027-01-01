@@ -16,7 +16,7 @@ priv fn bootstrap_section(key: str) -> str fails { Problem } {
 
 priv fn bootstrap_sections(p: Project, request: BootstrapRequest) fails { Problem } {
     for part in request.only {
-        if part != "files" && part != "mise-shell-activate" && part != "tools" && part != "task" {
+        if part != "files" && part != "mise-shell-activate" && part != "tools" && part != "task" && part != "linux-systemd-units" {
             fail unsupported("bootstrap part $part")
         }
     }
@@ -27,7 +27,7 @@ priv fn bootstrap_sections(p: Project, request: BootstrapRequest) fails { Proble
         let .Some(.Table(entries)) = layer.doc.get("bootstrap") else { continue }
         for field in entries {
             let part = bootstrap_section(field.key)?
-            if part != "files" && part != "mise-shell-activate" && bootstrap_wants(request, part) {
+            if part != "files" && part != "mise-shell-activate" && part != "linux-systemd-units" && bootstrap_wants(request, part) {
                 fail unsupported("bootstrap section ${field.key}")
             }
         }
@@ -41,6 +41,9 @@ priv fn bootstrap_run(p: Project, request: BootstrapRequest, cli: Cli) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.os.Libc, std.sys.Stdio, std.sys.Clock, mbl.tools.Publish }
     fails { Problem, std.sys.IoError } {
     bootstrap_sections(p, request)?
+    if bootstrap_wants(request, "linux-systemd-units") {
+        bootstrap_systemd_preview(bootstrap_units(p)?, request)?
+    }
     let include_files = bootstrap_wants(request, "files")
     let include_shell = bootstrap_wants(request, "mise-shell-activate")
     let include_tools = bootstrap_wants(request, "tools")

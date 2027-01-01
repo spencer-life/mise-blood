@@ -69,6 +69,10 @@ priv fn bootstrap_options(cli: Cli) -> BootstrapRequest fails { Problem } {
     }
     if words.len() == 1 && (words[0] == "plan" || words[0] == "status") {
         request.action = words[0].clone()
+    } else if words.len() == 3 && words[0] == "linux" && (words[1] == "systemd-units" || words[1] == "systemd") &&
+        (words[2] == "apply" || words[2] == "status") {
+        request.part = "linux-systemd-units"
+        request.action = words[2].clone()
     } else if words.len() == 2 && (words[1] == "apply" || words[1] == "status" || words[1] == "remove") {
         request.part = bootstrap_part(words[0])?
         request.action = words[1].clone()
@@ -122,11 +126,12 @@ priv fn bootstrap_command(cli: Cli) -> u8
     }
     if request.part.is_empty() && request.action == "apply" { return bootstrap_run(p, request, cli)? }
     if request.action == "plan" {
+        let _ = bootstrap_units(p)?
         for layer in p.files {
             let .Some(.Table(fields)) = layer.doc.get("bootstrap") else { continue }
             for field in fields {
                 match field.key {
-                    "files" | "directories" | "mise_shell_activate" | "user" => {}
+                    "files" | "directories" | "mise_shell_activate" | "user" | "linux" => {}
                     _ => fail unsupported("bootstrap plan for ${field.key}")
                 }
             }
@@ -138,6 +143,12 @@ priv fn bootstrap_command(cli: Cli) -> u8
         return bootstrap_shell_command(p, request)?
     }
     if request.action == "remove" { fail invalid("remove is only available for managed shell activation blocks") }
+    if request.part == "linux-systemd-units" {
+        let units = bootstrap_units(p)?
+        if request.action == "status" { return bootstrap_systemd_status_output(bootstrap_systemd_status(units)?, request)? }
+        bootstrap_systemd_preview(units, request)?
+        return 0
+    }
     if request.part == "files" {
         let files = bootstrap_files(p)?
         if request.action == "status" { return bootstrap_files_status(files, request)? }
