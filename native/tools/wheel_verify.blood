@@ -45,9 +45,11 @@ priv fn valid_wheel_install(dirs: Roots, v: Version, record: toml.Value) -> bool
     let raw = regular_text(wheel.graph, 1048576) ?? return false
     if graph_label(raw) != wheel.digest { return false }
     let app = PythonApp { name: name.clone(), version: v.version.clone(), python: wheel.python.clone() }
-    let .Some(locked) = pinned_wheel(raw, app) else { return false }
+    let .Some(packages) = locked_wheels(raw, app) else { return false }
+    let locked = packages[0]
     let text = raw.replace("\r\n", "\n")
     let pin = wheel.clone()
+    pin.packages = packages.clone()
     pin.identity = graph_label(uv_without_cutoff(text) ?? text.clone())
     if record.get_str("python") != .Some(pin.python.clone()) ||
         record.get_str("uv_digest") != .Some(pin.identity.clone()) ||
@@ -58,10 +60,31 @@ priv fn valid_wheel_install(dirs: Roots, v: Version, record: toml.Value) -> bool
     let slot = v.install_path
     if !canonical(interpreter) || !verify_program(interpreter, "python3") ||
         !canonical("$slot/bin") || !canonical("$slot/lib") || !verify_program(slot, name) { return false }
+    for pkg in packages {
+        let module = pkg.name.replace("-", "_")
+        let info = "$slot/lib/$module-${pkg.version}.dist-info"
+        let metadata = regular_text("$info/METADATA", 1048576) ?? return false
+        let format = regular_text("$info/WHEEL", 8192) ?? return false
+        if !compatible_wheel(metadata, format, pkg, pin) { return false }
+        if pkg.name != name && !wheel_module(slot, module) { return false }
+    }
     let stem = name.replace("-", "_")
     let file = "$slot/lib/$stem-${v.version}.dist-info/entry_points.txt"
     let entry = console_entry(regular_text(file, 8192) ?? return false, name) ?? return false
+    let (module, _) = entry
+    if !wheel_module(slot, module.replace(".", "/")) { return false }
     let installed_command = regular_text("$slot/bin/$name", 32768) ?? return false
     let installed_driver = regular_text("$slot/run.py", 8192) ?? return false
     installed_command == launcher_source(slot, "$interpreter/bin/python3") && installed_driver == python_driver(name, entry)
+}
+
+priv fn wheel_module(slot: str, module: str) -> bool needs { std.sys.Fs } {
+    for suffix in [".py", "/__init__.py"] {
+        let path = "$slot/lib/$module$suffix"
+        if absent(path) { continue }
+        if (std.sys.Fs.resolve(path) ?? "") != path { return false }
+        let info = std.sys.Fs.lstat(path) ?? return false
+        return info.kind is .File && info.nlink == 1
+    }
+    false
 }

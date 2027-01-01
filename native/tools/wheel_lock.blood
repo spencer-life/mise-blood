@@ -8,6 +8,7 @@ pub struct WheelPin {
     pub python: str,
     pub slot: str = "",
     pub identity: str = "",
+    pub packages: Vec<LockedWheel> = [],
 }
 
 priv fn only_fields(value: toml.Value, keys: Vec<str>) -> bool {
@@ -60,7 +61,7 @@ priv struct PythonApp {
     python: str,
 }
 
-priv fn pinned_wheel(text: str, app: PythonApp) -> Option<Release> {
+priv fn locked_wheels(text: str, app: PythonApp) -> Option<Vec<LockedWheel>> {
     let PythonApp { name, version, python } = app
     if !wheel_name(name) || !stable_triple(version) { return .None }
     let doc = toml.parse(text) catch { toml.Error { .. } => return .None }
@@ -69,13 +70,25 @@ priv fn pinned_wheel(text: str, app: PythonApp) -> Option<Release> {
         !python_satisfies(python, doc.get_str("requires-python") ?? "") { return .None }
     if doc.get("options") is .Some(options) && !only_fields(options, ["exclude-newer"]) { return .None }
     let .Array(entries) = doc.get("package") ?? return .None else { return .None }
-    if entries.len() != 2 { return .None }
-    let root = entries[0]
-    let pkg = entries[1]
-    if pkg.get_str("name") == .Some("mise-pypi-tool-environment") {
-        root = entries[1]
-        pkg = entries[0]
+    if entries.len() < 2 || entries.len() > 65 { return .None }
+    let packages: Vec<LockedWheel> = []
+    let virtual_root: Option<toml.Value> = .None
+    let total: u64 = 0
+    for item in entries {
+        if item.get_str("name") == .Some("mise-pypi-tool-environment") {
+            if virtual_root.is_some() { return .None }
+            virtual_root = .Some(item.clone())
+            continue
+        }
+        let package = locked_distribution(item) ?? return .None
+        total += package.size
+        if total > MAX_MEMBER { return .None }
+        if package.name == name { packages.insert(0, package) ?? return .None }
+        else { packages.push(package) }
     }
+    let root = virtual_root ?? return .None
+    if packages.is_empty() || packages[0].name != name || packages[0].version != version ||
+        !complete_wheel_graph(packages) { return .None }
     let source = root.get_table("source") ?? return .None
     if !only_fields(root, ["name", "version", "source", "dependencies", "metadata"]) ||
         root.get_str("name") != .Some("mise-pypi-tool-environment") || root.get_str("version") != .Some("0.0.0") ||
@@ -86,9 +99,15 @@ priv fn pinned_wheel(text: str, app: PythonApp) -> Option<Release> {
     if deps.len() != 1 || !only_fields(deps[0], ["name"]) || deps[0].get_str("name") != .Some(name.clone()) ||
         !only_fields(meta, ["requires-dist"]) || reqs.len() != 1 || !only_fields(reqs[0], ["name", "specifier"]) ||
         reqs[0].get_str("name") != .Some(name.clone()) || reqs[0].get_str("specifier") != .Some("==$version") { return .None }
+    .Some(packages)
+}
+
+priv fn locked_distribution(pkg: toml.Value) -> Option<LockedWheel> {
+    let name = pkg.get_str("name") ?? return .None
+    let version = pkg.get_str("version") ?? return .None
     let src = pkg.get_table("source") ?? return .None
-    if !only_fields(pkg, ["name", "version", "source", "sdist", "wheels"]) ||
-        pkg.get_str("name") != .Some(name.clone()) || pkg.get_str("version") != .Some(version.clone()) ||
+    if !only_fields(pkg, ["name", "version", "source", "sdist", "wheels", "dependencies"]) ||
+        !wheel_name(name) || !stable_selector(version) ||
         !only_fields(src, ["registry"]) || src.get_str("registry") != .Some("https://pypi.org/simple/") { return .None }
     let .Array(wheels) = pkg.get("wheels") ?? return .None else { return .None }
     if wheels.len() != 1 || !only_fields(wheels[0], ["url", "hash", "size", "upload-time"]) { return .None }
@@ -99,5 +118,17 @@ priv fn pinned_wheel(text: str, app: PythonApp) -> Option<Release> {
     let hash = wheels[0].get_str("hash") ?? return .None
     let size = wheels[0].get_int("size") ?? 0
     if !valid_label(hash) || size < 1 || size > 33554432 { return .None }
-    .Some(Release { url, sha256: std.text.ascii_lower_str(hash[7..hash.len()].clone()), size: size.to_u64() })
+    let dependencies: Vec<str> = []
+    if pkg.get("dependencies") is .Some(raw) {
+        let .Array(fields) = raw else { return .None }
+        for dependency in fields {
+            let child = dependency.get_str("name") ?? return .None
+            if !only_fields(dependency, ["name"]) || !wheel_name(child) || dependencies.contains(child) {
+                return .None
+            }
+            dependencies.push(child)
+        }
+    }
+    .Some(LockedWheel { name, version, dependencies, url,
+        sha256: std.text.ascii_lower_str(hash[7..hash.len()].clone()), size: size.to_u64() })
 }

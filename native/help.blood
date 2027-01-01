@@ -117,7 +117,7 @@ selected CPython builds. Approved asdf plugins run install scripts in a
 separate batch. Other tools require a trusted Linux x64 lock entry with SHA-256.
 
   --locked          Require a matching lock for missing installations
-  --archive FILE    Verify one local archive against its lock
+  --archive PATH    Verify one local archive or a directory of locked wheels
   -n, --dry-run     Check requests without downloading or writing
   --dry-run-code    Exit 1 when an installation is missing
   --json, -J        With either dry run, list selected and missing tools

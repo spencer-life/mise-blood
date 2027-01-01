@@ -1,0 +1,95 @@
+namespace mbl.tools
+
+pub struct LockedWheel {
+    name: str,
+    version: str,
+    url: str,
+    sha256: str,
+    size: u64,
+    dependencies: Vec<str> = [],
+}
+
+// There must be one candidate per distribution, no unresolved requirements,
+// and no unrelated package smuggled into the tool's import directory.
+priv fn complete_wheel_graph(packages: Vec<LockedWheel>) -> bool {
+    if packages.is_empty() { return false }
+    let g: graph.DiGraph<(), ()> = graph.DiGraph.new()
+    let nodes: Map<str, graph.NodeId> = Map.new()
+    for pkg in packages {
+        if nodes.contains(pkg.name) { return false }
+        nodes.insert(pkg.name.clone(), g.add_node(()) ?? return false)
+    }
+    for pkg in packages {
+        let source = nodes.lookup(pkg.name) ?? return false
+        for dep in pkg.dependencies {
+            let child = nodes.lookup(dep) ?? return false
+            let _ = g.add_edge(source, child, ()) ?? return false
+        }
+    }
+    let root = nodes.lookup(packages[0].name) ?? return false
+    let active = g.bfs_tree(root) ?? return false
+    active.reached_count() == packages.len() && (try g.toposort()).is_ok()
+}
+
+// A numeric Python release is compared component by component. Use the
+// semver library only after padding missing components, never to interpret
+// Python's comma-separated constraints as Cargo version requests.
+priv fn python_release(version: str) -> Option<semver.Version> {
+    if !stable_selector(version) { return .None }
+    let padded = match version.split(".").len() {
+        1 => "$version.0.0",
+        2 => "$version.0",
+        _ => version.clone(),
+    }
+    (try semver.Version.parse(padded)).ok()
+}
+
+priv fn wheel_constraint(version: str, raw: str) -> bool {
+    let selected = python_release(version) ?? return false
+    if raw.is_empty() { return true }
+    for piece in raw.split(",") {
+        let spec = piece.trim()
+        let op = ""
+        for key in ["==", "!=", "<=", ">=", "<", ">"] {
+            if spec.starts_with(key) { op = key.clone(); break }
+        }
+        if op.is_empty() { return false }
+        let bound = python_release(spec[op.len()..].trim()) ?? return false
+        let order = semver.Version.cmp_precedence(selected, bound)
+        let pass = match op {
+            "==" => order is .Equal,
+            "!=" => !(order is .Equal),
+            "<=" => !(order is .Greater),
+            ">=" => !(order is .Less),
+            "<" => order is .Less,
+            _ => order is .Greater,
+        }
+        if !pass { return false }
+    }
+    true
+}
+
+priv fn wheel_requirement(raw: str, pkg: LockedWheel, packages: Vec<LockedWheel>) -> Option<str> {
+    let text = raw.trim()
+    let end: u64 = 0
+    while end < text.len() {
+        let b = text.byte(end)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' { break }
+        end += 1
+    }
+    let name = std.text.ascii_lower_str(text[0..end].clone()).replace("_", "-").replace(".", "-")
+    if !pkg.dependencies.contains(name) { return .None }
+    let range = text[end..].trim()
+    for p in packages {
+        if p.name == name && wheel_constraint(p.version, range) { return .Some(name) }
+    }
+    .None
+}
+
+test "locked wheel requirements handle numeric ranges and refuse markers or extras" {
+    assert wheel_constraint("2.1.3", ">=2.1, <3, !=2.1.4")
+    assert wheel_constraint("2.1", "==2.1.0")
+    for other in ["<=2", ">2.1.3", ">=2.2", "!=2.1.3", "==2.*", "~=2.0", ">=1; extra == 'test'"] {
+        assert !wheel_constraint("2.1.3", other)
+    }
+}
