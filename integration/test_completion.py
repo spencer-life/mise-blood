@@ -1,0 +1,418 @@
+"""Exercise native completion in real isolated Bash and Zsh sessions."""
+
+import errno
+import json
+import os
+import pty
+import select
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from bench.workloads import Fixture
+
+ROOT = Path(__file__).resolve().parents[1]
+SHELLS = {"bash": ["/bin/bash", "--noprofile", "--norc"], "zsh": ["/bin/zsh", "-df"]}
+PROMPT = "__MB_PROMPT__ "
+
+
+def read_prompt(fd):
+    deadline = time.monotonic() + 6
+    data = bytearray()
+    while PROMPT.encode() not in data:
+        wait = deadline - time.monotonic()
+        if wait <= 0 or not select.select([fd], [], [], wait)[0]:
+            raise AssertionError(f"Waiting for a prompt: {bytes(data[-512:])!r}")
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError as error:
+            if error.errno != errno.EIO:
+                raise
+            chunk = b""
+        if not chunk:
+            raise AssertionError(f"Shell exited: {bytes(data[-512:])!r}")
+        data.extend(chunk)
+    return bytes(data)
+
+
+class ShellCompletion(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix="mise-complete-")
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+        fixture = Fixture(self.root, "empty")
+        self.env = fixture.env
+        self.project = fixture.project
+        self.config = self.project / "mise.toml"
+        self.blood = Path(
+            os.getenv("MISE_BLOOD_BIN", ROOT / "build/mise-blood")
+        ).resolve()
+        self.install_tasks()
+
+    def install_tasks(self):
+        names = (
+            "alpha",
+            "ci:check",
+            "space task",
+            "quote'word",
+            'double"word',
+            "Ωmega",
+            "evil; touch injected",
+            "evil$(touch injected)",
+            "evil`touch injected`",
+            "evil\tcontrol",
+            "evil\u202elabel",
+            "-fake-option",
+        )
+        self.config.write_text(
+            "[tasks]\n"
+            + "".join(
+                f'{json.dumps(name, ensure_ascii=False)}="touch ran"\n'
+                for name in names
+            )
+            + '[tasks.worker]\nalias=["work-alias","unsafe;alias"]\nrun="touch ran"\n'
+            + '[tasks.hidden]\nhide=true\nalias="secret"\nrun="touch hidden"\n'
+        )
+
+    def call(self, *args, line="", binary=None, status=0, **env):
+        result = subprocess.run(
+            [binary or self.blood, *args],
+            cwd=self.project,
+            env={k: v for k, v in (self.env | env).items() if v is not None},
+            input=line,
+            text=True,
+            capture_output=True,
+            timeout=6,
+            check=False,
+        )
+        if status is None:
+            self.assertGreater(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+        else:
+            self.assertEqual(result.returncode, status, (args, result.stderr))
+            self.assertEqual(result.stderr, "")
+        return result.stdout
+
+    def matches(self, line, *flags, **env):
+        result = self.call(
+            "--complete-line", "bash", *flags, line="mise-blood " + line, **env
+        )
+        self.assertEqual(result.splitlines(), sorted(set(result.splitlines())))
+        return result.splitlines()
+
+    def interactive(self, shell):
+        # Use the system shell's real line editor. A harmless function named
+        # mise-blood prints the accepted argv instead of dispatching a task.
+        binary = self.root / "tool's $(touch crossed) @MODE@ [*]" / "mise-blood"
+        binary.parent.mkdir()
+        shutil.copy(self.blood, binary)
+        fake = self.root / "fake"
+        fake.mkdir()
+        for name in ("mise", "mise-blood", "usage", "curl"):
+            program = fake / name
+            program.write_text("#!/bin/sh\ntouch shadowed\n")
+            program.chmod(0o755)
+        for name in (".bashrc", ".zshenv", ".zshrc", "startup"):
+            (Path(self.env["HOME"]) / name).write_text("touch startup-ran\n")
+        env = self.env | {
+            "PATH": f"{fake}:{self.env['PATH']}",
+            "SHELL": SHELLS[shell][0],
+            "PS1": PROMPT,
+            "PROMPT": PROMPT,
+            "TERM": "xterm",
+            "BINARY": str(binary),
+            "MISE_BLOOD_FALLBACK": str(fake / "mise"),
+        }
+        shell_argv = [*SHELLS[shell], "-i"]
+        pid, fd = pty.fork()
+        if pid == 0:
+            try:
+                os.chdir(self.project)
+                os.execve(shell_argv[0], shell_argv, env)
+            finally:
+                os._exit(127)
+        try:
+            read_prompt(fd)
+            if shell == "zsh":
+                os.write(fd, b"autoload -Uz compinit; compinit -D; unsetopt beep\n")
+                read_prompt(fd)
+            setup = (
+                r"""mise-blood() { builtin printf 'ARG'; """
+                r"""builtin printf '<%s>' "$@"; builtin printf '\n'; }; """
+                r"""export BASH_ENV="$HOME/startup"; """
+                f"""eval "$("$BINARY" completion {shell})"\n"""
+            )
+            os.write(fd, setup.encode())
+            read_prompt(fd)
+            for typed, expected in (
+                ("activa", "<activate>"),
+                ("tasks in", "<tasks><info>"),
+                ("run --dr", "<run><--dry-run>"),
+                ("run spa", "<run><space task>"),
+                ("run quo", "<run><quote'word>"),
+                ("run dou", '<run><double"word>'),
+                ("run ci:", "<run><ci:check>"),
+                ("run ci:ch", "<run><ci:check>"),
+                ("run Ω", "<run><Ωmega>"),
+                ("r alpha ::: work-a", "<r><alpha><:::><work-alias>"),
+                ("tasks deps ci:c", "<tasks><deps><ci:check>"),
+                ("--no-config run spa", "<--no-config><run><spa>"),
+                ("run evil", "<run><evil>"),
+            ):
+                with self.subTest(shell=shell, typed=typed):
+                    os.write(fd, f"mise-blood {typed}\t\n".encode())
+                    self.assertIn(("ARG" + expected + "\r").encode(), read_prompt(fd))
+            os.write(fd, b"exit\n")
+            _, result = os.waitpid(pid, 0)
+            pid = None
+            self.assertEqual(os.waitstatus_to_exitcode(result), 0)
+        finally:
+            os.close(fd)
+            if pid is not None:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                os.waitpid(pid, 0)
+        self.assertEqual(list(self.project.iterdir()), [self.config])
+        self.assertFalse(list(Path(env["HOME"]).glob(".zcompdump*")))
+
+    def test_real_bash_tab_insertion(self):
+        self.interactive("bash")
+
+    @unittest.skipUnless(Path("/bin/zsh").is_file(), "Zsh is not installed")
+    def test_real_zsh_tab_insertion(self):
+        self.interactive("zsh")
+
+    def test_scripts_are_opt_in_and_standalone(self):
+        self.config.write_text("[not valid toml")
+        for shell in SHELLS:
+            code = self.call("completion", shell)
+            self.assertEqual(self.call("completions", shell), code)
+            self.assertIn(str(self.blood), code)
+            self.assertNotIn("source ", code)
+            self.assertNotIn("eval ", code)
+            self.assertNotIn("hook-env", code)
+            self.assertNotIn(str(self.project), code)
+        for args in (
+            ["completion"],
+            ["completions", "fish"],
+            ["completion", "bash", "--install"],
+            ["completion", "bash", "zsh"],
+        ):
+            self.call(*args, status=None)
+        self.assertEqual(list(self.project.iterdir()), [self.config])
+        self.assertEqual(list(Path(self.env["HOME"]).iterdir()), [])
+
+    def test_bash_registration_preserves_rust_and_honors_disabled_script(self):
+        script = r"""
+        set -eua
+        existing() { :; }
+        builtin complete -F existing mise
+        old=$(complete -p mise)
+        eval "$("$1" completion bash)"
+        COMP_LINE='mise-blood run al'
+        __mise_blood_complete
+        [[ "${COMPREPLY[*]}" == alpha ]]
+        eval "$("$1" --no-config completions bash)"
+        __mise_blood_complete
+        [[ "${#COMPREPLY[@]}" == 0 ]]
+        COMP_LINE='mise-blood tas'
+        __mise_blood_complete
+        [[ "${COMPREPLY[*]}" == 'task tasks' ]]
+        [[ "$(complete -p mise)" == "$old" ]]
+        """
+        result = subprocess.run(
+            [*SHELLS["bash"], "-c", script, "fixture", self.blood],
+            env=self.env,
+            cwd=self.project,
+            capture_output=True,
+            text=True,
+            timeout=6,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+
+    @unittest.skipUnless(Path("/bin/zsh").is_file(), "Zsh is not installed")
+    def test_zsh_does_not_initialize_completion_on_its_own(self):
+        script = r"""
+        if eval "$("$1" completion zsh)"; then exit 3; fi
+        if (( $+functions[__mise_blood_complete] )); then exit 4; fi
+        autoload -Uz compinit
+        compinit -D
+        compdef existing mise
+        eval "$("$1" completions zsh)"
+        [[ "$_comps[mise]" == existing ]] || exit 5
+        [[ "$_comps[mise-blood]" == __mise_blood_complete ]]
+        """
+        result = subprocess.run(
+            [*SHELLS["zsh"], "-c", script, "fixture", self.blood],
+            env=self.env,
+            cwd=self.project,
+            capture_output=True,
+            text=True,
+            timeout=6,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("compinit first", result.stderr)
+        self.assertEqual(list(Path(self.env["HOME"]).iterdir()), [])
+
+    def test_static_commands_subcommands_and_flag_choices(self):
+        expected = set(
+            "activate backends backend backend-list b bin-paths completion completions "
+            "config cfg toml current deactivate doctor dr env e exec x fmt help "
+            "hook-env install i latest link ln list ls list-all list-remote ls-remote "
+            "outdated up upgrade registry run r search set settings tasks task tool "
+            "unuse unset use vars version where which x".split()
+        )
+        self.assertLessEqual(expected, set(self.matches("", MISE_NO_CONFIG="1")))
+        self.config.write_text("[malformed")
+        for typed, complete in (
+            ("run --ti", "--timings"),
+            ("tasks va", "validate"),
+            ("task info --", "--json"),
+            ("tasks history --su", "--summary"),
+            ("tasks history --source n", "native"),
+            ("outdated --inst", "--installed"),
+            ("upgrade --dry-run-c", "--dry-run-code"),
+            ("tasks deps --d", "--dot"),
+            ("tasks ls --na", "--name-only"),
+            ("cfg un", "unset"),
+            ("toml se", "set"),
+            ("settings g", "get"),
+            ("backends l", "ls"),
+            ("e --do", "--dotenv"),
+            ("vars --json-e", "--json-extended"),
+            ("latest --ins", "--installed"),
+            ("list-remote --pre", "--prerelease"),
+            ("registry --hid", "--hide-aliased"),
+            ("search --match-type eq", "equal"),
+            ("run -o si", "silent"),
+            ("hook-env --shell z", "zsh"),
+            ("completion ba", "bash"),
+            ("activate --s", "--shims"),
+            ("doctor --j", "--json"),
+            ("bin-paths --b", "--bin-names"),
+            ("ls --mis", "--missing"),
+            ("which --v", "--version"),
+            ("tool --req", "--requested"),
+            ("install --ar", "--archive"),
+            ("use --pi", "--pin"),
+            ("unuse --no-p", "--no-prune"),
+            ("fmt --ch", "--check"),
+        ):
+            with self.subTest(typed=typed):
+                self.assertIn(complete, self.matches(typed))
+
+    def test_dynamic_names_scopes_profiles_and_disabled_config(self):
+        self.assertEqual(
+            self.matches("run "),
+            sorted(
+                [
+                    "alpha",
+                    "ci:check",
+                    "space task",
+                    "quote'word",
+                    'double"word',
+                    "Ωmega",
+                    "worker",
+                    "work-alias",
+                ]
+            ),
+        )
+        self.assertEqual(self.matches("run ci:c", "--colon"), ["check"])
+        self.assertEqual(self.matches("ci:"), ["ci:check"])
+        self.assertEqual(self.matches("r -q --jobs=2 wo"), ["work-alias", "worker"])
+        self.assertEqual(self.matches("run alpha ::: ci:"), ["ci:check"])
+        self.assertEqual(self.matches("tasks history --summary al"), ["alpha"])
+        self.assertEqual(self.matches("task info al"), ["alpha"])
+        self.assertEqual(self.matches("tasks deps alpha al"), ["alpha"])
+        self.assertEqual(self.matches("run alpha -- ::: al"), [])
+        self.assertEqual(self.matches("run alpha al"), [])
+        self.assertEqual(self.matches("run ", "--no-config"), [])
+        self.assertEqual(self.matches("--no-config run "), [])
+        self.assertEqual(self.matches("run ", MISE_NO_CONFIG="1"), [])
+        self.assertEqual(self.matches("run ", MISE_TRUSTED_CONFIG_PATHS=None), [])
+        self.assertEqual(self.matches("run ", MISE_PARANOID="1"), [])
+        self.assertEqual(self.matches("run ", MISE_SANDBOX_DENY_ALL="1"), [])
+        self.assertIn("tasks", self.matches("", MISE_TRUSTED_CONFIG_PATHS=None))
+        nested = self.project / "child project"
+        nested.mkdir()
+        (nested / "mise.qa.toml").write_text('[tasks]\nstaging="touch executed"\n')
+        self.assertEqual(self.matches('-C "child project" run stag'), [])
+        self.assertEqual(self.matches('-C "child project" -E qa run stag'), ["staging"])
+        self.assertEqual(list(nested.iterdir()), [nested / "mise.qa.toml"])
+
+    def test_scripts_aliases_and_linked_or_untrusted_directories(self):
+        directory = self.project / "mise-tasks"
+        directory.mkdir()
+        task = directory / "deploy.sh"
+        task.write_text('#!/bin/sh\n#MISE alias="release"\ntouch executed\n')
+        self.assertEqual(self.matches("run dep"), [])
+        task.chmod(0o755)
+        self.assertEqual(self.matches("run dep"), ["deploy"])
+        self.assertEqual(self.matches("run rel"), ["release"])
+        self.assertEqual(
+            self.matches("run ", MISE_TASK_DISABLE_PATHS=str(directory)),
+            self.matches("run ", MISE_TASK_DISABLE_PATHS=str(task)),
+        )
+        outside = self.root / "outside"
+        directory.rename(outside)
+        directory.symlink_to(outside, target_is_directory=True)
+        self.assertEqual(self.matches("run dep"), [])
+        directory.unlink()
+        self.config.write_text('[task_config]\nincludes=["../outside"]\n')
+        self.assertEqual(self.matches("run rel"), [])
+        self.config.write_text('[tasks.external]\nfile="../outside/deploy.sh"\n')
+        self.assertEqual(self.matches("run ext"), [])
+        self.assertFalse((self.project / "executed").exists())
+
+    def test_no_task_hooks_plugins_commands_or_remote_queries(self):
+        trap = self.root / "trap"
+        trap.write_text("#!/bin/sh\ntouch delegated\n")
+        trap.chmod(0o755)
+        self.config.write_text("""[hooks]
+enter = "touch hooked"
+[tools]
+node = "latest"
+[env]
+_.source = "command.sh"
+[tasks.check]
+run = "touch executed"
+skip_if = "touch condition"
+usage = 'complete "value" run="touch expanded"'
+""")
+        (self.project / "command.sh").write_text("touch sourced\n")
+        for typed, expected in (
+            ("run ch", ["check"]),
+            ("run check ", []),
+            ("--upstream run ch", []),
+            ("run $(touch injected) ", []),
+            ("run 'unfinished", []),
+            ("run " + "x" * 20000, []),
+            ("run check -- $(touch bad)", []),
+            ("latest no", []),
+        ):
+            with self.subTest(typed=typed):
+                self.assertEqual(
+                    self.matches(
+                        typed, MISE_BLOOD_FALLBACK=str(trap), MISE_AUTO_INSTALL="1"
+                    ),
+                    expected,
+                )
+        self.assertEqual(
+            {child.name for child in self.project.iterdir()},
+            {"mise.toml", "command.sh"},
+        )
+        for key in ("HOME", "MISE_DATA_DIR", "MISE_STATE_DIR", "MISE_CACHE_DIR"):
+            self.assertEqual(list(Path(self.env[key]).iterdir()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

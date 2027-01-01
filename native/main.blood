@@ -42,6 +42,7 @@ priv fn args_for(cli: Cli) -> Vec<str> {
 
 priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random,
     std.sys.Process, std.sys.ProcSys, ExecDir, mbl.tools.Publish, std.sys.Signals, std.os.EpollSys, std.os.Libc, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    if (args.get_cloned(0) ?? "") == "--complete-line" { return complete_line(args)? }
     let cli = options(args) catch { problem => return doctor_option_error(args, move problem)? }
     if cli.verb == "version" {
         output("mise-blood 0.1.0 (mise 2026.12.19 compatibility target)\n")?
@@ -52,6 +53,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         output(HELP)?
         return 0
     }
+    if cli.verb == "completion" || cli.verb == "completions" { return completion_script(cli)? }
     if cli.verb == "deactivate" {
         if cli.rest.is_empty() { return mbl.shell.deactivation()? }
         return mbl.shell.run(args_for(cli))?

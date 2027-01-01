@@ -148,6 +148,20 @@ eval "$("$mb" activate bash)"
 eval "$("$mb" deactivate)"
 ```
 
+To complete commands, flags and trusted task names, add the binary's
+directory to `PATH` for this session, then load the completion function.
+Zsh users should initialize `compinit` before loading the Zsh version.
+
+```sh
+export PATH="$PWD/build:$PATH"
+mise-blood completion bash
+eval "$(mise-blood completion bash)"
+```
+
+Use `completion bash --no-config` for static suggestions only. Completion
+registers the `mise-blood` command and leaves `mise` alone. It does not
+execute task bodies or fetch remote versions.
+
 Bash refreshes before a prompt. Zsh also refreshes after `cd`. The hook
 uses the executable's absolute path from `/proc/self/exe` and rechecks the
 configuration on every refresh. If the active variables and PATH still match,

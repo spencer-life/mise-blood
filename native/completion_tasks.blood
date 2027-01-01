@@ -1,0 +1,66 @@
+namespace mbl
+
+// Even trusted projects may contain names chosen by other contributors.
+// Exclude options, terminal controls and shell operators from the insertion
+// protocol. The shell still quotes each candidate, including ordinary spaces.
+priv fn completion_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 256 || name.starts_with("-") || name == ":::" ||
+        name.trim() != name || std.text.escape_term_hazards(name) != name { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c >= 128 || std.text.is_ascii_alnum(c) { continue }
+        match c {
+            '_' | '-' | '.' | ':' | '/' | '@' | '+' | ' ' | '\'' | '"' => {}
+            _ => return false
+        }
+    }
+    true
+}
+
+priv fn completion_tasks(cli: Cli, top: bool, prefix: str) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { std.sys.IoError, Problem } {
+    if cli.no_config || std.sys.Env.var_non_empty("MISE_TRUSTED_CONFIG_PATHS").is_none() { return [] }
+    let request = cli.clone()
+    if top { request.verb = "run" }
+    let p = discover(request)?
+    check_policy(p)?
+    for layer in settings_layers(p) { require_trust(p, layer.source)? }
+    // Avoid scanning default task directories outside the opted-in roots.
+    // Custom includes are authorized separately by task_book.
+    let roots: Vec<str> = []
+    for root in p.roots {
+        if !(p.trusted.any { base => below(root, base) }) { continue }
+        for dir in task_dirs(p, false) {
+            let path = std.path.join(root, dir)
+            if std.sys.Fs.exists(path)? { require_trust(p, path)? }
+        }
+        roots.push(root.clone())
+    }
+    p.roots = roots
+    if !request.local_only && !request.no_global_tasks {
+        let global = std.path.join(p.config_dir, "tasks")
+        if std.sys.Fs.exists(global)? && !authorized(p, global)? { request.no_global_tasks = true }
+    }
+    let book = task_book(p, request)?
+    let names: Vec<str> = []
+    for task in book.tasks.values_view() {
+        if task.hidden || !task.blocked.is_empty() { continue }
+        if !task.name.starts_with(prefix) && !(task.aliases.any { alias => alias.starts_with(prefix) }) { continue }
+        // Inline tasks share the layer already authorized above. Check
+        // additional included sources and file targets independently.
+        if !(p.files.any { layer => layer.source == task.source }) && !authorized(p, task.source)? { continue }
+        if !task.template_source.is_empty() && !authorized(p, task.template_source)? { continue }
+        if !task.file.is_empty() {
+            if task.file != task.source && !authorized(p, task.file)? { continue }
+            let info = std.sys.Fs.stat(task.file) ?? continue
+            if !(info.kind is .File) || (info.mode & 0o111u16) == 0 { continue }
+        }
+        if completion_name(task.name) && (!top || !reserved(task.name)) { names.push(task.name.clone()) }
+        for alias in task.aliases {
+            if completion_name(alias) && (!top || !reserved(alias)) && canonical_name(book, alias) == task.name {
+                names.push(alias.clone())
+            }
+        }
+    }
+    names
+}

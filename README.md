@@ -75,7 +75,7 @@ state separate from regular mise, and leaves the new files under `build/`.
 | Find tools and versions | `search jq`, `registry node`, `latest -i node`, `ls-remote node@26 --json` |
 | Install a runtime | `install node@26`, `install go@1.26`, `exec node@26 -- node --version` |
 | Install from a lockfile | `install --dry-run`, `install --locked`, `install --locked --archive FILE node` |
-| Activate a shell | `activate bash`, `activate zsh`, `hook-env -s bash`, `deactivate` |
+| Activate a shell | `activate bash`, `activate zsh`, `completion bash`, `deactivate` |
 | Preview updates | `outdated --json`, `outdated --installed`, `upgrade --dry-run` |
 | Select installed tools | `current`, `ls --current --json`, `where node`, `which python`, `bin-paths` |
 | Update a project | `use --pin node@26.15.0`, `unuse --no-prune node`, `config set env.MODE dev` |
