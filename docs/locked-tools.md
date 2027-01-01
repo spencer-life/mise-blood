@@ -54,3 +54,57 @@ with site and bytecode writes disabled. The CLI checks the launcher, driver,
 interpreter, sidecar and installed package metadata on selection. These
 checks do not authenticate every installed file. Reinstall after relocating
 the store because its path is part of the launcher's identity.
+
+## Cargo applications
+
+A source build can execute arbitrary Rust build scripts and procedural
+macros. Review the crate and its dependencies first. Miseblood compiles a
+crate only when you name one `install --locked cargo:NAME` target. A bare
+install or a dry run never starts Cargo.
+
+Select a stable Linux x64 Rustup toolchain and a crate in the trusted
+project. Lock both tools in `mise.lock` using the `core:rust` and
+`cargo:NAME` backends. The compiler and Cargo must already exist in that
+Rustup toolchain. A numbered Rust release fixes the compiler version. The
+`stable` channel selects the current local stable toolchain.
+
+```sh
+miseblood install --locked --dry-run --json cargo:NAME
+miseblood install --locked cargo:NAME
+```
+
+A plain version lock obtains the matching release checksum from the
+crates.io sparse index and rejects yanked releases. To pin the application
+archive itself, include its official
+`https://static.crates.io/crates/NAME/NAME-VERSION.crate` URL and
+`sha256:HEX` checksum in the tool's `platforms.linux-x64` lock entry.
+Local archives require this stronger pin. Pass one `.crate` file for a
+standalone program or a directory containing all required `.crate` files
+under their original names for a package with dependencies.
+
+```sh
+miseblood --offline install --locked --archive ./crates cargo:NAME
+```
+
+The installer verifies each archive before unpacking it. The application's
+`Cargo.lock` must use format 3 or 4 and list only crates.io dependencies
+with SHA-256 checksums. Cargo builds the declared binary targets with
+`--frozen` and a private directory of verified sources. It receives a fresh
+home and no inherited registry credentials. The build runs as your account.
+Cargo's offline mode does not sandbox third-party build scripts or restrict
+their access to the network and filesystem.
+
+The supported subset includes stable three-part application versions,
+up to 256 dependencies and up to 64 binaries without required features.
+Archives are limited to 16 MiB each and 256 MiB in total, with a 1 GiB
+expanded limit across the build. Alternative registries, Git dependencies,
+project Cargo overrides and binary installers are unsupported. A successful
+build publishes the binaries and the source digest in one installation
+slot. The digest authenticates the source archive only.
+
+To exercise a real compiler against the bundled, offline two-crate test
+fixture after building the CLI, run this from the repository root.
+
+```sh
+MISEBLOOD_TEST_RUSTUP_HOME="$HOME/.rustup" python3 -B -m unittest integration.test_cargo
+```

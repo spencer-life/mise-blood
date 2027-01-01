@@ -9,6 +9,7 @@ pub struct Release {
     pub reason: str = "",
     pub wheel: Option<WheelPin> = .None,
     pub aube: Option<AubePin> = .None,
+    pub cargo_registry: bool = false,
     pub size: u64 = 0,
 }
 
@@ -21,6 +22,14 @@ priv fn valid_sha256(value: str) -> bool {
 priv fn pinned_release(item: toml.Value) -> Release {
     if item.get("options").is_some() || item.get("opts").is_some() {
         return Release { reason: "unsupported locked tool options" }
+    }
+    // Cargo normally records the package version without a release asset.
+    // Only a plain pin can obtain its digest from the public registry.
+    if (item.get_str("backend") ?? "").starts_with("cargo:") {
+        if only_fields(item, ["version", "backend", "specifiers"]) { return Release { cargo_registry: true } }
+        if !only_fields(item, ["version", "backend", "specifiers", "platforms", "platforms.linux-x64"]) {
+            return Release { reason: "unsupported Cargo lock metadata" }
+        }
     }
     let flat = item.get("platforms.linux-x64")
     let nested: Option<toml.Value> = if item.get("platforms") is .Some(p) { p.get("linux-x64") } else { .None }

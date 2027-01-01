@@ -1,0 +1,59 @@
+namespace mbl
+
+// Use the selected Rustup toolchain directly. Running the proxy can install
+// or update a compiler, and PATH may refer to a different project's shim.
+priv fn cargo_toolchain(p: Project, c: mbl.tools.Catalog) -> str
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if !std.os.linux() || !(std.os.host_arch_raw() is .Some(.X86_64)) ||
+        !c.requests.contains("rust") || std.sys.Env.var_bytes("MISEBLOOD_TOOL_RUST").is_some() {
+        fail invalid("configure and lock one Linux x64 Rust compiler before installing Cargo tools")
+    }
+    let selected = mbl.tools.install_selection(c, ["rust"])?
+    if selected.len() != 1 { fail invalid("expected one locked Rust toolchain") }
+    let rust = selected[0]
+    let version = rust.version
+    if rust.backend != "core:rust" || rust.release.is_none() || rust.graph_pin ||
+        (!mbl.tools.stable_triple(version) && version != "stable") {
+        fail invalid("Cargo builds need an explicit stable Rustup toolchain")
+    }
+    let home = rust_home(p, Changes {}, "RUSTUP_HOME", ".rustup")?
+    if !installed_rustup(home, version) { fail invalid("install the selected Rustup toolchain first") }
+    let bin = "$home/toolchains/$version-x86_64-unknown-linux-gnu/bin"
+    for name in ["cargo", "rustc"] {
+        let _ = shim_executable("$bin/$name") ?? fail invalid("unsafe Rustup toolchain")
+    }
+    bin
+}
+
+// Unlike extracting a binary, compiling a crate can run arbitrary build
+// scripts. Require an explicit named request even for a trusted project.
+priv fn install_cargo_tool(p: Project, c: mbl.tools.Catalog, opts: Installation, missing: Vec<mbl.tools.Version>) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    if !(missing.any { v => v.backend.starts_with("cargo:") }) { return false }
+    if !opts.locked || opts.specs.len() != 1 || !opts.specs[0].starts_with("cargo:") || missing.len() != 1 {
+        fail invalid("building a crate can run build scripts. Request one reviewed tool with install --locked cargo:NAME")
+    }
+    check_download_policy(p)?
+    if !separate_stores(mbl.layout.data_dir(), true, p.files.map { f => f.source.clone() }) {
+        fail invalid("Cargo builds require separate miseblood data, cache and state directories")
+    }
+    let offline = opts.offline || flag_env("MISE_PREFER_OFFLINE")?
+    for (key, _) in std.sys.Env.vars() {
+        if key.starts_with("MISE_CARGO_") || key.starts_with("MISE_RUST_") ||
+            key.starts_with("RUSTUP_OVERRIDE_HOST_") { fail unsupported("Cargo installation with $key") }
+    }
+    for layer in settings_layers(p) {
+        let .Some(s) = layer.doc.get_table("settings") else { continue }
+        if s.get("cargo").is_some() || s.get("cargo_binstall").is_some() {
+            fail unsupported("custom Cargo settings")
+        }
+        if s.get_bool("prefer_offline") ?? false { offline = true }
+    }
+    if offline && opts.local.is_empty() { fail invalid("offline: supply a locked local crate with --archive PATH") }
+    let bin = cargo_toolchain(p, c)?
+    mbl.tools.check_destinations(missing, "")?
+    let item = mbl.tools.prepare_crate(missing[0], bin, opts.local)?
+    mbl.tools.install_all([item], opts.local, opts.quiet)?
+    true
+}

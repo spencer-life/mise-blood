@@ -176,6 +176,7 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
     }
     if opts.status { return 1 }
     if opts.dry { return 0 }
+    if install_cargo_tool(p, catalog, opts, missing)? { return 0 }
     if install_plugin_tools(p, cli, opts, missing)? { return 0 }
     if (missing.any { v => v.release is .Some(src) && src.aube.is_some() }) &&
         std.sys.Env.var_non_empty("MISEBLOOD_AUBE_BIN").is_none() && catalog.requests.lookup("aube").is_some() {

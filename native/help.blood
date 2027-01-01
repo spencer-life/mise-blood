@@ -115,10 +115,11 @@ Show installed plugins or the built-in tools. --all includes registry names.
 install [OPTIONS] [TOOL@VERSION ...]
 Install missing tools. Direct releases include Node, Go, Bun, Deno and
 selected CPython builds. Approved asdf plugins run install scripts in a
-separate batch. Other tools require a trusted Linux x64 lock entry with SHA-256.
+separate batch. A named, locked cargo:NAME request compiles reviewed crates
+and may run build scripts. Other tools need a trusted Linux x64 lock entry.
 
   --locked          Require a matching lock for missing installations
-  --archive PATH    Verify one local archive or a directory of locked wheels
+  --archive PATH    Verify one archive or a directory of locked wheels or crates
   -n, --dry-run     Check requests without downloading or writing
   --dry-run-code    Exit 1 when an installation is missing
   --json, -J        With either dry run, list selected and missing tools

@@ -47,13 +47,14 @@ priv struct ArchiveSource {
     url: str,
     digest: str,
     size: u64,
+    limit: u64 = MAX_MEMBER,
 }
 
 priv fn verified_archive(stage: str, archive: str, source: ArchiveSource, local: str) -> std.bytes.Bytes
     needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let ArchiveSource { url, digest, size } = source
+    let ArchiveSource { url, digest, size, .. } = source
     let path = "$stage/$archive"
-    let limit = if size > 0 { size } else { MAX_MEMBER }
+    let limit = if size > 0 { size } else { source.limit }
     if local.is_empty() {
         let _ = fetch_https(url, stage, archive, limit)?
     } else {
@@ -77,7 +78,9 @@ priv fn stage_install(stage: str, index: u64, item: Pending, local: str)
         return
     }
     std.sys.Fs.create_dir_mode(target, 0o700)?
-    if item.version.release is .Some(pin) && pin.wheel is .Some(lock) {
+    if !item.cargo_bin.is_empty() {
+        stage_crate(target, item, local)?
+    } else if item.version.release is .Some(pin) && pin.wheel is .Some(lock) {
         stage_wheels(stage, index, item, lock, local)?
     } else {
         let size = if item.version.release is .Some(pin) { pin.size } else { 0 }

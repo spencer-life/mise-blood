@@ -144,6 +144,7 @@ priv fn capabilities(command: str = "") -> Capabilities {
             example("install --locked --dry-run"),
             example("install --locked --dry-run --json"),
             example("install --locked", ["network", "write_store"]),
+            example("install --locked cargo:NAME", ["network", "execute", "write_store"]),
             example("install TOOL@VERSION", ["network", "execute", "write_store"]),
             example("link TOOL@VERSION DIR", ["write_store"]),
             example("uninstall --dry-run TOOL@X.Y.Z"),

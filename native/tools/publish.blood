@@ -44,6 +44,7 @@ priv fn ensure_store(path: str, create: bool = true) needs { std.sys.Fs, std.os.
 pub struct Pending {
     pub version: Version,
     pub asset: Asset,
+    pub cargo_bin: str = "",
 }
 
 priv fn valid_slot(dirs: Roots, v: Version, preflight: bool = false) -> bool needs { std.sys.Fs } {
