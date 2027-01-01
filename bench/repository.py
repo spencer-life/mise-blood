@@ -79,13 +79,17 @@ def prepare(fixture):
 
 
 def verify_tools(fixture, binary, run):
-    for name in ("ruff", "taplo"):
+    tools = tomllib.loads((fixture.project / "mise.toml").read_text())["tools"]
+    fixture.formatters = {}
+    for name, key in (("ruff", "aqua:astral-sh/ruff"), ("taplo", "aqua:tamasfe/taplo")):
         out, _, _ = run(binary, ("which", name), fixture)
         exe = Path(out.strip()).resolve(strict=True)
-        if not exe.is_relative_to(REPO / ".repo-state/mise/data/installs"):
-            raise ValueError(f"{name} required from the repository tool store")
-        if not exe.name.startswith(name):
-            raise ValueError(f"unexpected {name} executable")
+        slot = key.replace(":", "-").replace("/", "-")
+        pin = tools[key]
+        expected = REPO / ".repo-state/mise/data/installs" / slot / pin
+        if not exe.is_relative_to(expected) or not exe.name.startswith(name):
+            raise ValueError(f"expected pinned {name} at version {pin}")
+        fixture.formatters[name] = (exe, pin)
     # A broken copy must fail, demonstrating both sides really run --check.
     bad = fixture.project / "bench/invalid_format.py"
     bad.write_text("item   =   1\n")
@@ -97,6 +101,21 @@ def verify_tools(fixture, binary, run):
             raise ValueError("formatter failed to diagnose or preserve the sentinel")
     finally:
         bad.unlink()
+
+
+def tool_identities(fixture):
+    identities = {}
+    for name, (exe, pin) in fixture.formatters.items():
+        with exe.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        identities[name] = {"version": pin, "sha256": digest}
+    return identities
+
+
+def revision():
+    return subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=REPO, text=True
+    ).strip()
 
 
 def verify_output(fixture, stdout, stderr):

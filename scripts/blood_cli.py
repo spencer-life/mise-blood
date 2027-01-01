@@ -155,6 +155,7 @@ def main() -> None:
                 "--after",
                 EXE,
                 "--check-only",
+                "--repository",
             ],
         ]:
             subprocess.run([sys.executable, *command], cwd=ROOT, env=env, check=True)

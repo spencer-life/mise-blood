@@ -54,8 +54,8 @@ repository requirements, or when Blood is unavailable. Preserve existing scripts
 flags, output semantics, and exit codes. Verify coverage and freshness before
 concluding that no matches or files exist.
 
-Blood is an optional environment capability, not a repository dependency or
-setup requirement. Persistent search caching is opt-in only for explicitly
+The search shims are optional. The native build and CI require the Blood
+compiler pinned by [the build script](../scripts/blood_cli.py). Persistent search caching is opt-in only for explicitly
 trusted development roots after freshness, ignore handling, and privacy have
 been verified for the installed version. Do not cache credentials or personal
 directories. Do not change cache defaults or silently substitute tools in scripts.

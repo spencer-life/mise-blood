@@ -109,6 +109,11 @@ def rejected_graph(binary, fixtures):
             raise ValueError("validation did not identify the missing dependency")
 
 
+def file_state(path):
+    st = path.stat()
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+
 def measure(binary, case, fixtures, *, rss=False, preflight=False):
     if preflight and case.name in ("validate", "validate-500"):
         rejected_graph(binary, fixtures)
@@ -125,7 +130,12 @@ def measure(binary, case, fixtures, *, rss=False, preflight=False):
                 expect(stdout, "rebuilt\n")
                 expect(output.read_text(), "rebuilt\n")
                 output.write_text("ready\n")
+        if case.name == "fresh":
+            artifact = fixture.project / "output.dat"
+            original = file_state(artifact)
         stdout, stderr, sample = run(binary, case.args, fixture, rss=rss)
+        if case.name == "fresh":
+            expect(file_state(artifact), original)
         if case.fixture == "repository":
             repository.verify_output(fixture, stdout, stderr)
         else:
@@ -410,6 +420,11 @@ def main():
             raise ValueError(
                 f"{failures} failed preflight checks. No timings reported."
             )
+        if REPOSITORY in cases:
+            for side in SIDES:
+                digests = repository.tool_identities(fixtures[side]["repository"])
+                expect(data["repository"].setdefault("formatters", digests), digests)
+            data["repository"]["git_commit"] = repository.revision()
         print(
             f"Preflight passed for all {len(cases)} cases on both binaries.", flush=True
         )
@@ -425,6 +440,12 @@ def main():
                 flush=True,
             )
         for side in SIDES:
+            if REPOSITORY in cases:
+                expect(
+                    repository.tool_identities(fixtures[side]["repository"]),
+                    data["repository"]["formatters"],
+                )
+                expect(repository.revision(), data["repository"]["git_commit"])
             with binaries[side].open("rb") as binary:
                 digest = hashlib.file_digest(binary, "sha256").hexdigest()
             if digest != data[side]["sha256"]:

@@ -1,5 +1,6 @@
 """Fast, offline checks for experiment isolation, validation and statistics."""
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -83,6 +84,32 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(stats["after"]["p95_ms"], 19)
         self.assertEqual(stats["ratio"], 2)
         self.assertEqual(stats["ratio_ci95"], [2, 2])
+
+    def test_fresh_task_rejects_a_rewrite_with_identical_contents(self):
+        fixture = Fixture(self.root / "small", "small")
+        case = next(c for c in CASES if c.label == "fresh")
+
+        def touch(*args, **kwargs):
+            path = fixture.project / "output.dat"
+            st = path.stat()
+            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+            return "", "", reading(1)
+
+        with (
+            patch.object(compare, "run", side_effect=touch),
+            self.assertRaises(ValueError),
+        ):
+            compare.measure("blood", case, {"small": fixture})
+
+    def test_formatter_identity_changes_with_executable_bytes(self):
+        path = self.root / "ruff"
+        path.write_bytes(b"old")
+        fixture = SimpleNamespace(formatters={"ruff": (path, "1.2.3")})
+        before = compare.repository.tool_identities(fixture)
+        path.write_bytes(b"new")
+        after = compare.repository.tool_identities(fixture)
+        with self.assertRaises(ValueError):
+            compare.expect(before, after)
 
     def test_noop_requires_correct_message_and_intact_lock(self):
         fixture = Fixture(self.root / "pinned", "pinned")
