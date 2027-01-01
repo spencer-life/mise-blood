@@ -17,7 +17,7 @@ priv fn assigned_literal(value: toml.Value) -> EnvAssignment fails { Problem } {
     }
 }
 
-priv fn env_assignment(value: toml.Value) -> EnvAssignment fails { Problem } {
+priv fn env_assignment(value: toml.Value, vars: bool = false) -> EnvAssignment fails { Problem } {
     let .Table(fields) = value else { return assigned_literal(value)? }
     let required = false
     let specified = false
@@ -32,6 +32,7 @@ priv fn env_assignment(value: toml.Value) -> EnvAssignment fails { Problem } {
                     _ => fail invalid("expected a boolean or help text for required")
                 }
             }
+            "prompt" if vars && f.value is .Str(_) && (value.get("default").is_some() || value.get("required").is_some()) => {}
             "redact" if f.value is .Bool(false) => {}
             "tools" if f.value is .Bool(_) => {}
             _ => fail unsupported("environment assignment option ${f.key}")
@@ -45,6 +46,7 @@ priv fn env_assignment(value: toml.Value) -> EnvAssignment fails { Problem } {
         fail invalid("expected a string or integer default")
     }
     if value.get("value") is .Some(literal) {
+        if value.get("prompt").is_some() { fail invalid("prompt requires default or required") }
         if required { fail invalid("value cannot be combined with required") }
         return assigned_literal(literal)?
     }
@@ -105,6 +107,7 @@ priv fn resolve_assignment(mut changes: Changes, key: str, assignment: EnvAssign
     let resolved = project_value(raw, changes, site.root, cwd, site.source)?
     if vars {
         if resolved.data_only { let _ = changes.data_only.insert("vars.$key") }
+        else { let _ = changes.data_only.remove("vars.$key") }
         var_value(mut changes, key, resolved.text, site.source)?
     } else {
         if resolved.data_only { let _ = changes.data_only.insert("env.$key") }

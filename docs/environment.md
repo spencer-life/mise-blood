@@ -65,8 +65,41 @@ variable warns during variable inspection and prevents execution.
 Run `miseblood vars --json-extended` to find which file supplied a variable.
 Run `miseblood set` to inspect the resolved environment declarations. With a
 local `mise.toml` or `.mise.toml`, `miseblood set LABEL` prints the assignment
-as written, including any template. Protected assignments, encrypted values
-and interactive prompts remain unsupported and stop environment loading.
+as written, including any template. Protected assignments and encrypted
+values remain unsupported and stop environment loading.
+
+## Save machine-specific variables
+
+Declare a question with either a default or a requirement.
+
+```toml
+[vars]
+name = { prompt = "Display name", required = true }
+region = { prompt = "Region", default = "west" }
+
+[env]
+DEPLOY_REGION = "{{vars.region}}"
+```
+
+Only `vars prompt` asks a question. It requires a terminal and honors
+`MISE_PROMPT=false`. You can provide the answer directly in a script.
+
+```sh
+miseblood vars region=east
+miseblood vars prompt name
+miseblood vars --json-extended
+miseblood vars unset region
+```
+
+The project can supply an explicit value. Otherwise, a nonempty inherited
+value takes precedence over a saved answer and the declared default. A saved
+answer can also introduce a new variable. Empty answers are rejected. Answers
+are data and cannot be spliced into command text as executable templates.
+
+The default location is `~/.local/state/miseblood/vars.toml`. An explicit
+`MISEBLOOD_STATE_DIR` contains a private `miseblood/vars.toml` below it.
+Concurrent updates lock the directory and atomically replace a user-only
+file. Values are plain text. Keep secrets out of the answer file.
 
 ## Read values from active tools
 

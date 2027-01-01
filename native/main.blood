@@ -89,6 +89,7 @@ priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 nee
     if cli.verb == "cache" { return cache_command(cli)? }
     if cli.verb == "shell-alias" { return shell_alias_command(cli)? }
     if cli.verb == "shell" || cli.verb == "sh" { return select_shell_tools(cli)? }
+    if updating_vars(cli) { return update_vars(cli)? }
     let sub = cli.rest.get_cloned(0) ?? ""
     if cli.verb == "tasks" && (sub == "add" || sub == "set" || sub == "rm" || sub == "remove") {
         return author_tasks(cli)?

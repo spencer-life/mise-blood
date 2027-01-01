@@ -144,7 +144,7 @@ priv fn apply_env(mut changes: Changes, value: toml.Value, p: Project, root: str
     }
 }
 
-priv fn project_env(p: Project, report_sources: bool = false, inspect_vars: bool = false)
+priv fn project_env(p: Project, report_sources: bool = false, inspect_vars: bool = false, pending: Map<str, str> = Map.new())
     -> Changes needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let changes = Changes {}
     for layer in p.files {
@@ -163,6 +163,7 @@ priv fn project_env(p: Project, report_sources: bool = false, inspect_vars: bool
             _ => fail invalid("invalid MISE_ENV_SHELL_EXPAND value")
         }
     }
+    if inspect_vars || !p.files.is_empty() { load_saved_vars(mut changes, pending)? }
     // Vars form a separate pass. Even a parent's env can refer to a
     // child's vars, while vars never see earlier project env assignments.
     for layer in p.files {
@@ -176,7 +177,7 @@ priv fn project_env(p: Project, report_sources: bool = false, inspect_vars: bool
             let .Table(entries) = vars else { fail invalid("expected a variables table") }
             for e in entries {
                 if e.value.get_bool("tools") == .Some(true) { fail unsupported("tools=true in [vars]") }
-                resolve_assignment(mut changes, e.key, env_assignment(e.value)?, true, site, p.cwd)?
+                resolve_assignment(mut changes, e.key, env_assignment(e.value, true)?, true, site, p.cwd)?
             }
         }
     }

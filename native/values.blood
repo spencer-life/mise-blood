@@ -70,7 +70,7 @@ priv fn read_values(p: Project, cli: Cli) needs { std.sys.Env, std.sys.Fs, std.s
     let headerless = false
     for i in 0..cli.rest.len() {
         let s = cli.rest[i]
-        if vars && i == 0 && (s == "ls" || s == "list") { listing = true; continue }
+        if vars && !listing && names.is_empty() && (s == "ls" || s == "list") { listing = true; continue }
         if vars && (s == "--json" || s == "-J") { json = true }
         else if vars && s == "--no-header" { headerless = true }
         else if vars && s == "--json-extended" { extended = true }

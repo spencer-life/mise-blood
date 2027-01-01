@@ -1,0 +1,97 @@
+namespace mbl
+
+// Answers are machine preferences. Neither the current project's TOML nor
+// the legacy client's state file is a destination for a vars assignment.
+priv const VARS_BYTES: u64 = 4 * 1024 * 1024
+priv const VARS_FILE: str = "vars.toml"
+
+priv struct SavedVars {
+    text: str = "",
+    values: Map<str, str> = Map.new(),
+}
+
+priv fn answer_name(name: str) -> bool {
+    !name.is_empty() && name.len() <= 4096 && !name.starts_with("-") &&
+        !name.contains("=") && std.text.escape_term_hazards(name) == name &&
+        !name.contains("\n") && !name.contains("\r") && !name.contains("\t")
+}
+
+priv fn saved_values(dir: std.os.DirFd) -> SavedVars needs { std.sys.Fs, std.os.Libc } fails { Problem } {
+    let issue = invalid("cannot read private vars.toml. Check its syntax, ownership and permissions")
+    let .Some(bytes) = state_bytes(dir, VARS_FILE, true, VARS_BYTES) ?? fail issue else { return SavedVars {} }
+    let text = bytes.into_str() ?? fail issue
+    let doc = toml.parse(text) ?? fail issue
+    let saved = SavedVars { text }
+    let .Some(vars) = doc.get("vars") else { return saved }
+    let .Table(entries) = vars else { fail issue }
+    for entry in entries {
+        let .Str(value) = entry.value else { fail issue }
+        if !answer_name(entry.key) || value.contains("\0") { fail issue }
+        saved.values.insert(entry.key.clone(), value.clone())
+    }
+    saved
+}
+
+priv fn saved_source() -> Option<str> needs { std.sys.Env } {
+    let root = state_root() ?? return .None
+    .Some("$root/miseblood/$VARS_FILE")
+}
+
+priv fn load_saved_vars(mut changes: Changes, pending: Map<str, str>)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    let source = saved_source() ?? return
+    let values: Map<str, str> = Map.new()
+    // Avoid opening the state hierarchy on the ordinary path with no answers.
+    let exists = match try std.sys.Fs.lstat(source) {
+        .Ok(_) => true
+        .Err(std.sys.IoError { kind: .NotFound, .. }) => false
+        .Err(_) => fail invalid("cannot inspect private variable storage")
+    }
+    if exists {
+        let dir = state_dir(["miseblood"], true, false) ?? fail invalid("cannot open private variable storage")
+        defer std.os.DirFd.close_quiet(move dir)
+        values = saved_values(dir)?.values
+    }
+    for key in pending.keys_view() {
+        let value = pending.lookup(key) ?? continue
+        values.insert(key.clone(), value)
+    }
+    let names = values.keys()
+    names.sort()
+    for key in names {
+        let value = values.lookup(key) ?? continue
+        if value.is_empty() || (pristine_value(key)? is .Some(ambient) && !ambient.is_empty()) { continue }
+        let _ = changes.data_only.insert("vars.$key")
+        var_value(mut changes, key, value, source)?
+    }
+}
+
+// Hold the same directory lock across read, validation and atomic publication.
+// Atomic rename keeps readers from observing a partially written answer set.
+priv fn save_vars(updates: Map<str, str>, removing: bool, quiet: bool)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { Problem } {
+    let problem = invalid("cannot update private variables. Check the state directory and permissions")
+    let dir = state_dir(["miseblood"], true, true) ?? fail problem
+    defer std.os.DirFd.close_quiet(move dir)
+    let lock = lock_state(dir, false) ?? fail problem
+    defer std.os.close_quiet(move lock)
+    let previous = saved_values(dir)?
+    let ops: Vec<toml.EditOp> = []
+    for name in updates.keys_view() {
+        let value = updates.lookup(name) ?? continue
+        let path = "vars.${toml.format_toml_string(name)}"
+        if removing {
+            if !previous.values.contains(name) {
+                if !quiet { std.sys.Stdio.eprintln("miseblood: no saved answer for '$name'") }
+                continue
+            }
+            ops.push(.Del { path, if_exists: false })
+        } else if previous.values.lookup(name) != .Some(value.clone()) {
+            ops.push(.Set { path, raw_value: value, as_string: true })
+        }
+    }
+    if ops.is_empty() { return }
+    let next = toml.edit(previous.text, ops) ?? fail problem
+    if saved_values(dir)?.text != previous.text { fail invalid("saved variables changed. Retry the command") }
+    publish_state(dir, VARS_FILE, next, VARS_BYTES, true) ?? fail problem
+}

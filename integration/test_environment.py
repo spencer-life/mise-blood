@@ -2,10 +2,14 @@
 
 import json
 import os
+import pty
 import shutil
+import stat
 import subprocess
 import tempfile
+import tomllib
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from bench.workloads import Fixture, paired_env, script
@@ -654,3 +658,118 @@ AFTER={value="$VIRTUAL_ENV",tools=true}
         self.call("env", "-J", status=1)
         local.write_text('[env]\n_.path={path="redirect",position="append"}\n')
         self.call("env", "-J", status=1)
+
+    def test_saved_vars_resolve_before_defaults_and_after_explicit_values(self):
+        self.config.write_text("""[vars]
+NAME={prompt="Name", default="fallback"}
+SITE={prompt="Site", required=true}
+COPY="{{vars.NAME}}"
+[env]
+ANSWER="{{vars.NAME}} @ {{vars.SITE}}"
+""")
+        original = self.config.read_bytes()
+        self.compare("vars", "NAME=Ada", "SITE=London", "build-label=first")
+        self.compare("vars", "-J")
+        self.compare("vars", "--json", "ls")
+        self.compare("--no-config", "vars", "LABEL=office")
+        self.compare("--no-config", "vars", "-J")
+        self.compare("vars", "NAME", "COPY", "build-label")
+        self.compare("env", "-J")
+        self.compare("vars", "prompt", "SITE=Paris")
+        self.compare("vars", "NAME=Grace", "NAME", "SITE")
+        self.compare("vars", "-J", NAME="environment")
+        self.compare("env", "-J", SITE="environment")
+        self.assertEqual(self.config.read_bytes(), original)
+        self.config.write_text('[vars]\nNAME="project"\n')
+        self.compare("vars", "-J")
+        self.compare("vars", "unset", "NAME", "SITE")
+        self.compare("vars", "-J")
+        self.assertEqual(self.config.read_text(), '[vars]\nNAME="project"\n')
+
+    def test_answer_storage_is_private_distinct_and_concurrent(self):
+        legacy = Path(self.env["MISE_STATE_DIR"]) / "vars.toml"
+        legacy.write_text('[vars]\nNAME="legacy"\n')
+        path = legacy.parent / "miseblood" / "vars.toml"
+        self.assertEqual(json.loads(self.call("vars", "-J")), {})
+        self.assertFalse(path.exists())
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            list(pool.map(lambda n: self.call("vars", f"field{n}=v{n}"), range(12)))
+        expected = {f"field{i}": f"v{i}" for i in range(12)}
+        self.assertEqual(tomllib.loads(path.read_text())["vars"], expected)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+        extended = json.loads(self.call("vars", "--json-extended"))
+        self.assertEqual(
+            extended,
+            {k: {"value": v, "source": str(path)} for k, v in expected.items()},
+        )
+        self.assertEqual(legacy.read_text(), '[vars]\nNAME="legacy"\n')
+        self.assertFalse(self.config.exists())
+
+    def test_saved_answers_cannot_become_code_or_follow_links(self):
+        payload = "$(touch unexpected)"
+        self.call("vars", f"QUESTION={payload}")
+        self.config.write_text(
+            '[vars]\nQUESTION={required=true}\n[env]\nVALUE="{{vars.QUESTION}}"\n'
+            '[tasks.test]\nrun="echo {{vars.QUESTION}}"\n'
+        )
+        self.assertEqual(json.loads(self.call("env", "-J"))["VALUE"], payload)
+        self.call("run", "-q", "test", status=1)
+        path = Path(self.env["MISE_STATE_DIR"]) / "miseblood/vars.toml"
+        original = path.read_bytes()
+        for args in (
+            ("NEW=one", "EMPTY="),
+            ("NEW=one", "=invalid"),
+            ("--json", "NEW=one"),
+            ("unset",),
+            ("prompt", "QUESTION"),
+        ):
+            self.call("vars", *args, status=1)
+            self.assertEqual(path.read_bytes(), original)
+        target = self.root / "unrelated"
+        path.rename(target)
+        for linked in ("symlink", "hardlink"):
+            if linked == "symlink":
+                path.symlink_to(target)
+            else:
+                path.hardlink_to(target)
+            self.call("vars", "NEW=two", status=1)
+            self.call("vars", "-J", status=1)
+            self.assertEqual(target.read_bytes(), original)
+            path.unlink()
+        target.rename(path)
+        path.chmod(0o644)
+        self.call("vars", "unset", "QUESTION", status=1)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_prompt_is_explicit_and_keeps_following_defaults(self):
+        self.config.write_text(
+            '[vars]\nFIRST={required=true,prompt="First"}\n'
+            'SECOND={default="{{vars.FIRST}}-copy",prompt="Second"}\n'
+            '[env]\nRESULT="{{vars.SECOND}}"\n'
+        )
+        self.call("vars", "prompt", status=1)
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        proc = subprocess.Popen(
+            [self.blood, "vars", "prompt"],
+            cwd=self.project,
+            env=paired_env(self.env),
+            stdin=slave,
+            stderr=slave,
+            stdout=subprocess.PIPE,
+        )
+        try:
+            os.write(master, b"first answer\n\n")
+            stdout, _ = proc.communicate(timeout=8)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        self.assertEqual(proc.returncode, 0, stdout)
+        self.assertNotIn(b"first answer", stdout)
+        self.assertEqual(self.call("vars", "SECOND"), "first answer-copy\n")
+        self.assertEqual(
+            json.loads(self.call("env", "-J"))["RESULT"], "first answer-copy"
+        )
