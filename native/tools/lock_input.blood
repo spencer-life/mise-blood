@@ -1,0 +1,27 @@
+namespace mbl.tools
+
+pub fn lock_sha256(digest: str) -> bool {
+    valid_label(digest)
+}
+
+// Keep CLI and TOML names in the same namespace as the installer.
+pub fn lock_selector(text: str) -> Option<(str, str)> {
+    let (name, version) = split_spec(text)
+    if !valid_name(name) || text.ends_with("@") { return .None }
+    .Some((name, version))
+}
+
+pub fn lock_request(value: toml.Value) -> Option<str> {
+    if !valid_request_shape(value) { return .None }
+    if value is .Table(fields) {
+        for item in fields {
+            match item.key {
+                "version" | "prefix" | "path" | "os" => {}
+                "minimum_release_age" if item.value is .Str(_) => {}
+                "prerelease" | "bump" if item.value is .Bool(_) => {}
+                _ => return .None
+            }
+        }
+    }
+    .Some(spec_from(value))
+}

@@ -1,0 +1,136 @@
+namespace mbl
+
+priv struct LockOptions {
+    selectors: Map<str, str> = Map.new(),
+    platforms: Vec<str> = [],
+    configured: Vec<str> = [],
+    retain: bool = false,
+    quiet: bool = false,
+    global: bool = false,
+    local: bool = false,
+    json: bool = false,
+    offline: bool = false,
+    dry: bool = false,
+    check: bool = false,
+    sidecars: bool = false,
+    bump: bool = false,
+    upgrade: bool = false,
+    age: str = "",
+}
+
+priv fn add_platforms(mut platforms: Vec<str>, values: str) fails { Problem } {
+    for part in values.split(",") {
+        let key = part.trim()
+        let v = std.text.splitn(key, "-", 3)
+        let os: Vec<str> = ["linux", "windows", "macos", "android"]
+        let arch: Vec<str> = ["x64", "arm64", "x86", "loongarch64", "riscv64"]
+        let variants: Vec<str> = ["gnu", "glibc", "musl", "msvc", "baseline", "musl-baseline"]
+        if v.len() < 2 || !os.contains(v[0]) || !arch.contains(v[1]) ||
+            (v.len() == 3 && !variants.contains(v[2])) {
+            fail invalid("expected a supported os-architecture platform, for example linux-x64")
+        }
+        if !platforms.contains(key) { platforms.push(key) }
+    }
+}
+
+priv fn lock_options(cli: Cli) -> LockOptions needs { std.sys.Env } fails { Problem } {
+    if cli.no_config { fail invalid("lock requires configuration discovery") }
+    let options = LockOptions { offline: cli.offline || flag_env("MISE_OFFLINE")?, global: cli.global_only,
+        local: cli.local_only, quiet: cli.quiet || cli.silent }
+    let i: u64 = 0
+    while i < cli.rest.len() {
+        let arg = cli.rest[i]
+        match arg {
+            "--local" => options.local = true
+            "--global" | "-g" => options.global = true
+            "--dry-run" | "-n" => options.dry = true
+            "--json" => options.json = true
+            "--check" => options.check = true
+            "--sidecars" => options.sidecars = true
+            "--bump" => options.bump = true
+            "--upgrade" => options.upgrade = true
+            "--offline" => options.offline = true
+            "--quiet" | "--silent" | "-q" => options.quiet = true
+            "--platform" | "-p" => add_platforms(mut options.platforms, option_value(cli.rest, mut i)?)?
+            _ if arg.starts_with("--platform=") => add_platforms(mut options.platforms, arg[11..].clone())?
+            _ if arg.starts_with("-p") => add_platforms(mut options.platforms, arg[2..].clone())?
+            "--minimum-release-age" => options.age = option_value(cli.rest, mut i)?
+            _ if arg.starts_with("--minimum-release-age=") => {
+                options.age = arg[22..].clone()
+                if options.age.is_empty() { fail invalid("missing release age") }
+            }
+            "-j" | "--jobs" => { let _ = numeric(option_value(cli.rest, mut i)?)? }
+            _ if arg.starts_with("-j") => { let _ = numeric(arg[2..].clone())? }
+            _ if arg.starts_with("--jobs=") => { let _ = numeric(arg[7..].clone())? }
+            _ if arg.starts_with("-") => fail invalid("unsupported lock option. See miseblood help lock")
+            _ => {
+                let (name, version) = mbl.tools.lock_selector(arg) ?? fail invalid("invalid tool selector")
+                if !version.is_empty() && !mbl.tools.stable_triple(version) {
+                    fail invalid("use an exact stable version after @")
+                }
+                if options.selectors.contains(name) { fail invalid("choose one selector per tool") }
+                options.selectors.insert(name, version)
+            }
+        }
+        i += 1
+    }
+    if options.local && options.global { fail invalid("select only one lockfile scope") }
+    if options.upgrade && !options.selectors.is_empty() { fail invalid("--upgrade locks every configured tool") }
+    if options.sidecars && (options.check || options.dry || options.bump || options.upgrade ||
+        !options.selectors.is_empty() || !options.platforms.is_empty() || !options.age.is_empty()) {
+        fail invalid("--sidecars accepts only scope and output options")
+    }
+    if options.check && (options.dry || options.bump || options.upgrade || !options.age.is_empty() ||
+        (options.selectors.values_view().to_vec().any { version => !version.is_empty() })) {
+        fail invalid("--check accepts configured tools without version or update flags")
+    }
+    options
+}
+
+priv fn lock_settings(p: Project, mut o: LockOptions)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if !o.sidecars && std.sys.Env.var("MISE_LOCKFILE").is_some() && !flag_env("MISE_LOCKFILE")? {
+        fail invalid("lockfiles are disabled")
+    }
+    for layer in settings_layers(p) {
+        require_trust(p, layer.source)?
+        let .Some(settings) = layer.doc.get_table("settings") else { continue }
+        if o.sidecars { continue }
+        if settings.get("lockfile").is_some() && !(settings.get_bool("lockfile") ?? false) {
+            fail invalid("lockfiles are disabled")
+        }
+        if settings.get("offline").is_some() && (settings.get_bool("offline") ?? fail invalid("invalid offline setting")) {
+            o.offline = true
+        }
+        if settings.get("locked_scopes").is_some() || settings.get("lockfile_mode").is_some() {
+            fail unsupported("custom lock scopes or mode")
+        }
+        if !o.platforms.is_empty() || settings.get("lockfile_platforms").is_none() { continue }
+        let values = field_list(settings, "lockfile_platforms")?
+        o.retain = layer.global && !o.global
+        o.configured = ["linux-x64"]
+        for value in values { add_platforms(mut o.configured, value)? }
+    }
+    if o.sidecars { return }
+    if std.sys.Env.var("MISE_LOCKED_SCOPES").is_some() || std.sys.Env.var("MISE_LOCKFILE_MODE").is_some() {
+        fail unsupported("custom lock scopes or mode")
+    }
+    if o.platforms.is_empty() && std.sys.Env.var("MISE_LOCKFILE_PLATFORMS") is .Some(values) {
+        o.retain = false
+        o.configured = ["linux-x64"]
+        if !values.trim().is_empty() { add_platforms(mut o.configured, values)? }
+    }
+}
+
+test "lock option ownership never treats a preview as a value" {
+    provide { std.sys.Env.Test } {
+        let good = lock_options(Cli { verb: "lock", rest: ["--json", "-n", "-plinux-x64", "--platform=macos-x64",
+            "--minimum-release-age=24h", "nodejs@24.1.0"] })?
+        assert good.dry && good.json && good.platforms == ["linux-x64", "macos-x64"]
+        assert good.age == "24h" && good.selectors.lookup("node") == .Some("24.1.0")
+        let bad: Vec<Vec<str>> = [["-p", "--dry-run"], ["--minimum-release-age", "-n"], ["--check", "--bump"],
+            ["--check", "go@1.2.3"], ["--check", "--dry-run"], ["--sidecars", "python"], ["--verify"],
+            ["--local", "--global"], ["--upgrade", "node"], ["node@"], ["--platform", "linux-x86_64"]]
+        for args in bad { assert (try lock_options(Cli { verb: "lock", rest: args.clone() })).is_err() }
+    }
+}

@@ -1,0 +1,12 @@
+namespace mbl
+
+priv fn lock_command(p: Project, cli: Cli) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Random, std.sys.Process, std.sys.Stdio }
+    fails { Problem, std.sys.IoError } {
+    let o = lock_options(cli)?
+    lock_settings(p, mut o)?
+    let targets = lock_targets(p, cli, o)?
+    if o.sidecars { return list_sidecars(p, targets, o)? }
+    if o.check { return check_locks(targets, o)? }
+    fail invalid("choose lock --check or lock --sidecars")
+}

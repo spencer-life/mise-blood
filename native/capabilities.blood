@@ -114,6 +114,8 @@ priv fn capabilities(command: str = "") -> Capabilities {
             example("upgrade --dry-run --json", ["network"]),
             example("reshim --dry-run"),
             example("reshim", ["write_store"]),
+            example("lock --check --json"),
+            example("lock --sidecars --json"),
             example("install --locked --dry-run"),
             example("install --locked --dry-run --json"),
             example("install --locked", ["network", "write_store"]),
