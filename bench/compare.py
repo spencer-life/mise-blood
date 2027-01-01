@@ -95,7 +95,10 @@ def project_for(case, fixtures):
     # No command, including preflight or --version, ran in this project or
     # its isolated home. Fixture creation and cleanup are outside the timer.
     with tempfile.TemporaryDirectory(dir=fixtures["empty"].root.parent) as tmp:
-        yield Fixture(Path(tmp), case.fixture)
+        fresh = Fixture(Path(tmp), case.fixture)
+        if "MISE_TASK_HISTORY" in fixtures["empty"].env:
+            fresh.env["MISE_TASK_HISTORY"] = fixtures["empty"].env["MISE_TASK_HISTORY"]
+        yield fresh
 
 
 def rejected_graph(binary, fixtures):
@@ -136,6 +139,13 @@ def measure(binary, case, fixtures, *, rss=False, preflight=False):
         stdout, stderr, sample = run(binary, case.args, fixture, rss=rss)
         if case.name == "fresh":
             expect(file_state(artifact), original)
+        if fixture.env.get("MISE_TASK_HISTORY") == "0" and case.fixture != "history":
+            if any(
+                (Path(fixture.env["MISE_STATE_DIR"]) / "task-history").rglob("*.json")
+            ):
+                raise ValueError(
+                    "history was recorded during the disabled-history control"
+                )
         if case.fixture == "repository":
             repository.verify_output(fixture, stdout, stderr)
         else:
@@ -232,6 +242,9 @@ def report(data):
         "Cold cases used fresh projects with empty CLI state and cache for each "
         "launch. OS caches stayed warm in both modes.",
         "Order alternated. All selected checks passed before and during timing.",
+        "Both sides used `MISE_TASK_HISTORY=0` with a check for history writes."
+        if data["history_mode"] == "disabled"
+        else "Task history settings used each binary's defaults.",
         "",
         "| Binary | Version | Size (MiB) |",
         "| --- | --- | ---: |",
@@ -331,6 +344,11 @@ def arguments():
         default=3 if GNU_TIME.exists() else 0,
         help="separate pairs with GNU time (default 3 when available)",
     )
+    parser.add_argument(
+        "--without-history",
+        action="store_true",
+        help="disable task history on both sides and check for unexpected writes",
+    )
     parser.add_argument("--list", action="store_true", help="list available cases")
     parser.add_argument(
         "--check-only", action="store_true", help="only verify correctness"
@@ -386,6 +404,7 @@ def main():
             "runs": options.runs,
             "warmup": options.warmup,
             "rss_runs": options.rss_runs,
+            "history_mode": "disabled" if options.without_history else "default",
             "paired_bootstrap": {
                 "resamples": RESAMPLES,
                 "seed": 731,
@@ -405,6 +424,10 @@ def main():
                     "input_sha256": fixture.fingerprint,
                 }
                 expect(data.setdefault("repository", info), info)
+        if options.without_history:
+            for side in SIDES:
+                for fixture in fixtures[side].values():
+                    fixture.env["MISE_TASK_HISTORY"] = "0"
         for side in SIDES:
             data[side] = describe(binaries[side], fixtures[side]["empty"])
             print(f"{side}: {data[side]['version']}", flush=True)
@@ -452,7 +475,7 @@ def main():
                 raise ValueError(f"{side} binary changed during measurement")
     options.out.mkdir(parents=True, exist_ok=True)
     with (options.out / "raw.json").open("x") as f:
-        json.dump(data, f, indent=2)
+        json.dump(data, f, indent=1)
         f.write("\n")
     with (options.out / "summary.md").open("x") as f:
         f.write(report(data))

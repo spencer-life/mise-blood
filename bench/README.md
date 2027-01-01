@@ -8,10 +8,18 @@ after="$PWD/build/mise-blood"
 /usr/bin/python3 bench/compare.py --list
 /usr/bin/python3 bench/compare.py --before "$before" --after "$after" --check-only
 /usr/bin/python3 bench/compare.py --before "$before" --after "$after" \
-  --runs 60 --warmup 5 --rss-runs 3 --out build/bench-results
+  --repository --runs 60 --warmup 8 --rss-runs 5 --out build/bench-results
 ```
 
 Use `--case hello --case cold-hello` to select individual workloads. Omit `--rss-runs` to detect GNU time automatically, or set it to zero to skip memory sampling. For a control run, pass the same executable to both arguments and use another results directory. Run the harness tests with `/usr/bin/python3 -m unittest discover -s bench`.
+
+For the repository case, first run `python3 scripts/mise_project.py run setup`.
+Omit `--repository` for the portable suite. The default comparison leaves
+task history at each binary's default. Rust records tasks while this Blood
+build reads history without appending to it. To measure how much this
+affects the comparison, use `--without-history` in a separate run. This sets
+`MISE_TASK_HISTORY=0` for both sides, including each new cold project, and
+rejects unexpected task history writes in execution fixtures.
 
 ## First use and reused projects
 
@@ -31,6 +39,7 @@ Both binaries must satisfy independent assertions in [workloads.py](workloads.py
 - The freshness check first rebuilds a stale output and forces a rebuild. Timed calls must leave the fresh file untouched. Other executions check exact output, including quoted arguments, environment values and the sum of 20,000 JSON records.
 - The tool fixture supplies a local executable in the Node 26.15.0 install layout. It verifies paths, version, active installation, command arguments, environment and a nested override. The configuration list must return both full source records in precedence order.
 - The formatter reads 48 task tables through redirected standard input. Its complete output must equal the expected formatted text, preserve the parsed TOML values and leave the project directory empty.
+- The history fixture supplies 100 synthetic tasks with ten stored runs each. The check compares all summary fields, including failed runs and median duration. The variables fixture checks 100 key/value pairs. The bare execution case runs `/usr/bin/true` with configuration disabled and requires empty output.
 - Version checks allow each binary to identify itself. Extra fields, history, help text, formatting and diagnostics can differ outside the stated checks. Compare output byte counts alongside timings.
 
 ### Pinned developer project

@@ -75,6 +75,26 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(result["summary"]["before"]["rss_mib"], 2)
         self.assertIsNone(result["summary"]["ratio_ci95"])
 
+    def test_disable_history_applies_to_first_use_and_reused_projects(self):
+        fixtures = {k: Fixture(self.root / k, k) for k in ("empty", "small")}
+        for fixture in fixtures.values():
+            fixture.env["MISE_TASK_HISTORY"] = "0"
+
+        def unexpected_write(binary, args, fixture, *, rss):
+            self.assertEqual(fixture.env["MISE_TASK_HISTORY"], "0")
+            history = Path(fixture.env["MISE_STATE_DIR"]) / "task-history"
+            history.mkdir()
+            (history / "test.json").write_text("{}")
+            return "hello\n", "", reading(1)
+
+        for case in [case for case in CASES if case.name == "hello"]:
+            with (
+                self.subTest(case=case.label),
+                patch.object(compare, "run", side_effect=unexpected_write),
+                self.assertRaisesRegex(ValueError, "history was recorded"),
+            ):
+                compare.measure("mise", case, fixtures)
+
     def test_paired_interval_preserves_correlated_latency(self):
         samples = [
             {"before": reading(2 * i), "after": reading(i)} for i in range(1, 21)

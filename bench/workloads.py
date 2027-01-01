@@ -1,5 +1,6 @@
 """Offline fixtures and independent output checks for both mise executables."""
 
+import hashlib
 import json
 import os
 import re
@@ -60,7 +61,8 @@ FILE_TASK = """#!/bin/sh
 #MISE description="Run the script"
 echo hello from file
 """
-PAYLOAD = """import json
+PAYLOAD = """import hashlib
+import json
 with open("records.jsonl", encoding="utf-8") as src:
     print(sum(json.loads(line)["id"] for line in src))
 """
@@ -167,6 +169,19 @@ CASES = [
     Case("list-500", "many", ("tasks", "--name-only"), "500 names in order"),
     Case("upstream-list", "large", ("tasks", "--name-only"), "47 upstream names"),
     Case("tasks-json", "small", ("tasks", "--json"), "12 task records"),
+    Case(
+        "history",
+        "history",
+        ("tasks", "history", "--summary", "--json"),
+        "100 tasks with ten recorded runs each",
+    ),
+    Case("vars", "vars", ("vars", "--json"), "100 configuration variables"),
+    Case(
+        "bare-exec",
+        "empty",
+        ("--no-config", "exec", "--", "/usr/bin/true"),
+        "successful process replacement",
+    ),
     Case("info", "small", ("tasks", "info", "start", "--json"), "task metadata"),
     Case("graph", "small", ("tasks", "deps", "finish", "--dot"), "4 graph edges"),
     Case("hello", "small", ("run", "-q", "hello"), "single shell output"),
@@ -234,6 +249,44 @@ CASES = [
 # These use identical commands and checks with a new fixture for every launch.
 COLD = {"list-500", "hello", "pinned-env", "pinned-check", "pinned-ci"}
 CASES += [replace(case, first_use=True) for case in CASES if case.name in COLD]
+
+
+def history_rows(root, project):
+    """Seed synthetic v1 records in the same layout as mise 2026.12.19."""
+
+    def label(value):
+        return hashlib.sha256(str(value).encode()).hexdigest()[:16]
+
+    directory = root / "state" / "task-history" / label(project)
+    directory.mkdir(parents=True)
+    expected = []
+    for i in range(100):
+        name = f"check{i:03d}"
+        runs = [
+            {
+                "task": name,
+                "args": [],
+                "started_at": f"2026-12-01T12:00:{j:02d}Z",
+                "duration_ms": i + j,
+                "status": "ok" if j < 9 else "failed",
+                "exit_code": 0 if j < 9 else 1,
+            }
+            for j in range(10)
+        ]
+        data = {"version": 1, "root": str(project), "runs": runs}
+        (directory / f"{label(name)}.json").write_text(json.dumps(data))
+        expected.append(
+            {
+                "task": name,
+                "runs": 10,
+                "failures": 1,
+                "median_ms": i + 4,
+                "last_ms": i + 9,
+                "last_status": "failed",
+                "last_started_at": "2026-12-01T12:00:09Z",
+            }
+        )
+    return expected
 
 
 def script(path, contents):
@@ -331,6 +384,16 @@ class Fixture:
             (p / "output.dat").write_text("ready\n")
             (p / "summarize.py").write_text(PAYLOAD)
             (p / "records.jsonl").write_text(records())
+        elif kind == "history":
+            self.expected = history_rows(root, p)
+            config.write_text(
+                "".join(f'[tasks.{r["task"]}]\nrun = "true"\n' for r in self.expected)
+            )
+        elif kind == "vars":
+            self.expected = {f"tag{i}": f"item {i}" for i in range(100)}
+            config.write_text(
+                "[vars]\n" + "".join(f'{k} = "{v}"\n' for k, v in self.expected.items())
+            )
         elif kind == "many":
             config.write_text(
                 "".join(f'[tasks.{n}]\nrun = "true"\n' for n in NAMES_500)
@@ -442,6 +505,11 @@ def validate(name: str, fixture: Fixture, stdout: str, stderr: str):
     if name == "version":
         if len(stdout.splitlines()) != 1 or not re.search(r"\d+\.\d+", stdout):
             raise ValueError("expected one line with a version number")
+    elif name in ("vars", "history"):
+        expect(json.loads(stdout), fixture.expected)
+        expect(stderr, "")
+    elif name == "bare-exec":
+        expect((stdout, stderr), ("", ""))
     elif name.startswith("pinned-") or name == "config-get":
         check_pinned(name, fixture, stdout, stderr)
     elif name in ("validate", "validate-500"):
