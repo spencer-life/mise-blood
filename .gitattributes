@@ -77,3 +77,6 @@
 /.agents/skills/vercel-react-best-practices/** -text
 /.agents/skills/write-swift/** -text
 /.agents/skill-notices/** -text
+
+# Keep raw measurements available without expanding every sample in code review.
+/bench/results/**/raw.json linguist-generated=true
