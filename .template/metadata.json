@@ -8,5 +8,5 @@
   "project": "spencer-life/mise-blood",
   "template": "spencer-life/project-template",
   "version": 1,
-  "visibility": "private"
+  "visibility": "public"
 }

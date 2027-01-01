@@ -1,15 +1,23 @@
 # Security
 
-This private experimental project supports the current development branch on
-Linux x86-64. Blood is pre-alpha. Use reviewed fixtures and keep production
-secrets and sensitive build environments out of experiments.
+The current development branch targets Linux x86-64. Both the port and
+the Blood toolchain are experimental. Keep credentials and sensitive
+environments out of experiments.
 
-Treat task files, TOML commands, executable search paths and environment files
-as code. Only authorize trusted project directories. Do not replace a machine's
-mise installation, run downloaded code, or execute real maintenance jobs to
-test a change. Keep the original CLI available.
+## Report a vulnerability
 
-Report concerns privately to the repository owner through an existing private
-channel. A private repository issue may describe a problem without credentials,
-sensitive paths or exploit details. Gitleaks, actionlint and zizmor are part of
-repository validation. Report their findings without secret material.
+[Send a private security report](https://github.com/spencer-life/mise-blood/security/advisories/new)
+with the affected revision, a minimal reproduction using disposable files
+and the impact you observed. Omit credentials, private paths and real project
+data. Keep sensitive details out of issues and pull requests.
+
+## Run tasks safely
+
+Treat project TOML, task files, environment files, tool directories and shell
+output as code. Review everything under a directory before adding it to
+`MISE_TRUSTED_CONFIG_PATHS`. The port does not sandbox child processes.
+Use an isolated temporary project for testing. Keep Rust mise available
+and leave automatic delegation disabled when evaluating new projects.
+
+Gitleaks, actionlint and zizmor are part of repository validation. Never
+include secrets in logs, benchmark output or test fixtures.

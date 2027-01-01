@@ -1,3 +1,4 @@
+# Portable baseline with project-local tool caching and explicit PR triggers.
 name: CI
 
 on:

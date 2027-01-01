@@ -23,8 +23,11 @@ Muse covers execution or coverage gaps when available.
   machine maintenance tasks as benchmarks.
 - Keep [issues](docs/issues.md) and the [Git workflow](docs/git-workflow.md)
   current. Keep one writer per branch. Review and commit coherent changes, push
-  the first useful change and subsequent increments to an authorized private
-  task branch, then verify [recovery](docs/git-workflow.md#verified-recovery-checkpoints).
+  reviewed changes to an authorized task branch and verify the remote SHA.
+  This repository is public. Review outgoing commits for sensitive material,
+  run the secret scan and follow [public delivery](docs/git-workflow.md).
+  Reserve the private checkpoint helper for private repositories. Keep
+  unpublished work in [approved private storage](docs/git-workflow.md#verified-recovery-checkpoints).
   Save before long checks and handoffs. Use tracked work items offline.
 - Open a focused PR against the intended base. Verify current-head checks,
   reviews, protection, and scope under the [risk-based merge policy](docs/git-workflow.md#risk-based-merge-policy).
