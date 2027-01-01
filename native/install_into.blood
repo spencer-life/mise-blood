@@ -37,7 +37,7 @@ priv fn install_into(p: Project, cli: Cli) -> u8
     catalog.installing = true
     let local = std.path.join(p.cwd, "mise.toml")
     let owner = if opts.locked && (p.files.any { f => !f.global && f.source == local }) { local } else { "" }
-    let versions = mbl.tools.install_selection(catalog, opts.specs, owner)?
+    let versions = mbl.tools.install_selection(catalog, opts.specs, owner, mbl.tools.identity_enabled(catalog))?
     if versions.len() != 1 { fail invalid("expected one standalone release") }
     let v = versions[0].clone()
     if v.linked || v.graph_pin || v.version == "system" || v.version.starts_with("path:") {

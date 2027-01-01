@@ -452,6 +452,11 @@ priv fn resolve_version(
         }
     }
     if backend == "core:rust" && version == "nightly" { return .None }
+    if dirs.identity && label.is_empty() && version != "system" {
+        let owner = InstalledTool { name: name.clone(), backend: backend.clone() }
+        let choice = identity_version(dirs, owner, spec, source, version, pinned)?
+        if choice.is_some() { return choice }
+    }
     let path = "$root/$version$label"
     let system = version == "system"
     let installed = system || (installed_dir(path) && !runtime_alias(path) && complete(dirs, dir, "$version$label"))
@@ -517,12 +522,14 @@ pub fn resolve(c: Catalog, use_environment: bool = true) -> Resolved needs { std
     dirs.trusted = c.trusted_lock_roots.clone()
     dirs.other_grants = c.other_grants.clone()
     let r = Resolved { roots: dirs.clone(), unsupported: c.unsupported.clone() }
-    let identity = if std.sys.Env.var("MISE_INSTALL_LAYOUT") is .Some(layout) {
-        layout == "identity"
-    } else { c.identity }
-    if identity {
-        r.unsupported.push("identity layout requires the original mise resolver")
-        return r
+    if identity_layout(c) {
+        if !identity_enabled(c) || custom_identity_store() {
+            r.unsupported.push("identity layout requires experimental mode and the default installation store")
+            return r
+        }
+        dirs.identity = true
+        dirs.identities = identity_entries(dirs.installs)?
+        r.roots = dirs.clone()
     }
     if !std.path.is_abs(dirs.installs) || dirs.installs.contains(":") {
         r.unsupported.push("MISE_INSTALLS_DIR must be one absolute directory")

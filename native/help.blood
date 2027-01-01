@@ -11,7 +11,7 @@ Tools
   plugins                         Inspect tool plugins and registry sources
   install, link                   Install releases or link an existing tool
   install-into                    Install a verified release in a separate directory
-  installs                        Inspect identity-layout installations
+  installs                        Inspect, select or migrate installation variants
   lock                            Pin releases or check the project lockfile
   reshim                          Create missing launchers for active tools
   tool-stub                       Run a tool specified in a trusted TOML stub
@@ -165,9 +165,17 @@ Examples:
 """
         "installs" => """
 installs [ls [--json|-J] [--no-header] [TOOL...]]
+installs select INSTALLATION
+installs migrate [-n|--dry-run] [TOOL[@X.Y.Z]...]
+
 List every complete installation in the identity layout. Each variant
 has a distinct name, including variants of the same tool and version.
 Requires experimental = true and install_layout = "identity".
+
+Select by directory name or full path. Unlocked requests for this tool
+and version use that installation. Project pins still take precedence.
+Migration moves supported native archives intact and leaves a version
+link at each original path. Stop processes using the tool first.
 """
         "install-into" => """
 install-into [OPTIONS] TOOL@VERSION PATH

@@ -14,6 +14,11 @@ pub fn identity_enabled(c: Catalog) -> bool needs { std.sys.Env } {
     }
 }
 
+pub fn custom_identity_store() -> bool needs { std.sys.Env } {
+    mbl.layout.value("MISE_INSTALL_STORE_DIR").is_some() ||
+        mbl.layout.value("MISE_SHARED_INSTALL_DIRS").is_some()
+}
+
 @derive(std.Json)
 priv struct IdentityView {
     name: str,

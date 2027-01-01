@@ -131,6 +131,7 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
     fails { Problem, std.sys.IoError } {
     let opts = install_options(p, cli)?
+    if mbl.tools.identity_layout(c) { return identity_install(p, cli, opts)? }
     let catalog = plugin_install_catalog(p, c)?
     catalog.require_lock = opts.locked
     catalog.installing = true

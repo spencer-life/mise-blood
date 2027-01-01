@@ -8,8 +8,10 @@ priv fn local_config(doc: toml.Value, retiring: bool = false, locked: bool = fal
         if doc.get(key).is_some() { return false }
     }
     if doc.get_table("settings") is .Some(s) {
+        // Retirement reads the resolved lock and never writes it.
         if !locked && !retiring && (s.get_bool("lockfile") ?? false) { return false }
-        if (s.get_str("install_layout") ?? "legacy") != "legacy" { return false }
+        let layout = s.get_str("install_layout") ?? "legacy"
+        if layout != "legacy" && !(retiring && layout == "identity") { return false }
     }
     true
 }
@@ -56,10 +58,11 @@ pub fn install_layer(doc: toml.Value, preview: bool, selected: Vec<str> = []) ->
     true
 }
 
-pub fn install_selection(c: Catalog, specs: Vec<str>, explicit_owner: str = "") -> Vec<Version>
+pub fn install_selection(c: Catalog, specs: Vec<str>, explicit_owner: str = "", identities: bool = false) -> Vec<Version>
     needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
-    if !std.os.linux() || c.identity || c.management_unsupported || !c.unsupported.is_empty() ||
-        (std.sys.Env.var_non_empty("MISE_INSTALL_LAYOUT") ?? "legacy") != "legacy" {
+    let layout = c.identity || (std.sys.Env.var_non_empty("MISE_INSTALL_LAYOUT") ?? "legacy") != "legacy"
+    if !std.os.linux() || c.management_unsupported || !c.unsupported.is_empty() ||
+        (layout && !(identities && identity_enabled(c) && c.installing)) {
         fail std.sys.io(.Invalid, "unsupported install layout, backend option or hook")
     }
     let selected: Vec<Version> = []

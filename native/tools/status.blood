@@ -68,10 +68,14 @@ priv fn status_version(mut row: ToolStatus, spec: str, pin: Option<Pin>, slots: 
 
 pub fn status_tools(c: Catalog, globals: Vec<str>) -> Vec<ToolStatus>
     needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
-    if c.identity || std.sys.Env.var("MISE_INSTALL_LAYOUT") == .Some("identity") || !c.unsupported.is_empty() {
+    if (identity_layout(c) && (!identity_enabled(c) || custom_identity_store())) || !c.unsupported.is_empty() {
         fail std.sys.io(.Invalid, "tool layout")
     }
     let dirs = roots()
+    if identity_layout(c) {
+        dirs.identity = true
+        dirs.identities = identity_entries(dirs.installs)?
+    }
     dirs.trusted = c.trusted_lock_roots.clone()
     dirs.other_grants = c.other_grants.clone()
     let disabled = disabled_names(c.disabled)
@@ -134,6 +138,17 @@ pub fn status_tools(c: Catalog, globals: Vec<str>) -> Vec<ToolStatus>
                     scanned = true
                 }
                 status_version(mut row, spec, pin, slots)?
+                if dirs.identity && spec != "system" {
+                    let backend = if pin is .Some(bound) { bound.backend.clone() } else { guess_backend(name) }
+                    let tool = InstalledTool { name: name.clone(), backend }
+                    if identity_version(dirs, tool, row.request, owner, row.version, pin)? is .Some(selected) {
+                        row.version = selected.version.clone()
+                        row.installed = selected.installed
+                        row.resolved = true
+                        rows.push(row)
+                        continue
+                    }
+                }
                 if pin is .Some(bound) && row.version != "system" {
                     row.installed = status_pin(store, dirs, name, bound, python)?
                 }

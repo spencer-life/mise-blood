@@ -1,0 +1,112 @@
+namespace mbl.tools
+
+// A sidecar describes a variant. Activating one also requires its matching
+// native receipt and a canonical, privately owned executable tree.
+priv fn identity_payload(path: str, name: str, key: InstallKey, checksum: str)
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let backend = key.backend
+    let version = key.version
+    if !stable_triple(version) || !valid_label(checksum) || !canonical(path) ||
+        !canonical("$path/bin") || !absent("$path/.mise-bins") { fail bad_archive() }
+    let slot = pinned_root(path)?
+    defer std.os.DirFd.close_quiet(move slot)
+    owned_dir(slot)?
+    let marker = owned_regular(slot, ".miseblood.toml", false)?
+    defer std.os.close_quiet(move marker)
+    let data = std.sys.Fs.read_regular_bounded_fd(marker, 4096) ?? fail bad_archive()
+    let doc = toml.parse(data.to_str() ?? fail bad_archive()) ?? fail bad_archive()
+    if doc.get_str("short") != .Some(name.clone()) || doc.get_str("full") != .Some(backend.clone()) ||
+        doc.get_str("version") != .Some(version.clone()) || doc.get_str("sha256") != .Some(checksum[7..].clone()) ||
+        !only_fields(doc, ["short", "full", "version", "sha256"]) { fail bad_archive() }
+    if name == "python" && backend == "core:python" {
+        let bin = slot.open_dir_at_nofollow("bin")?
+        defer std.os.DirFd.close_quiet(move bin)
+        owned_dir(bin)?
+        if !verify_program(path, "python3") { fail bad_archive() }
+        return
+    }
+    let request = removal_request(["$name@$version"]) ?? fail bad_archive()
+    if request.backend != backend { fail bad_archive() }
+    removal_receipt(slot, request)?
+}
+
+priv fn identity_simple(key: InstallKey) -> bool {
+    if key.platform != "linux-x64" || !key.options.is_empty() || !stable_triple(key.version) { return false }
+    for field in key.inputs.keys_view() {
+        if field != "generation" && field != "artifact.checksum" { return false }
+    }
+    (key.mode == "resolved") == key.inputs.contains("artifact.checksum")
+}
+
+priv fn identity_physical(dirs: Roots, item: IdentityEntry, name: str, spec: str, source: str) -> Version
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let key = item.key
+    let path = item.view.dir
+    let message = "no usable native receipt for ${item.view.name}"
+    if !identity_simple(key) || item.view.requested_as != .Some(name.clone()) ||
+        !clean_slot(dirs, folder(name), key.version) { fail std.sys.io(.Denied, message) }
+    identity_payload(path, name, key, item.view.checksum.clone() ?? "") ??
+        fail std.sys.io(.Denied, message)
+    let bins = bin_dirs(path, key.backend, true)
+    if key.backend == "core:deno" { bins.push("$path/.deno/bin") }
+    Version {
+        name: name.clone(), version: key.version.clone(), requested: spec.clone(), source: source.clone(),
+        backend: key.backend.clone(), install_path: path.clone(), installed: true, bins,
+    }
+}
+
+// Resolve a logical request independently of the convenience symlink. A
+// project checksum takes precedence over the machine-wide unlocked choice.
+priv fn identity_version(dirs: Roots, tool: InstalledTool, spec: str, source: str, logical: str, pin: Option<Pin>)
+    -> Option<Version> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let name = tool.name
+    let backend = tool.backend
+    let path = "${dirs.installs}/${folder(name)}/$logical"
+    let legacy = installed_dir(path) && canonical(path)
+    let version = if pin.is_some() || legacy { logical.clone() } else { "" }
+    if pin.is_none() {
+        for item in dirs.identities {
+            let key = item.key
+            if key.backend != backend || !identity_simple(key) || !matches(spec, key.version) { continue }
+            if version.is_empty() || compare_versions(key.version, version) is .Greater { version = key.version.clone() }
+        }
+    }
+    if legacy && version == logical { return .None }
+    let candidates: Vec<IdentityEntry> = []
+    let locked = ""
+    if pin is .Some(bound) { locked = bound.release.sha256.clone() }
+    let variants = false
+    for item in dirs.identities {
+        if item.key.backend != backend || item.key.version != version || !identity_simple(item.key) { continue }
+        variants = true
+        if !locked.is_empty() && item.view.checksum != .Some("sha256:$locked") { continue }
+        candidates.push(item.clone())
+    }
+    if candidates.is_empty() {
+        if variants && !locked.is_empty() {
+            // A different pinned artifact can be installed alongside this one.
+            return .Some(Version {
+                name: name.clone(), version, requested: spec.clone(), source: source.clone(), backend: backend.clone(),
+                install_path: path, installed: false,
+            })
+        }
+        let link = std.sys.Fs.read_link(path) ?? ""
+        if link.starts_with("../") || link.starts_with("${dirs.installs}/") {
+            fail std.sys.io(.Denied, "identity version link lacks a usable receipt for $name@$logical")
+        }
+        return .None
+    }
+    let selected = candidates[0].clone()
+    if candidates.len() > 1 {
+        let choices = candidates.filter { item =>
+            if locked.is_empty() { item.view.selected } else {
+                item.key.mode == "resolved" && !item.key.inputs.contains("generation")
+            }
+        }
+        if choices.len() != 1 {
+            fail std.sys.io(.Invalid, "ambiguous installation for $name@$version. Run installs select")
+        }
+        selected = choices[0].clone()
+    }
+    .Some(identity_physical(dirs, selected, name, spec, source)?)
+}

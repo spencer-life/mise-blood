@@ -190,6 +190,9 @@ priv fn rows(r: Resolved, o: ListOptions, info: Inspection = Inspection {}) -> V
             for version in versions(r.roots, name, !o.installed)? {
                 if !version.starts_with(o.prefix) { continue }
                 let path = "$root/$version"
+                if r.roots.identity && (r.selected.any { v =>
+                    v.name == name && v.version == version && v.installed
+                }) { continue }
                 if !seen.insert(path.clone()) { continue }
                 let linked = (try std.sys.Fs.read_link(path)).is_ok()
                 let installed = !linked || !broken_link(path)

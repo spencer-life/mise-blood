@@ -55,6 +55,8 @@ pub struct Version {
 }
 
 pub struct Roots {
+    identity: bool = false,
+    identities: Vec<IdentityEntry> = [],
     pub trusted: Vec<str> = [],
     pub other_grants: Vec<mbl.Grant> = [],
     pub tilde_home: str = "",

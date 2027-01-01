@@ -1,0 +1,124 @@
+namespace mbl.tools
+
+pub fn install_identities(items: Vec<Pending>, local: str, sources: Vec<str>, quiet: bool)
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.os.Libc, std.sys.Process, Publish } fails { std.sys.IoError } {
+    if items.is_empty() { return }
+    if items.len() > 1 && !local.is_empty() { fail std.sys.io(.Invalid, "one archive can install only one tool") }
+    let dirs = roots()
+    let data = store_data(dirs)?
+    let plan: Vec<IdentityEntry> = []
+    let destinations: Set<str> = Set.new()
+    for item in items {
+        let v = item.version
+        let request = removal_request(["${v.name}@${v.version}"])
+        if v.installed || v.linked || v.graph_pin || (v.name != "python" && request.is_none()) {
+            fail std.sys.io(.Denied, "unsupported identity installation")
+        }
+        let key = InstallKey { backend: v.backend.clone(), version: v.version.clone() }
+        let record = identity_target(dirs.installs, v.name, key,
+            "sha256:${item.asset.checksum}", v.release.is_some())?
+        let link = "${dirs.installs}/${folder(v.name)}/${v.version}"
+        let _ = identity_link(dirs.installs, link, record) ?? fail std.sys.io(.Denied, "occupied legacy slot")
+        if !destinations.insert(record.view.name.clone()) || !absent(identity_record(dirs.installs, record.key, record.id)) ||
+            !clean_slot(dirs, folder(v.name), v.version) {
+            fail std.sys.io(.Denied, "duplicate, interrupted or occupied installation identity")
+        }
+        plan.push(record)
+    }
+    identity_destinations(sources, true)?
+    let stage = std.r#test.TempDir.new_in(data, "miseblood-identity")?
+    defer std.r#test.TempDir.close_quiet(move stage)
+    for i in 0..items.len() {
+        stage_install(stage.path(), i, items[i], local)?
+    }
+    identity_destinations(sources)?
+    for i in 0..items.len() {
+        let v = items[i].version
+        publish_identity(plan[i], stage.path(), "payload-$i", .None) ??
+            fail std.sys.io(.Denied, "busy or unsafe identity slot for ${v.name}@${v.version}")
+        if !quiet { std.sys.Stdio.eprintln("miseblood ${v.name}@${v.version}  ⇢ installed") }
+    }
+}
+
+priv struct LegacySlot {
+    spec: str,
+    path: str,
+    snapshot: std.sys.Stat,
+    target: IdentityEntry,
+}
+
+// Only receipt-backed standalone archives are relocatable. Virtual
+// environments, user links and tools that embed their path stay in place.
+priv fn legacy_slots(active: Resolved, disabled: Vec<str>, names: Vec<str>, specs: Vec<str>) -> Vec<LegacySlot>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    let dirs = active.roots
+    let root = dirs.installs
+    let result: Vec<LegacySlot> = []
+    if absent(root) { return result }
+    let denied = disabled_names(disabled)
+    for tool in std.sys.Fs.list(root)? {
+        if !(tool.kind is .Dir) || !asset_label(tool.name) || identity_suffix(tool.name).is_some() &&
+            !absent("$root/.mise-receipts/${tool.name}") { continue }
+        let base = "$root/${tool.name}"
+        if !canonical(base) { continue }
+        for slot in std.sys.Fs.list(base)? {
+            if !(slot.kind is .Dir) || !stable_triple(slot.name) { continue }
+            let path = "$base/${slot.name}"
+            let meta = identity_document("$path/.miseblood.toml") ?? continue
+            let name = meta.get_str("short") ?? continue
+            let backend = meta.get_str("full") ?? continue
+            let spec = "$name@${slot.name}"
+            if (!names.is_empty() || !specs.is_empty()) && !names.contains(name) && !specs.contains(spec) { continue }
+            let request = removal_request([spec.clone()]) ?? continue
+            if request.folder != tool.name || request.backend != backend || denied.contains(name) ||
+                !clean_slot(dirs, tool.name, slot.name) || !compatible_slot(root, tool.name, InstalledTool {
+                    name: name.clone(), backend: backend.clone(),
+                }) { continue }
+            let digest = meta.get_str("sha256") ?? continue
+            let checksum = "sha256:$digest"
+            let key = InstallKey { backend: backend.clone(), version: slot.name.clone() }
+            if (try identity_payload(path, name, key, checksum)).is_err() || running_in(path) { continue }
+            let pinned = active.selected.any { v =>
+                v.name == name && v.version == slot.name && v.backend == backend && v.install_path == path &&
+                    v.release is .Some(lock) && lock.sha256 == digest
+            }
+            let target = identity_target(root, name, key, checksum, pinned)?
+            if !absent(identity_record(root, target.key, target.id)) || !absent(identity_selection(root, target.key)) {
+                fail std.sys.io(.Denied, "existing identity conflicts with $spec")
+            }
+            result.push(LegacySlot { spec, path: path.clone(), snapshot: std.sys.Fs.lstat(path)?, target })
+        }
+    }
+    result.sort_by { a, b => std.text.cmp(a.spec, b.spec) }
+    result
+}
+
+pub fn migrate_identities(c: Catalog, args: Vec<str>, sources: Vec<str>) -> str
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, Publish } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    let specs: Vec<str> = []
+    let dry = false
+    for arg in args {
+        if arg == "-n" || arg == "--dry-run" { dry = true; continue }
+        let .Some((name, version)) = release_request(arg, "") else { fail std.sys.io(.Invalid, "invalid migration selector") }
+        if version.is_empty() { names.push(name) }
+        else if stable_triple(version) { specs.push("$name@$version") }
+        else { fail std.sys.io(.Invalid, "expected TOOL or TOOL@X.Y.Z") }
+    }
+    let active = resolve(c, false)?
+    if !active.unsupported.is_empty() { fail std.sys.io(.Invalid, "unsupported migration selection") }
+    identity_destinations(sources)?
+    let plan = legacy_slots(active, c.disabled, names, specs)?
+    if plan.is_empty() { return "no legacy installations to migrate\n" }
+    let output = ""
+    if !dry { identity_destinations(sources, true)? }
+    for slot in plan {
+        if dry { output.push("would migrate ${slot.spec} from ${slot.path} to ${slot.target.view.dir}\n") }
+        else {
+            publish_identity(slot.target, "", "", .Some(slot.snapshot)) ??
+                fail std.sys.io(.Denied, "could not safely migrate ${slot.spec}")
+            output.push("migrated ${slot.spec} to ${slot.target.view.dir}\n")
+        }
+    }
+    output
+}
