@@ -36,6 +36,7 @@ priv fn install_options(p: Project, cli: Cli) -> Installation needs { std.sys.En
             "--dry-run-code" => opts.status = true
             "--json" | "-J" => opts.json = true
             "--quiet" | "-q" | "--silent" | "-S" => opts.quiet = true
+            "--yes" | "-y" if cli.verb == "install-into" => {}
             "--locked" => opts.locked = true
             "--offline" => opts.offline = true
             "--archive" => {
@@ -188,11 +189,11 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
     0
 }
 
-// Return the exact identities that reached the store. A subsequent local
-// selection must not accept a different version installed concurrently.
-priv fn install_missing(p: Project, opts: Installation, selected: Vec<mbl.tools.Version>, project: str = "",
-    locking: bool = false) -> Vec<str>
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
+// A standalone destination uses the same release policy, graph and signature
+// checks as an ordinary installation. Its publisher checks its own target.
+priv fn installation_assets(p: Project, opts: Installation, selected: Vec<mbl.tools.Version>, project: str = "",
+    locking: bool = false, standalone: bool = false) -> Vec<mbl.tools.Pending>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
     fails { Problem, std.sys.IoError } {
     let graphs = selected.filter { v => v.release is .Some(src) && src.aube.is_some() }
     let npm_only = !graphs.is_empty() && graphs.len() == selected.len()
@@ -232,7 +233,7 @@ priv fn install_missing(p: Project, opts: Installation, selected: Vec<mbl.tools.
             let _ = release_cutoff(policy.age, std.sys.Clock.wall().ns)?
         }
     }
-    if opts.local.is_empty() { mbl.tools.check_destinations(missing, project)? }
+    if opts.local.is_empty() && !standalone { mbl.tools.check_destinations(missing, project)? }
     for item in missing {
         let v = item.clone()
         let release = if item.release is .Some(pin) { pin.clone() } else {
@@ -246,6 +247,16 @@ priv fn install_missing(p: Project, opts: Installation, selected: Vec<mbl.tools.
         let asset = mbl.tools.plan_asset(v, release) ?? fail invalid("unsupported release or URL mismatch")
         pending.push(mbl.tools.Pending { version: v, asset })
     }
+    pending
+}
+
+// Return the exact identities that reached the store. A subsequent local
+// selection must not accept a different version installed concurrently.
+priv fn install_missing(p: Project, opts: Installation, selected: Vec<mbl.tools.Version>, project: str = "",
+    locking: bool = false) -> Vec<str>
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let pending = installation_assets(p, opts, selected, project, locking)?
     mbl.tools.install_all(pending, opts.local, opts.quiet)?
     let installed: Vec<str> = []
     for item in pending { installed.push("${item.version.name}@${item.version.version}") }

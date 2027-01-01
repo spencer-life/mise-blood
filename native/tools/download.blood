@@ -69,7 +69,7 @@ priv fn verified_archive(stage: str, archive: str, source: ArchiveSource, local:
     raw
 }
 
-priv fn stage_install(stage: str, index: u64, item: Pending, local: str)
+priv fn stage_install(stage: str, index: u64, item: Pending, local: str, record: bool = true)
     needs { std.sys.Fs, std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
     let asset = item.asset
     let target = "$stage/payload-$index"
@@ -94,6 +94,10 @@ priv fn stage_install(stage: str, index: u64, item: Pending, local: str)
         if !verify_program(target, name) {
             fail std.sys.io(.Invalid, "missing or invalid Linux x64 executable: $name")
         }
+    }
+    if !record {
+        if !absent("$target/.miseblood.toml") { fail std.sys.io(.Invalid, "archive contains an installation receipt") }
+        return
     }
     write_marker(target, item) catch {
         std.os.Errno { .. } => fail std.sys.io(.Invalid, "cannot record the installation")

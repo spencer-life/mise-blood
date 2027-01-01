@@ -1,0 +1,66 @@
+namespace mbl
+
+priv fn standalone_path(p: Project, raw: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    if raw.is_empty() || raw.split("/").contains("..") || raw.split("/").contains(".git") {
+        fail invalid("expected a new or empty directory outside internal stores")
+    }
+    let path = std.path.normalize(std.path.join(p.cwd, raw))
+    let protected = p.files.map { layer => layer.source.clone() }
+    protected.push(mbl.layout.data_dir())
+    let cwd = std.path.resolve(".") ?? fail invalid("cannot resolve the working directory")
+    if below(cwd, path) || below(p.cwd, path) || !separate_stores(path, false, protected) {
+        fail invalid("destination overlaps a working directory, configuration or managed store")
+    }
+    path
+}
+
+priv fn install_into(p: Project, cli: Cli) -> u8
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    if cli.no_config || cli.global_only || cli.local_only || !p.unfiltered.is_empty() {
+        fail invalid("install-into needs normal configuration discovery")
+    }
+    for layer in p.files { require_trust(p, layer.source)? }
+    let opts = install_options(p, cli)?
+    if opts.specs.len() != 2 { fail invalid("usage: install-into [--locked] [--archive FILE] TOOL@VERSION PATH") }
+    let spec = opts.specs[0]
+    let .Some((_, version)) = mbl.tools.release_request(spec, "") else { fail invalid("invalid standalone request") }
+    if version.is_empty() { fail invalid("install-into requires TOOL@VERSION") }
+    let path = standalone_path(p, opts.specs[1])?
+    let target = mbl.tools.standalone_target(path)?
+    opts.specs = [spec.clone()]
+    opts.locked = opts.locked || !opts.local.is_empty()
+    // A frozen release reads the lock without editing it. The same limited
+    // options that affect only update cadence are safe for this operation.
+    let catalog = tool_catalog(p, opts.locked)?
+    catalog.require_lock = opts.locked
+    catalog.installing = true
+    let local = std.path.join(p.cwd, "mise.toml")
+    let owner = if opts.locked && (p.files.any { f => !f.global && f.source == local }) { local } else { "" }
+    let versions = mbl.tools.install_selection(catalog, opts.specs, owner)?
+    if versions.len() != 1 { fail invalid("expected one standalone release") }
+    let v = versions[0].clone()
+    if v.linked || v.graph_pin || v.version == "system" || v.version.starts_with("path:") {
+        fail invalid("install-into requires a standalone release archive")
+    }
+    if v.release is .Some(pin) {
+        if !pin.reason.is_empty() || mbl.tools.plan_asset(v, pin).is_none() {
+            fail invalid("unsupported or incomplete standalone release lock")
+        }
+    } else if opts.locked || !direct_request(v) { fail invalid("expected a matching standalone release in mise.lock") }
+    // The export is independent even if this release is already installed.
+    v.installed = false
+    if opts.json { return show_install_plan([v], opts.status)? }
+    if opts.dry || opts.status {
+        if !opts.quiet { std.sys.Stdio.eprintln("miseblood ${v.name}@${v.version}  ⇢ would install into $path") }
+        return if opts.status { 1 } else { 0 }
+    }
+    let pending = installation_assets(p, opts, [v], "", false, true)?
+    if pending.len() != 1 || standalone_path(p, path)? != path {
+        fail invalid("standalone installation destination changed")
+    }
+    mbl.tools.install_standalone(target, pending[0], opts.local)?
+    let result = pending[0].version
+    if !opts.quiet { std.sys.Stdio.eprintln("miseblood ${result.name}@${result.version}  ⇢ installed into $path") }
+    0
+}
