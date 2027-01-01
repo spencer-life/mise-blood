@@ -58,10 +58,16 @@ priv fn config_command(command: Cli) -> u8
         if opts.scope == "system" { fail unsupported("system-wide configuration edits") }
         if opts.scope == "global" || opts.scope == "override" { return edit_user_config(cli, user_file(opts))? }
     }
-    let p = discover(cli)?
+    let p = if sub == "explain" && opts.scope == "file" {
+        // Explicit inspection must also work when settings loading fails.
+        let project = Project { cwd: std.path.resolve(cli.dir)?, config_dir: mbl.layout.config_dir() }
+        trust_roots(mut project, std.sys.Env.var_non_empty("HOME") ?? "")?
+        project
+    } else { discover(cli)? }
     check_policy(p)?
     if reading {
         let file = read_target(p, opts)?
+        if sub == "explain" { explain_config(file, opts)?; return 0 }
         let dir = std.path.parent(file) ?? fail invalid("invalid configuration path")
         let name = std.path.file_name(file) ?? fail invalid("invalid configuration path")
         return mbl.editor.run_file(dir, args_for(cli), p.trusted, name)?

@@ -1,0 +1,194 @@
+namespace mbl
+
+// The read-only schema graph only contains keys, shape selectors and help.
+// Applying a setting or approving a write never consults these descriptions.
+@derive(std.Json)
+priv struct ConfigRule {
+    description: str = "",
+    deprecated: bool = false,
+    kinds: Vec<str> = [],
+    choices: Vec<str> = [],
+    required: Vec<str> = [],
+    fields: Map<str, u64> = Map.new(),
+    patterns: Map<str, u64> = Map.new(),
+    extra: u64 = 0,
+    items: u64 = 0,
+    variants: Vec<u64> = [],
+    parts: Vec<u64> = [],
+    unrestricted: bool = false,
+    closed: bool = false,
+}
+
+test "bundled schema includes the tool, environment and task definitions" {
+    let rules: Vec<ConfigRule> = std.json.decode(CONFIG_RULES)?
+    for name in ["tools", "env", "tasks", "settings"] {
+        let index = rules[1].fields.get(name)?
+        assert !rules[index].description.is_empty()
+    }
+}
+
+priv fn pattern_key(pattern: str, key: str) -> bool {
+    if pattern.starts_with("prefix:") { return key.starts_with(pattern[7..]) }
+    if pattern.starts_with("tool:") {
+        let name = pattern[5..]
+        return key == name || (key.starts_with("$name[") && key.ends_with("]"))
+    }
+    if pattern != "identifier" || key.is_empty() || !std.text.is_ascii_alpha(key.byte(0)) { return false }
+    for i in 1..key.len() {
+        if !std.text.is_ascii_alnum(key.byte(i)) && key.byte(i) != '-' { return false }
+    }
+    true
+}
+
+priv fn rule_child(rule: ConfigRule, name: str) -> u64 {
+    if rule.fields.lookup(name) is .Some(id) { return id }
+    for pattern in rule.patterns.keys_view() {
+        if pattern_key(pattern, name) { return rule.patterns.lookup(pattern) ?? 0 }
+    }
+    if rule.extra > 0 { return rule.extra }
+    if rule.items > 0 {
+        let index: Option<u64> = try std.num.parse_u64(name)
+        if index.is_some() { return rule.items }
+    }
+    0
+}
+
+priv fn expand_rules(rules: Vec<ConfigRule>, id: u64, mut nodes: Vec<u64>) {
+    if id == 0 || nodes.contains(id) { return }
+    nodes.push(id)
+    for child in rules[id].parts { expand_rules(rules, child, mut nodes) }
+    for child in rules[id].variants { expand_rules(rules, child, mut nodes) }
+}
+
+priv struct ConfigShape {
+    kind: str,
+    scalar: str = "",
+    keys: Set<str> = Set.new(),
+}
+
+priv fn config_shape(value: toml.Value) -> ConfigShape {
+    let kind = match value {
+        .Array(_) => "array"
+        .Table(_) => "object"
+        .Int(_) => "integer"
+        .Bool(_) => "boolean"
+        .Float(_) => "number"
+        _ => "string"
+    }
+    let shape = ConfigShape { kind }
+    if value is .Table(entries) {
+        for entry in entries { let _ = shape.keys.insert(entry.key.clone()) }
+    } else if !(value is .Array(_)) { shape.scalar = toml.encode_json(value, false) }
+    shape
+}
+
+// Match the form written by the user, distinguishing variants by type,
+// required keys and literal values. This is help, never config validation.
+priv fn matches_rule(rules: Vec<ConfigRule>, id: u64, shape: ConfigShape, strict: bool, depth: u64 = 0) -> bool {
+    if depth > 16 { return true }
+    let rule = rules[id]
+    if !rule.kinds.is_empty() && !rule.kinds.contains(shape.kind) &&
+        !(shape.kind == "integer" && rule.kinds.contains("number")) { return false }
+    if !rule.choices.is_empty() && !rule.choices.contains(shape.scalar) { return false }
+    if shape.kind == "object" {
+        for key in rule.required {
+            if !shape.keys.contains(key) { return false }
+        }
+        if strict && rule.closed {
+            for key in shape.keys.items_view() {
+                if !rule.fields.contains(key) { return false }
+            }
+        }
+    }
+    for part in rule.parts {
+        if !matches_rule(rules, part, shape, strict, depth + 1) { return false }
+    }
+    if rule.variants.is_empty() { return true }
+    for variant in rule.variants {
+        if matches_rule(rules, variant, shape, strict, depth + 1) { return true }
+    }
+    false
+}
+
+priv fn describe_rule(rules: Vec<ConfigRule>, id: u64, shape: ConfigShape, depth: u64 = 0) -> Option<str> {
+    if depth > 16 || !matches_rule(rules, id, shape, true, depth) { return .None }
+    let rule = rules[id]
+    if !rule.description.is_empty() { return .Some(rule.description.clone()) }
+    for child in rule.variants {
+        if describe_rule(rules, child, shape, depth + 1) is .Some(description) { return .Some(description.clone()) }
+    }
+    for child in rule.parts {
+        if describe_rule(rules, child, shape, depth + 1) is .Some(description) { return .Some(description.clone()) }
+    }
+    if shape.kind == "array" && rule.items > 0 && !rules[rule.items].description.is_empty() {
+        return .Some(rules[rule.items].description.clone())
+    }
+    .None
+}
+
+priv fn closest_key(rules: Vec<ConfigRule>, forms: Vec<u64>, name: str) -> Option<str> {
+    if name.len() > 256 { return .None }
+    let best: Option<str> = .None
+    let cost: u64 = 3
+    let target = std.text.ascii_lower_str(name)
+    for id in forms {
+        let rule = rules[id]
+        for key in rule.fields.keys_view() {
+            let child = rule.fields.lookup(key) ?? continue
+            if key == name || rules[child].deprecated { continue }
+            let distance = std.text.damerau_levenshtein(target, std.text.ascii_lower_str(key), 2) ?? continue
+            if distance < cost {
+                best = .Some(key.clone())
+                cost = distance
+            }
+        }
+    }
+    best
+}
+
+priv struct RuleInfo {
+    known: bool = false,
+    deprecated: bool = false,
+    description: Option<str> = .None,
+    suggestion: Option<str> = .None,
+    children: Vec<u64> = [],
+}
+
+priv fn explain_rule(rules: Vec<ConfigRule>, nodes: Vec<u64>, parent: ConfigShape, key: str, value: toml.Value) -> RuleInfo {
+    let info = RuleInfo {}
+    let forms: Vec<u64> = []
+    let fitting: Vec<u64> = []
+    for id in nodes {
+        let child = rule_child(rules[id], key)
+        expand_rules(rules, child, mut info.children)
+        if matches_rule(rules, id, parent, false) {
+            forms.push(id)
+            if matches_rule(rules, id, parent, true) { fitting.push(id) }
+        }
+    }
+    let fitted = !forms.is_empty()
+    if !fitted { forms = nodes.clone() }
+    let named = false
+    for id in forms {
+        if rule_child(rules[id], key) != 0 { named = true }
+        if fitted && rules[id].unrestricted { info.known = true }
+    }
+    if named { info.known = true } else { info.children.clear() }
+    if !info.known { info.suggestion = closest_key(rules, forms, key) }
+    let shape = config_shape(value)
+    if fitting.is_empty() { fitting = nodes.clone() }
+    let fallback: Option<str> = .None
+    let matched: u64 = 0
+    let first: u64 = 0
+    for id in fitting {
+        let child = rule_child(rules[id], key)
+        if child == 0 { continue }
+        if first == 0 { first = child }
+        if matched == 0 && matches_rule(rules, child, shape, true) { matched = child }
+        if info.description.is_none() { info.description = describe_rule(rules, child, shape) }
+        if fallback.is_none() && !rules[child].description.is_empty() { fallback = .Some(rules[child].description.clone()) }
+    }
+    if info.description.is_none() { info.description = fallback }
+    info.deprecated = rules[if matched > 0 { matched } else { first }].deprecated
+    info
+}

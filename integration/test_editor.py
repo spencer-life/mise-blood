@@ -1,5 +1,6 @@
 """Offline comparisons and filesystem safeguards for local configuration edits."""
 
+import json
 import os
 import shutil
 import stat
@@ -608,6 +609,59 @@ class EditorCompatibility(unittest.TestCase):
                 self.assertEqual(self.config.read_text(), guarded)
         self.invoke(self.blood, "config", "set", "tasks.sample.run", "touch marker")
         self.assertFalse((self.project / "marker").exists())
+
+    def test_config_explain_preserves_file_order_shape_and_typo_hints(self):
+        source = """env=[{FIRST="hidden"},{SECOND={value="never-print",redat=true}}]
+[tasks.hello]
+run="touch marker"
+[tools]
+node=["22","23"]
+python={version="3.13",venv=".venv"}
+[tasks."hello.sh"]
+run="echo test"
+descripton="typo"
+[hooks]
+enter={script="touch marker"}
+cd={script="touch marker",shell="bash"}
+[settings]
+experimantal=true
+"""
+        options = ("config", "explain", "--file", "mise.toml")
+        text = self.compare(*options, source=source)
+        self.assertNotIn("never-print", text)
+        self.assertFalse((self.project / "marker").exists())
+        rows = json.loads(self.compare(*options, "--json", source=source))
+        indexed = {row["key"]: row for row in rows}
+        lines = [row["line"] for row in rows]
+        self.assertEqual(lines, sorted(lines))
+        self.assertEqual(indexed["env.1.SECOND.redat"]["suggestion"], "redact")
+        self.assertFalse(indexed["settings.experimantal"]["known"])
+        self.assertTrue(indexed["hooks.enter.script"]["deprecated"])
+        self.assertFalse(indexed["hooks.cd.script"]["deprecated"])
+        for key in (
+            "tasks.hello",
+            'tasks."hello.sh"',
+            "tasks.hello.sh",
+            r'tasks."hello\u002esh"',
+        ):
+            with self.subTest(key=key):
+                self.compare(*options, key, "--json", source=source)
+        self.invoke(self.blood, *options, "missing", status=1)
+
+    def test_config_explain_reads_invalid_settings_safely_by_explicit_name(self):
+        source = r"""[settings.status]
+missing_tools="sometimes"
+[tasks."a\u009b2J"]
+run="true"
+"""
+        for extra in ((), ("--json",)):
+            out = self.compare(
+                "config", "explain", "--file", "mise.toml", *extra, source=source
+            )
+            self.assertNotIn("\u009b", out)
+            self.assertIn(r"\u009B", out)
+        self.env.pop("MISE_TRUSTED_CONFIG_PATHS")
+        self.invoke(self.blood, "config", "explain", "--file", "mise.toml", status=1)
 
 
 if __name__ == "__main__":

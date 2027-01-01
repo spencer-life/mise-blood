@@ -96,7 +96,7 @@ priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 nee
     if cli.verb == "tasks" && (sub == "add" || sub == "set" || sub == "rm" || sub == "remove") {
         return author_tasks(cli)?
     }
-    if cli.verb == "config" && (sub == "get" || sub == "set" || sub == "unset") {
+    if cli.verb == "config" && (sub == "get" || sub == "set" || sub == "unset" || sub == "explain") {
         return config_command(cli)?
     }
     let selecting = cli.verb == "use" || cli.verb == "unuse"

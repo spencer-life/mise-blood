@@ -21,6 +21,25 @@ Omit the key to print the whole document. Stored values can contain sensitive
 information. Use [environment reports](environment.md) for resolved variables
 or [settings](settings.md) for effective preferences.
 
+## Understand a key
+
+```sh
+miseblood config explain
+miseblood config explain 'tasks."build.sh"' --json
+miseblood config explain --file mise.toml settings
+```
+
+`config explain` shows source lines and schema descriptions without printing
+values or running templates. It marks deprecated keys and suggests corrections
+for typos. Use `--file` to inspect a trusted file even if its settings prevent
+normal loading. A quoted segment keeps dots inside a task name. JSON includes
+both the display name and an array of path segments.
+
+Descriptions come from the pinned mise schema. A recognized key may still
+require a feature that miseblood does not implement. Regenerate the snapshot
+with `python3 scripts/config_schema.py /path/to/mise` or add `--check` to
+verify it against the matching checkout.
+
 ## Make one change
 
 ```sh

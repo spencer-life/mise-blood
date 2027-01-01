@@ -461,6 +461,7 @@ config ls [-J | --json] [--no-header]
 List loaded configuration sources. Select one with --file, --global or
 --override. Use --system for a read-only system configuration.
 
+  config explain [KEY] [-J | --json]
   config get [KEY]
   config set KEY VALUE [--type TYPE] [--append | --remove]
   config unset KEY

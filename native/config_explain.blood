@@ -1,0 +1,137 @@
+namespace mbl
+
+@derive(std.Json)
+priv struct Explained {
+    key: str,
+    path: Vec<str>,
+    line: u64,
+    description: Option<str>,
+    deprecated: bool,
+    known: bool,
+    suggestion: Option<str>,
+}
+
+// JSON and TOML escaping leave C1 control characters untouched. Escape
+// them in-place without changing quoted paths or pretty JSON line breaks.
+priv fn config_safe_text(source: str) -> str {
+    let text = ""
+    let start: u64 = 0
+    for i in 0..source.len() {
+        if source.byte(i) < 127 { continue }
+        let .Some(code) = std.text.term_hazard_at(source, i) else { continue }
+        text.push(source[start..i])
+        text.push("\\u")
+        std.text.push_hex_u64_upper(mut text, code.c.to_u64(), 4)
+        start = i + code.len
+    }
+    text.push(source[start..])
+    text
+}
+
+priv fn config_key_label(name: str) -> str {
+    if name.is_empty() || name.contains(".") || name.contains("'") || name.contains("\"") || name.contains("\\") ||
+        std.text.escape_term_hazards(name) != name { return config_safe_text(toml.format_toml_string(name)) }
+    for i in 0..name.len() {
+        if name.byte(i) <= 32 || name.byte(i) == 127 { return toml.format_toml_string(name) }
+    }
+    name.clone()
+}
+
+priv fn describe_table(rules: Vec<ConfigRule>, nodes: Vec<u64>, lines: Map<str, u64>, table: toml.Value,
+    prefix: Vec<str>, mut rows: Vec<Explained>) fails { Problem } {
+    let .Table(entries) = table else { return }
+    if prefix.len() > 128 { fail invalid("configuration is too deeply nested") }
+    let parent = config_shape(table)
+    for entry in entries {
+        let path = prefix.clone()
+        path.push(entry.key.clone())
+        let line = lines.lookup(std.json.encode(path)) ?? fail invalid("cannot locate configuration key")
+        let info = explain_rule(rules, nodes, parent, entry.key, entry.value)
+        let display = path.map { part => config_key_label(part) }
+        rows.push(Explained {
+            key: std.text.join(display, "."), path: path.clone(), line,
+            description: info.description.clone(), deprecated: info.deprecated, known: info.known,
+            suggestion: info.suggestion.clone(),
+        })
+        if info.children.is_empty() { continue }
+        if entry.value is .Table(_) {
+            describe_table(rules, info.children, lines, entry.value, path, mut rows)?
+        } else if entry.value is .Array(items) {
+            for i in 0..items.len() {
+                if !(items[i] is .Table(_)) { continue }
+                let nested: Vec<u64> = []
+                for id in info.children { expand_rules(rules, rule_child(rules[id], "$i"), mut nested) }
+                let child = path.clone()
+                child.push("$i")
+                describe_table(rules, nested, lines, items[i], child, mut rows)?
+            }
+        }
+    }
+}
+
+priv fn select_explanations(rows: Vec<Explained>, selector: str) -> Vec<Explained> fails { Problem } {
+    if selector.is_empty() { return rows.clone() }
+    let quoted = selector.contains("\"") || selector.contains("'")
+    let parts = if quoted { toml.parse_path(selector) ?? fail invalid("invalid configuration key") }
+        else { selector.split(".") }
+    let matches: Vec<Explained> = []
+    for row in rows {
+        if row.path.len() >= parts.len() && row.path.slice(0, parts.len()) == parts { matches.push(row.clone()) }
+    }
+    if !quoted && matches.is_empty() {
+        // Shell quoting can remove the delimiters around a dotted task name.
+        for row in rows {
+            let name = std.text.join(row.path, ".")
+            if name == selector || name.starts_with("$selector.") { matches.push(row.clone()) }
+        }
+    }
+    if matches.is_empty() { fail invalid("configuration key not found") }
+    matches
+}
+
+priv fn explanation_summary(row: Explained) -> str {
+    if !row.known {
+        if row.suggestion is .Some(key) { return "not a key mise reads; did you mean $key?" }
+        return "not a key mise reads"
+    }
+    let text = row.description ?? ""
+    if row.deprecated { return "deprecated: $text" }
+    text.clone()
+}
+
+priv fn explain_config(path: str, opts: FileOptions)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let json = false
+    let key = ""
+    for arg in opts.args {
+        if (arg == "-J" || arg == "--json") && !json { json = true }
+        else if arg.starts_with("-") || !key.is_empty() { fail invalid("expected one configuration key") }
+        else { key = arg.clone() }
+    }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 16 * 1024 * 1024)?
+    let source = bytes.into_str() ?? fail invalid("invalid TOML encoding")
+    let table = parsed(source, path)?
+    let lines = line_numbers(source)?
+    let rules: Vec<ConfigRule> = std.json.decode(CONFIG_RULES) ?? fail invalid("invalid bundled configuration schema")
+    let found: Vec<Explained> = []
+    describe_table(rules, [1], lines, table, [], mut found)?
+    let rows = select_explanations(found, key)?
+    rows.sort_by { a, b => if a.line < b.line { .Less } else if a.line > b.line { .Greater } else { .Equal } }
+    if json {
+        output("${config_safe_text(std.json.encode_pretty(rows))}\n")?
+        return
+    }
+    let name = if !opts.path.is_empty() && opts.path.ends_with(".toml") { opts.path.clone() } else { path.clone() }
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let label = if !home.is_empty() && name.starts_with("$home/") { "~${name[home.len()..]}" } else { name }
+    output("${std.text.escape_term_hazards(label)}\n")?
+    let width: u64 = 0
+    for row in rows { width = std.num.max(width, row.key.len()) }
+    for row in rows {
+        let n = "${row.line}"
+        let space = std.text.repeat(" ", std.num.max(4u64, n.len()) - n.len())
+        let text = std.text.escape_term_hazards(row.key)
+        text.push(std.text.repeat(" ", width - std.text.char_count(row.key) + 2))
+        output("$space$n  $text${explanation_summary(row)}\n")?
+    }
+}

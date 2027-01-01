@@ -1,0 +1,65 @@
+namespace mbl
+
+// Semantic TOML values give each key's shape. The lossless parse records its
+// first source position, including implicit tables, arrays and dotted keys.
+priv struct KeyLines {
+    at: u64 = 0,
+    line: u64 = 1,
+    positions: Map<str, u64> = Map.new(),
+}
+
+priv fn record_key(mut lines: KeyLines, source: str, path: Vec<str>, at: u64) fails { Problem } {
+    if path.len() > 128 || lines.positions.len() >= 65536 { fail invalid("configuration is too large to explain") }
+    while lines.at < at {
+        if source.byte(lines.at) == '\n' { lines.line += 1 }
+        lines.at += 1
+    }
+    let key = std.json.encode(path)
+    if !lines.positions.contains(key) { lines.positions.insert(key, lines.line) }
+}
+
+priv fn record_entry(mut lines: KeyLines, source: str, prefix: Vec<str>, keys: Vec<toml.KeySegment>,
+    value: toml.CstValue) fails { Problem } {
+    let path = prefix.clone()
+    for key in keys {
+        path.push(key.name.clone())
+        record_key(mut lines, source, path, key.span.start)?
+    }
+    if value is .InlineTable { table } {
+        for e in table.entries { record_entry(mut lines, source, path, e.keys, e.value)? }
+    } else if value is .Array { arr } {
+        for i in 0..arr.items.len() {
+            if arr.items[i].value is .InlineTable { table } {
+                let child = path.clone()
+                child.push("$i")
+                for e in table.entries { record_entry(mut lines, source, child, e.keys, e.value)? }
+            }
+        }
+    }
+}
+
+priv fn line_numbers(source: str) -> Map<str, u64> fails { Problem } {
+    let syntax = toml.parse_cst_bytes_with(source, .V1_0) ?? fail invalid("cannot locate configuration keys")
+    let lines = KeyLines {}
+    for section in syntax.sections {
+        if section.header_keys.len() != section.addr.len() { fail invalid("invalid table key location") }
+        let path: Vec<str> = []
+        for i in 0..section.addr.len() {
+            let part = section.addr[i]
+            path.push(part.key.clone())
+            record_key(mut lines, source, path, section.header_keys[i].span.start)?
+            if part.aot_index is .Some(index) { path.push("$index") }
+        }
+        for item in section.items {
+            if item is .Entry { entry } { record_entry(mut lines, source, path, entry.keys, entry.value)? }
+        }
+    }
+    lines.positions
+}
+
+test "configuration line numbers preserve quoted dots and indexed tables" {
+    let lines = line_numbers("# first\n[tasks.\"build.sh\"]\nrun = 'hello'\n[[env]]\nA={value='test'}\n[[env]]\nA='x'\n")?
+    assert lines.lookup("[\"tasks\",\"build.sh\",\"run\"]") == .Some(3)
+    assert lines.lookup("[\"env\",\"0\",\"A\",\"value\"]") == .Some(5)
+    assert lines.lookup("[\"env\",\"1\",\"A\"]") == .Some(7)
+}
