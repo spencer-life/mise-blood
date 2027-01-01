@@ -2,28 +2,30 @@ namespace mbl.tools
 
 // Tool management is limited to configurations that require no backend
 // hooks, plugins, package graphs or additional lockfile writes.
-priv fn local_config(doc: toml.Value, locked: bool = false) -> bool {
+priv fn local_config(doc: toml.Value, retiring: bool = false, locked: bool = false) -> bool {
     for key in ["plugins", "hooks", "alias", "packages", "skills", "bootstrap", "flake"] {
         if locked && key == "bootstrap" { continue }
         if doc.get(key).is_some() { return false }
     }
     if doc.get_table("settings") is .Some(s) {
-        if !locked && (s.get_bool("lockfile") ?? false) { return false }
+        if !locked && !retiring && (s.get_bool("lockfile") ?? false) { return false }
         if (s.get_str("install_layout") ?? "legacy") != "legacy" { return false }
     }
     true
 }
 
-priv fn local_spec(item: toml.Value, locked: bool = false, preview: bool = false) -> bool {
+priv fn local_spec(item: toml.Value, retiring: bool = false, locked: bool = false, preview: bool = false) -> bool {
     if item is .Str(_) { return true }
     if item is .Table(options) {
         let allowed: Vec<str> = ["version", "prefix", "path", "os"]
+        let cadence: Vec<str> = ["bump", "auto_update", "prerelease", "minimum_release_age"]
         for opt in options {
             if locked && opt.key == "auto_update" {
                 if !(opt.value is .Bool(_) || opt.value is .Str(_)) { return false }
                 continue
             }
             if preview && (opt.key == "platforms" || opt.key == "version_expr" || opt.key == "version_list_url") { continue }
+            if retiring && cadence.contains(opt.key) { continue }
             if !allowed.contains(opt.key) { return false }
         }
         return true
@@ -35,7 +37,7 @@ priv fn local_spec(item: toml.Value, locked: bool = false, preview: bool = false
 // source needs another installer. Keep the original request validation,
 // lock checks, trust and installed-tree verification in resolve().
 pub fn install_layer(doc: toml.Value, preview: bool, selected: Vec<str> = []) -> bool {
-    if !local_config(doc, true) { return false }
+    if !local_config(doc, false, true) { return false }
     let .Some(tools) = doc.get("tools") else { return true }
     let .Table(entries) = tools else { return false }
     for entry in entries {
@@ -47,9 +49,9 @@ pub fn install_layer(doc: toml.Value, preview: bool, selected: Vec<str> = []) ->
         if repo && !preview { return false }
         if entry.value is .Array(versions) {
             for item in versions {
-                if !local_spec(item, true, preview) { return false }
+                if !local_spec(item, false, true, preview) { return false }
             }
-        } else if !local_spec(entry.value, true, preview) { return false }
+        } else if !local_spec(entry.value, false, true, preview) { return false }
     }
     true
 }

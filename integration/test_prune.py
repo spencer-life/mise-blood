@@ -131,12 +131,49 @@ class Prune(unittest.TestCase):
         self.assertEqual(pending[0]["slot"]["inode"], self.old.stat().st_ino)
         before = self.snapshot()
         self.assertEqual(self.cli("prune", "--scheduled").stdout, "")
+        self.assertNotIn(
+            "node",
+            json.loads(
+                self.cli("outdated", "--installed", "--inactive", "--json").stdout
+            ),
+        )
+        result = self.cli("up", "--installed", "--inactive", "--prune", "--dry-run")
+        self.assertIn("24.15.1", result.stdout + result.stderr)
         self.assertEqual(before, self.snapshot())
         self.assertIn("24.15.1", self.cli("prune", "--dry-run").stdout)
         self.cli("prune", "--tools", "node")
         self.assertEqual(json.loads(self.queue.read_text())["pending"], [])
         self.assertFalse(self.old.exists())
         self.assertTrue(self.new.exists())
+
+    def test_inactive_and_active_updates_share_new_release(self):
+        self.c.install("node", "18.0.1")
+        self.receipt(self.nodes / "18.0.1")
+        result = self.cli("up", "--installed", "--inactive", "-b")
+        self.assertEqual(result.stderr.count("upgraded node@26.18.1"), 1)
+        self.assertEqual(self.c.config.read_text(), fixture.OLD.replace("24", "26"))
+        pending = json.loads(self.queue.read_text())["pending"]
+        self.assertCountEqual(
+            [row["slot"]["version"] for row in pending], ["18.0.1", "24.15.1"]
+        )
+
+    def test_prune_respects_managed_lockfile_and_cadence_options(self):
+        text = (
+            "[settings]\nlockfile=true\n[tools]\n"
+            'node={version="24",auto_update="7d",bump=false}\n'
+        )
+        self.c.config.write_text(text)
+        self.c.lock.write_text(fixture.LOCK)
+        result = self.cli("prune", "-n", MISE_LOCKED="1")
+        self.assertEqual(result.stdout, "would move node@26.18.1 to recovery\n")
+        for invalid in (
+            text + '[hooks]\npreinstall="touch executed"\n',
+            text.replace("bump=false", 'custom="unsupported"'),
+        ):
+            self.c.config.write_text(invalid)
+            before = self.snapshot()
+            self.cli("prune", status=None, MISE_LOCKED="1")
+            self.assertEqual(self.snapshot(), before)
 
     def test_due_schedule_rechecks_replacement_and_activation(self):
         self.cli("up", "-b", "--installed", MISE_UPGRADE_PRUNE_AFTER="0s")
@@ -152,6 +189,8 @@ class Prune(unittest.TestCase):
         self.assertTrue(self.old.exists())
         self.assertTrue(backup.exists())
         self.assertFalse(self.saved.exists())
+        result = self.cli("outdated", "--installed", "--inactive", "--json")
+        self.assertEqual(json.loads(result.stdout)["node"]["current"], "24.15.1")
 
     def test_due_schedule_retires_only_the_replaced_native_slot(self):
         self.cli("up", "-b", "--installed", MISE_UPGRADE_PRUNE_AFTER="0s")

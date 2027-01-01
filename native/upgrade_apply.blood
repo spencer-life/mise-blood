@@ -116,6 +116,8 @@ priv fn apply_upgrade(p: Project, cli: Cli, o: UpdateOptions, input: UpgradeInpu
     if !proposed.is_empty() { mbl.tools.check_destinations(proposed, project)? }
     let updates: Vec<LockUpdate> = []
     let missing: Vec<mbl.tools.Version> = []
+    let destinations: Map<str, str> = Map.new()
+    let completed: Vec<str> = []
     for i in 0..report.rows.len() {
         let row = report.rows[i]
         let v = candidates[i].clone()
@@ -132,6 +134,15 @@ priv fn apply_upgrade(p: Project, cli: Cli, o: UpdateOptions, input: UpgradeInpu
             if v.installed { mbl.tools.upgrade_ready(v, v.version, o.global)? }
             candidates[i] = v.clone()
         } else if input.strict { fail invalid("upgrade would bypass a required lockfile") }
+        // Different active and inactive versions can share one new release.
+        // Resolve the active owner first to retain any verified lock metadata.
+        let id = "${v.name}@${v.version}"
+        if destinations.lookup(v.install_path) is .Some(owner) {
+            if owner != id { fail invalid("installation path collision between $owner and $id") }
+            continue
+        }
+        destinations.insert(v.install_path.clone(), id.clone())
+        completed.push(id)
         if !v.installed { missing.push(v) }
     }
     let lock_text = updated_lock(original_lock, updates)?
@@ -143,9 +154,7 @@ priv fn apply_upgrade(p: Project, cli: Cli, o: UpdateOptions, input: UpgradeInpu
     recheck_upgrade(p, cli, o, input, report.rows, candidates)?
     if input.pair is .Some(pair) { mbl.editor.write_lock_pair(pair, lock_text, config_text)? }
     if !o.quiet {
-        for row in report.rows {
-            std.sys.Stdio.eprintln("miseblood upgraded ${row.info.name}@${row.info.latest}")
-        }
+        for id in completed { std.sys.Stdio.eprintln("miseblood upgraded $id") }
     }
     finish_pruning(cli, o, planned)?
     0

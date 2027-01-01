@@ -204,7 +204,7 @@ priv fn project_env(p: Project, report_sources: bool = false, inspect_vars: bool
     changes
 }
 
-priv fn tool_catalog(p: Project) -> mbl.tools.Catalog needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+priv fn tool_catalog(p: Project, retiring: bool = false) -> mbl.tools.Catalog needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
     let c = mbl.tools.Catalog {
         cwd: p.cwd.clone(), trusted_lock_roots: p.trusted.clone(), other_grants: p.other_grants.clone(),
     }
@@ -216,7 +216,7 @@ priv fn tool_catalog(p: Project) -> mbl.tools.Catalog needs { std.sys.Fs, std.sy
             c.version_files.insert(f.source.clone(), meta.clone())
         }
         if !f.asdf.is_empty() { mbl.tools.asdf(mut c, f.asdf, f.source) }
-        else { mbl.tools.load(mut c, f.doc, f.source, f.root) }
+        else { mbl.tools.load(mut c, f.doc, f.source, f.root, retiring) }
     }
     if !c.version_files.is_empty() {
         let count: u64 = 0

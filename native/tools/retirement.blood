@@ -47,6 +47,13 @@ pub fn retirement_path(slot: Retirement) -> str needs { std.sys.Env } {
     "${roots().installs}/${folder(slot.name)}/${slot.version}"
 }
 
+pub fn still_scheduled(slot: Retirement) -> bool needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let request = removal_request(["${slot.name}@${slot.version}"]) ?? return false
+    let dir = pinned_root(retirement_path(slot)) ?? return false
+    defer std.os.DirFd.close_quiet(move dir)
+    (try retirement_identity(dir, request)).ok() == .Some(slot.clone())
+}
+
 // Build both the dry run and the final move from the same canonical identity.
 // An unrecognized receipt or unsupported layout never authorizes pruning.
 pub fn retirement(c: Catalog, spec: str, sources: Vec<str>, apply: Option<Retirement> = .None) -> Option<Retirement>

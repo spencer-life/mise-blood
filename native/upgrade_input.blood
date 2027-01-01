@@ -124,11 +124,11 @@ priv fn upgrade_config(input: UpgradeInput, rows: Vec<Change>) -> str fails { Pr
     let seen: Set<str> = Set.new()
     for row in rows {
         let name = row.info.name
-        if !seen.insert(name.clone()) { fail invalid("upgrade one version per tool at a time") }
         if row.source.is_empty() || row.source == "unknown" {
             if input.strict || row.write_request.is_some() { fail invalid("missing lock owner for $name") }
             continue
         }
+        if !seen.insert(name.clone()) { fail invalid("upgrade one version per tool at a time") }
         let .Some(pair) = input.pair else { fail invalid("run upgrade in the owning project or use --global") }
         if row.source != std.path.join(pair.cwd, pair.config_file) {
             fail invalid("upgrade affects another file. Use -C in its project or --global")

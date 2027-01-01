@@ -180,8 +180,8 @@ priv fn include_version(v: toml.Value) -> bool {
     false
 }
 
-pub fn load(mut c: Catalog, doc: toml.Value, source: str, root: str = "") {
-    if !local_config(doc) { c.management_unsupported = true }
+pub fn load(mut c: Catalog, doc: toml.Value, source: str, root: str = "", retiring: bool = false) {
+    if !local_config(doc, retiring) { c.management_unsupported = true }
     for key in ["include", "tool_alias", "wrappers"] {
         if doc.get(key).is_some() { c.unsupported.push("unsupported tool configuration: $key") }
     }
@@ -232,14 +232,14 @@ pub fn load(mut c: Catalog, doc: toml.Value, source: str, root: str = "") {
         if entry.value is .Array(items) {
             for item in items {
                 if !valid_request_shape(item) { c.unsupported.push("invalid tool selectors for $key") }
-                if !local_spec(item) { c.management_unsupported = true }
+                if !local_spec(item, retiring) { c.management_unsupported = true }
                 if include_version(item) { versions.push(spec_from(item)) }
                 else { excluded.push(spec_from(item)) }
             }
         } else if !valid_request_shape(entry.value) {
             c.unsupported.push("invalid tool selectors for $key")
         } else if include_version(entry.value) {
-            if !local_spec(entry.value) { c.management_unsupported = true }
+            if !local_spec(entry.value, retiring) { c.management_unsupported = true }
             versions.push(spec_from(entry.value))
         } else {
             excluded.push(spec_from(entry.value))

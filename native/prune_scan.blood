@@ -24,7 +24,7 @@ priv fn protect_project(mut scan: PruneScan, p: Project)
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     check_policy(p)?
     check_tree_policy(p)?
-    let catalog = tool_catalog(p)?
+    let catalog = tool_catalog(p, true)?
     if catalog.management_unsupported || catalog.identity || !catalog.unsupported.is_empty() {
         fail invalid("cannot determine every required version for this configuration")
     }
@@ -40,14 +40,14 @@ priv fn protect_project(mut scan: PruneScan, p: Project)
         let single = catalog.clone()
         single.requests = Map.new()
         if !layer.asdf.is_empty() { mbl.tools.asdf(mut single, layer.asdf, layer.source) }
-        else { mbl.tools.load(mut single, layer.doc, layer.source, layer.root) }
+        else { mbl.tools.load(mut single, layer.doc, layer.source, layer.root, true) }
         protect_versions(mut scan, single)?
     }
 }
 
 priv fn prune_scan(p: Project, schedule: Schedule) -> PruneScan
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
-    let scan = PruneScan { catalog: tool_catalog(p)? }
+    let scan = PruneScan { catalog: tool_catalog(p, true)? }
     protect_project(mut scan, p)?
     let roots = p.trusted.clone()
     for grant in p.other_grants {

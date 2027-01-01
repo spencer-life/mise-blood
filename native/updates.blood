@@ -226,7 +226,13 @@ priv fn update_report(p: Project, cli: Cli) -> u8
     let seen: Set<str> = Set.new()
     if o.inactive {
         let extras = mbl.tools.inactive_updates(selected, catalog.disabled, o.named)?
-        for v in extras { selected.selected.push(v.clone()) }
+        let schedule = if o.prune == "immediate" { Schedule {} } else { pending_retirements()? }
+        for v in extras {
+            if (schedule.pending.any { item =>
+                item.slot.name == v.name && item.slot.version == v.version && mbl.tools.still_scheduled(item.slot)
+            }) { continue }
+            selected.selected.push(v.clone())
+        }
     }
     let queries: Vec<UpdateQuery> = []
     for v in selected.selected {

@@ -8,7 +8,7 @@ priv fn upgrade_pruning(p: Project, o: UpdateOptions, input: UpgradeInput, repor
     fails { Problem, std.sys.IoError } {
     let planned: Vec<Scheduled> = []
     if o.prune.is_empty() { return planned }
-    let catalog = tool_catalog(p)?
+    let catalog = tool_catalog(p, true)?
     let due = prune_due(o.prune, std.sys.Clock.wall().ns)?
     for row in report.rows {
         if !row.install || o.keep.contains(row.info.name) || o.keep.contains(row.backend) { continue }
