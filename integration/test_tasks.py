@@ -421,6 +421,18 @@ post = 'echo post >> marker'
         self.call("run", "-q", "b")
         self.assertEqual(self.marker.read_text(), "base\nb\n")
 
+    def test_wait_for_orders_calls_with_arguments_without_adding_roots(self):
+        for spec in ("a", "a arg"):
+            self.config.write_text(
+                '[tasks.a]\nrun="sleep 0.03; echo a"\n'
+                f'[tasks.b]\nrun="echo b"\nwait_for=["{spec}"]\n'
+            )
+            self.assertEqual(
+                self.compare("run", "-q", "-j", "2", "a", "arg", ":::", "b"),
+                "a arg\nb\n",
+            )
+            self.assertEqual(self.compare("run", "-q", "b"), "b\n")
+
     def test_fresh_globs_skip_until_a_source_changes(self):
         self.config.write_text("""[tasks.build]
 sources = ["src/*.txt"]

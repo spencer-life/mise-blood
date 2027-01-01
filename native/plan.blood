@@ -129,10 +129,14 @@ priv fn plan_tasks(b: Book, requested: Vec<Call>, skip_deps: bool) -> Plan needs
             for k in 0..t.wait_for.len() {
                 let spec = t.wait_for.get_cloned(k) ?? continue
                 let args = split_words(spec)?
-                if args.len() != 1 { fail unsupported("wait_for with arguments") }
+                if args.is_empty() { fail invalid("empty wait_for dependency") }
                 let names = expand_names(b, args[0])?
-                for name in names {
-                    if plan.indices.get_cloned(name) is .Some(dep) { edge(mut plan, id, dep) }
+                let filter = args.slice(1, args.len())
+                // An unqualified wait applies to every selected invocation.
+                // An explicit argument list only matches that invocation.
+                for dep in 0..plan.calls.len() {
+                    if !names.contains(plan.calls[dep].name) { continue }
+                    if filter.is_empty() || plan.calls[dep].args == filter { edge(mut plan, id, dep) }
                 }
             }
         }
