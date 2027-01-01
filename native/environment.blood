@@ -14,6 +14,11 @@ priv struct Changes {
     set: Map<str, str> = Map.new(),
     remove: Set<str> = Set.new(),
     paths: Vec<str> = [],
+    append_paths: Vec<str> = [],
+    path_owner: str = "",
+    prepend_at: u64 = 0,
+    append_at: u64 = 0,
+    unique_path: bool = false,
     expand: bool = true,
     // Keep origins through validation. Required values must come from a
     // different declaration or the caller's environment.
@@ -106,25 +111,16 @@ priv fn scalar(v: toml.Value) -> str fails { Problem } {
 priv fn env_directives(mut changes: Changes, value: toml.Value, p: Project, root: str, site: ExpressionSite) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let .Table(fields) = value else { fail unsupported("environment directives") }
     for f in fields {
+        if f.key == "python" {
+            queue_python(mut changes, f.value, site)?
+            continue
+        }
         if f.key == "file" {
             file_directives(mut changes, f.value, p, root, site.source.is_empty())?
             continue
         }
         if f.key != "path" { fail unsupported("env._.${f.key}") }
-        let paths: Vec<str> = []
-        for v in as_list(f.value, f.key)? {
-            let path = if !site.source.is_empty() { env_path(v, site.root, p.cwd, changes, site.source)? }
-                else { env_path(v, root, p.cwd, changes)? }
-            if path.contains(":") { fail invalid("a PATH entry contains a colon") }
-            // A project-relative directory may redirect to another tree.
-            // Explicit external PATH entries remain part of the reviewed configuration.
-            if below(path, root) { require_trust(p, path)? }
-            if !paths.contains(path) { paths.push(path) }
-        }
-        if !paths.is_empty() {
-            for path in changes.paths { if !paths.contains(path) { paths.push(path.clone()) } }
-            changes.paths = paths
-        }
+        path_directives(mut changes, f.value, p, root, site)?
     }
 }
 

@@ -9,6 +9,8 @@ priv struct ToolExpression {
 priv enum LateEnv {
     Assignment(str, EnvAssignment, ExpressionSite),
     Files(EnvFiles, str),
+    Paths(PathEntry, ExpressionSite),
+    Venv(PythonEnvironment, ExpressionSite),
 }
 
 // Only the second pass gets this context. No command, package backend or
@@ -62,10 +64,15 @@ priv fn project_assignment(mut changes: Changes, key: str, value: toml.Value, si
 // Build the same PATH for activated commands and for tools=true expressions
 // in dotenv output. The latter prints only an explicitly assigned PATH.
 priv fn managed_path(changes: Changes, tools: mbl.tools.Resolved, inherited: Option<str>) -> Option<str> {
-    let parts = changes.paths.clone()
-    for item in tools.paths { if !parts.contains(item) { parts.push(item.clone()) } }
+    let parts = active_paths(changes, tools)
     if parts.is_empty() && inherited.is_none() && changes.remove.contains("PATH") { return .None }
-    if inherited is .Some(value) && !value.is_empty() { parts.push(value.clone()) }
+    if inherited is .Some(value) && !value.is_empty() {
+        // Dynamic shell hooks must be able to restore the exact inherited
+        // suffix. Ordinary env and exec output follows mise's unique PATH.
+        if changes.unique_path {
+            for path in value.split(":") { if !parts.contains(path) { parts.push(path.clone()) } }
+        } else { parts.push(value.clone()) }
+    }
     .Some(std.text.join(parts, ":"))
 }
 
@@ -88,12 +95,21 @@ priv fn activate_values(mut changes: Changes, tools: mbl.tools.Resolved, p: Proj
             name: tool.name.clone(), version: tool.version.clone(), path: tool.install_path.clone(),
         })
     }
+    changes.path_owner = ""
+    let early_paths = changes.paths.len()
+    let venv: Option<str> = .None
     let late = std.mem.take(mut changes.late)
     for item in late {
         match item {
             .Assignment(key, assignment, site) => resolve_assignment(mut changes, key, assignment, false, site, p.cwd)?
             .Files(files, root) => load_env_files(mut changes, files, p, root)?
+            .Paths(entry, site) => add_env_paths(mut changes, entry, p, site)?
+            .Venv(spec, site) => venv = existing_venv(mut changes, spec, site, p)?
         }
+    }
+    if venv is .Some(bin) {
+        let position = changes.paths.len() - early_paths
+        changes.paths.insert(position, bin.clone()) ?? fail invalid("invalid Python PATH position")
     }
     check_required(mut changes, false, false, initial)?
     changes.tool_values.clear()

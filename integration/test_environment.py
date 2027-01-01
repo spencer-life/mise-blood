@@ -579,3 +579,78 @@ AFTER={value="$A",tools=true}
             '[settings]\nenv_file="a.env"\n[env]\nA={required=true}\n'
         )
         self.compare("env", "-J", status=1)
+
+    def test_path_groups_keep_layer_order_and_respect_tool_boundaries(self):
+        node = self.tool("node", "24.1.0")
+        self.config.write_text("""[tools]
+node="24.1.0"
+[[env]]
+_.path=["first", "second", {path="tools",tools=true}]
+WITH_TOOLS={value="$PATH",tools=true}
+[[env]]
+_.path=["third", "second", {path="tail",position="append"}]
+""")
+        (self.project / "mise.local.toml").write_text("""[env]
+_.path=[
+    "near",
+    {path="{{tools.node.path}}/extras",tools=true},
+    {paths=["near-tail","last"],position="append"},
+    {path="late-tail",position="append",tools=true},
+]
+""")
+        result = self.compare("env", "--paths")
+        paths = [
+            node.parent / "extras",
+            self.project / "tools",
+            self.project / "near",
+            self.project / "first",
+            self.project / "second",
+            self.project / "third",
+            node,
+            self.project / "late-tail",
+            self.project / "near-tail",
+            self.project / "last",
+            self.project / "tail",
+        ]
+        self.assertEqual(result, "".join(f"{path}\n" for path in paths))
+        applied = self.compare("env", "-J", PATH="/usr/bin:/bin:/usr/bin")
+        self.assertNotIn(str(node.parent / "extras"), applied["WITH_TOOLS"])
+        self.compare("env", "-D")
+        self.compare("exec", "--", "printenv", "PATH")
+
+    def test_existing_python_environment_uses_final_trusted_directory(self):
+        self.tool("python", "3.13.2")
+        venv = self.project / ".venv"
+        (venv / "bin").mkdir(parents=True)
+        script(venv / "bin/python", "#!/bin/sh\ntouch unexpected\nexit 1\n")
+        self.config.write_text("""[tools]
+python="3.13.2"
+[env]
+_.path=["local",{path="late",tools=true}]
+_.python.venv="old"
+""")
+        local = self.project / "mise.local.toml"
+        local.write_text("""[env]
+_.python.venv={path=".venv",create=true,python="3.13"}
+AFTER={value="$VIRTUAL_ENV",tools=true}
+""")
+        values = self.compare("env", "-J")
+        self.assertEqual(values["VIRTUAL_ENV"], str(venv))
+        self.assertEqual(values["AFTER"], str(venv))
+        self.compare("env", "--paths")
+        self.compare("env", "--json-extended")
+        self.compare("env", "-D")
+        self.compare("exec", "--", "printenv", "VIRTUAL_ENV", "PATH")
+        self.compare("env", "-J", MISE_DISABLE_TOOLS="python")
+        local.write_text('[env]\n_.python.venv={path="missing",create=false}\n')
+        self.compare("env", "-J")
+        local.write_text('[env]\n_.python.venv={path="missing",create=true}\n')
+        self.call("env", "-J", status=1)
+        self.call("exec", "--", "touch", "unexpected", status=1)
+        self.assertFalse((self.project / "missing").exists())
+        (self.root / "outside").mkdir()
+        (self.project / "redirect").symlink_to(self.root / "outside")
+        local.write_text('[env]\n_.python.venv="redirect"\n')
+        self.call("env", "-J", status=1)
+        local.write_text('[env]\n_.path={path="redirect",position="append"}\n')
+        self.call("env", "-J", status=1)

@@ -162,3 +162,27 @@ search for literal dotenv filenames from the invocation directory up
 through trusted parents. Those values load after ordinary environment
 requirements and before tool activation. A malformed file stops the
 command, including for the setting-based search.
+
+## Order PATH and activate an existing Python environment
+
+```toml
+[env]
+_.path = [
+  "scripts",
+  { path = "fallback", position = "append" },
+  { path = "{{ tools.node.path }}/extras", tools = true },
+]
+_.python.venv = ".venv"
+```
+
+This example needs an active Node release. The tool-dependent directory
+comes first, followed by the existing virtual environment's bin directory,
+project scripts, managed tools and the fallback directory. Inherited PATH
+entries follow. Nearer configuration files take precedence within each
+group. Use `miseblood env --paths` to check the actual order.
+
+The last virtual environment declaration wins. Activation sets VIRTUAL_ENV
+and adds its bin directory without invoking Python, uv or an activation
+script. Disabling the Python tool also disables this directive. A missing
+environment is optional by default. A missing environment with
+`create = true` stops activation so a read-only command never creates it.

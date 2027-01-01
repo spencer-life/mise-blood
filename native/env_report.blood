@@ -125,8 +125,7 @@ priv fn print_env(changes: Changes, report: EnvReport, tools: mbl.tools.Resolved
     needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     let format = report.format
     if format == "paths" {
-        for path in changes.paths { output("$path\n")? }
-        for path in tools.paths { if !changes.paths.contains(path) { output("$path\n")? } }
+        for path in active_paths(changes, tools) { output("$path\n")? }
         return
     }
     let names = changes.set.keys_view().to_vec()

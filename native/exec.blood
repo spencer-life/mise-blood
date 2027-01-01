@@ -103,6 +103,7 @@ priv fn with_environment(p: Project, cli: Cli, inherited: Option<std.sys.EnvMap>
     let extended = report.format == "extended"
     let changes = if cli.no_env { Changes {} } else { project_env(p, extended)? }
     runtime_paths(mut resolved, p, changes)?
+    changes.unique_path = true
     if report.format == "dotenv" {
         if !resolved.unsupported.is_empty() { fail unsupported(resolved.unsupported[0]) }
         if !report.tools.is_empty() && !resolved.missing.is_empty() {

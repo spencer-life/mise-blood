@@ -1,0 +1,77 @@
+namespace mbl
+
+priv struct PythonEnvironment {
+    path: str,
+    create: bool = false,
+}
+
+priv fn python_environment(value: toml.Value) -> PythonEnvironment fails { Problem } {
+    let .Table(fields) = value else { fail invalid("expected env._.python.venv") }
+    if fields.len() != 1 { fail unsupported("additional env._.python options") }
+    let raw = value.get("venv") ?? fail unsupported("env._.python without venv")
+    if raw is .Str(path) { return PythonEnvironment { path: path.clone() } }
+    let .Table(entries) = raw else { fail invalid("expected a python virtual environment path") }
+    let path = raw.get_str("path") ?? fail invalid("expected a path in env._.python.venv")
+    let create = false
+    for entry in entries {
+        match entry.key {
+            "path" => {}
+            "create" => create = raw.get_bool("create") ?? fail invalid("expected a boolean for create")
+            "python" if entry.value is .Str(_) => {}
+            "uv_create_args" | "python_create_args" if entry.value is .Array(_) => {
+                let _ = as_list(entry.value, entry.key)?
+            }
+            _ => fail unsupported("env._.python.venv option ${entry.key}")
+        }
+    }
+    PythonEnvironment { path, create }
+}
+
+priv fn queue_python(mut changes: Changes, value: toml.Value, site: ExpressionSite) fails { Problem } {
+    if site.source.is_empty() { fail unsupported("task-local virtual environment") }
+    let venv = python_environment(value)?
+    if venv.path.is_empty() { fail invalid("expected a virtual environment path") }
+    // Only the final declaration is active, even when an earlier declaration
+    // requested creation or was inherited from a parent project.
+    changes.late = changes.late.filter { item => !(item is .Venv(_, _)) }
+    changes.late.push(.Venv(venv, site.clone()))
+}
+
+// Do not run the project's Python, uv or an activation script. A missing
+// optional environment contributes nothing. Creation requires a separate,
+// explicit action and cannot be a side effect of reading the environment.
+priv fn existing_venv(mut changes: Changes, venv: PythonEnvironment, site: ExpressionSite, p: Project)
+    -> Option<str> needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let disabled: Vec<str> = []
+    for f in settings_layers(p) {
+        let .Some(settings) = f.doc.get_table("settings") else { continue }
+        if settings.get("disable_tools") is .Some(names) {
+            require_trust(p, f.source)?
+            disabled = version_names(names)?
+        }
+    }
+    if mbl.tools.disabled_names(disabled).contains("python") { return .None }
+    let path = env_path(venv.path, site.root, p.cwd, changes, site.source)?
+    if path.contains(":") || path == "/" { fail invalid("invalid virtual environment path") }
+    require_trust(p, path)?
+    if !std.sys.Fs.exists(path)? {
+        if venv.create { fail invalid("create the requested Python virtual environment before activation") }
+        return .None
+    }
+    if !(std.sys.Fs.stat(path)?.kind is .Dir) { fail invalid("expected a virtual environment directory") }
+    let bin = std.path.join(path, "bin")
+    require_trust(p, bin)?
+    if venv.path.contains("$") || venv.path.contains("{{") {
+        let _ = changes.data_only.insert("env.VIRTUAL_ENV")
+    }
+    source_value(mut changes, "VIRTUAL_ENV", path, site.source)?
+    .Some(bin)
+}
+
+test "Python environment tables validate creation options without starting an interpreter" {
+    let value = parsed("venv={path='.venv',create=true,python='3.13'}", "test")?
+    let environment = python_environment(value)?
+    assert environment.path == ".venv" && environment.create
+    let unknown = parsed("venv={path='.venv',script='ignored'}", "test")?
+    assert (try python_environment(unknown)).is_err()
+}

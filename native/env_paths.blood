@@ -1,0 +1,86 @@
+namespace mbl
+
+priv struct PathEntry {
+    paths: Vec<str> = [],
+    tools: bool = false,
+    append: bool = false,
+}
+
+priv fn path_options(value: toml.Value) -> PathEntry fails { Problem } {
+    if value is .Str(path) { return PathEntry { paths: [path.clone()] } }
+    let .Table(entries) = value else { fail invalid("expected a path or path directive") }
+    let out = PathEntry {}
+    let found = false
+    for e in entries {
+        match e.key {
+            "path" | "paths" => {
+                if found || (e.key == "paths" && !(e.value is .Array(_))) {
+                    fail invalid("expected path or a paths array")
+                }
+                out.paths = as_list(e.value, "env._.path")?
+                found = true
+            }
+            "tools" => out.tools = value.get_bool("tools") ?? fail invalid("expected a boolean for tools")
+            "position" => out.append = match e.value {
+                .Str("append") => true
+                .Str("prepend") => false
+                _ => fail invalid("expected append or prepend for PATH position")
+            }
+            _ => fail unsupported("env._.path option ${e.key}")
+        }
+    }
+    if !found { fail invalid("expected path in env._.path") }
+    out
+}
+
+// Each nearer source starts a new group before the older sources. Within
+// one file, repeated [[env]] blocks retain their declaration order.
+priv fn add_env_paths(mut changes: Changes, entry: PathEntry, p: Project, site: ExpressionSite)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if site.source != changes.path_owner {
+        changes.path_owner = site.source.clone()
+        changes.prepend_at = 0
+        changes.append_at = 0
+    }
+    for v in entry.paths {
+        let path = env_path(v, site.root, p.cwd, changes, site.source)?
+        if path.contains(":") { fail invalid("a PATH entry contains a colon") }
+        // A project-relative directory may redirect to another tree.
+        // Explicit external PATH entries remain part of the reviewed config.
+        if below(path, site.root) { require_trust(p, path)? }
+        if entry.append {
+            changes.append_paths.insert(changes.append_at, path) ?? fail invalid("invalid PATH position")
+            changes.append_at += 1
+        } else {
+            changes.paths.insert(changes.prepend_at, path) ?? fail invalid("invalid PATH position")
+            changes.prepend_at += 1
+        }
+    }
+}
+
+priv fn path_directives(mut changes: Changes, value: toml.Value, p: Project, root: str, site: ExpressionSite)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let origin = if site.source.is_empty() { ExpressionSite { root: root.clone() } } else { site.clone() }
+    let items: Vec<toml.Value> = if value is .Array(group) { group.clone() } else { [value.clone()] }
+    for item in items {
+        let entry = path_options(item)?
+        if entry.tools {
+            if site.source.is_empty() { fail unsupported("task path with tools=true") }
+            changes.late.push(.Paths(entry, origin.clone()))
+        } else { add_env_paths(mut changes, entry, p, origin)? }
+    }
+}
+
+priv fn active_paths(changes: Changes, tools: mbl.tools.Resolved) -> Vec<str> {
+    let paths: Vec<str> = []
+    for entry in changes.paths { if !paths.contains(entry) { paths.push(entry.clone()) } }
+    for entry in tools.paths { if !paths.contains(entry) { paths.push(entry.clone()) } }
+    for entry in changes.append_paths { if !paths.contains(entry) { paths.push(entry.clone()) } }
+    paths
+}
+
+test "PATH activation retains the first occurrence before tool and append entries" {
+    let changes = Changes { paths: ["/a", "/a"], append_paths: ["/b", "/c", "/a"] }
+    let tools = mbl.tools.Resolved { paths: ["/tools", "/b"] }
+    assert active_paths(changes, tools) == ["/a", "/tools", "/b", "/c"]
+}
