@@ -10,7 +10,7 @@ Tools
   latest, ls-remote               Find available versions
   plugins                         Inspect tool plugins and registry sources
   install, link                   Install releases or link an existing tool
-  lock                            Check the lockfile or list dependency graphs
+  lock                            Pin releases or check the project lockfile
   reshim                          Create missing launchers for active tools
   use, unuse                      Update project or user tool selections
   uninstall                       Move one native release to recovery
@@ -265,13 +265,21 @@ such as MISEBLOOD_TOOL_NODE and leaves MISE_NODE_VERSION untouched.
 This command never installs tools or edits files.
 """
         "lock" => """
+lock [TOOL[@VERSION] ...] [--platform OS-ARCH] [--dry-run] [--json]
+     [--bump] [--upgrade] [--minimum-release-age AGE] [--local|--global]
 lock --check [TOOL ...] [--platform OS-ARCH] [--json] [--local|--global]
 lock --sidecars [--json] [--local|--global]
 
-Check configured tools and task tools against their lockfile or list
-dependency graph directories. Both operations are offline and read only.
-Use -p linux-x64 to select the host, or repeat -p for multiple platforms.
-Checks describe recorded provenance without downloading archives.
+Pin configured tools and task tools without installing them. Preview with
+-n or --dry-run. An exact TOOL@VERSION outside a scalar request also updates
+its configuration, preserving the request's precision. --bump resolves
+floating requests again. --upgrade adds versioned bindings to older locks.
+--json lists version changes, including an empty array for metadata edits.
+
+New releases target linux-x64. Use -p to select a platform or repeat -p
+to check several. --check reads recorded metadata without downloading
+archives or rechecking attestations. --sidecars lists graph directories.
+Both inspection commands work offline without editing files.
 """
         "reshim" => """
 reshim [--dry-run|-n]

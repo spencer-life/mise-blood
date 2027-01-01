@@ -41,6 +41,7 @@ priv fn collect_lock_table(mut target: LockTarget, doc: toml.Value, source: str,
         let (name, extra) = mbl.tools.lock_selector(entry.key) ?? fail invalid("unsupported tool name for locking")
         if !extra.is_empty() { fail invalid("unexpected version in configured tool name") }
         if !selected_request(o, name) { continue }
+        if task && entry.value is .Array(_) { fail invalid("expected one version per task tool") }
         let _ = found.insert(name.clone())
         let values: Vec<toml.Value> = if entry.value is .Array(many) { many.clone() } else { [entry.value.clone()] }
         for value in values {

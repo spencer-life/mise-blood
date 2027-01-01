@@ -51,7 +51,7 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         }
         "trust" => "--show --json --untrust"
         "activate" => "--shims --no-hook-env --quiet -q --shell -s"
-        "lock" => "--check --sidecars --json --platform -p --local --global -g"
+        "lock" => "--check --sidecars --json --platform -p --dry-run -n --bump --upgrade --minimum-release-age --offline --local --global -g"
         "reshim" | "uninstall" => "--dry-run -n"
         "shell-alias" if sub == "" || sub == "ls" || sub == "list" => "--no-header --json"
         "shell" | "sh" => "--unset -u --all --offline"

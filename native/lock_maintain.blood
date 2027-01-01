@@ -1,0 +1,119 @@
+namespace mbl
+
+// A format upgrade is opt-in. Keep unrelated rows, comments, graph digests,
+// provenance and all platform metadata in place. Bind the active requests
+// according to the old revision before enabling versioned resolution.
+priv fn upgrade_lock_format(text: str, target: LockTarget) -> str fails { Problem } {
+    if text.trim().is_empty() { return text.clone() }
+    let doc = parsed(text, target.path)?
+    let revision = lock_revision_number(doc)?
+    if revision >= 5 { return text.clone() }
+    let ops: Vec<toml.EditOp> = []
+    let bindings: Map<str, Vec<str>> = Map.new()
+    for req in target.requests {
+        let pins = lock_records(doc, req.name)?
+        let .Some(index) = lock_slot(pins, req.spec)? else { continue }
+        let row = lock_row(doc, req.name, index)?
+        if !(row is .Table(_)) { fail invalid("cannot add request bindings to a string lock entry") }
+        let path = "tools.${lock_key(req.name)}[$index].specifiers"
+        let specs = bindings.lookup(path) ?? field_list(row, "specifiers")?
+        if !specs.contains(req.spec) { specs.push(req.spec.clone()) }
+        bindings.insert(path, specs)
+    }
+    let paths = bindings.keys_view().to_vec()
+    paths.sort()
+    for path in paths {
+        let specs = bindings.lookup(path) ?? fail invalid("missing upgrade binding")
+        let quoted = specs.map { item => toml.format_toml_string(item) }
+        ops.push(.Set { path: path.clone(), raw_value: "[${std.text.join(quoted, ", ")}]", as_string: false })
+    }
+    ops.push(.Set { path: "lockfile_version", raw_value: "5", as_string: false })
+    let replacement = lock_edit(text, ops)?
+    let updated = parsed(replacement, target.path)?
+    if lock_revision_number(updated)? != 5 { fail invalid("format upgrade failed") }
+    for req in target.requests {
+        let old = lock_slot(lock_records(doc, req.name)?, req.spec)?
+        if lock_slot(lock_records(updated, req.name)?, req.spec)? != old {
+            fail invalid("format upgrade changed lock resolution")
+        }
+    }
+    replacement
+}
+
+@derive(std.Json)
+priv struct LockChange {
+    name: str,
+    backend: Option<str>,
+    lockfile: str,
+    old_versions: Vec<str>,
+    new_versions: Vec<str>,
+}
+
+priv fn locked_versions(pins: Vec<mbl.tools.Pin>) -> Vec<str> {
+    let result: Vec<str> = []
+    for pin in pins {
+        if !result.contains(pin.version) { result.push(pin.version.clone()) }
+    }
+    result
+}
+
+priv fn lock_changes(before: toml.Value, after: toml.Value, target: LockTarget) -> Vec<LockChange> fails { Problem } {
+    let changes: Vec<LockChange> = []
+    let names: Vec<str> = []
+    for req in target.requests { if !names.contains(req.name) { names.push(req.name.clone()) } }
+    names.sort()
+    for name in names {
+        let old = locked_versions(lock_records(before, name)?)
+        let pins = lock_records(after, name)?
+        let versions = locked_versions(pins)
+        if old == versions { continue }
+        let backend: Option<str> = if !pins.is_empty() && !pins[0].backend.is_empty() {
+            .Some(pins[0].backend.clone())
+        } else { .None }
+        changes.push(LockChange { name: name.clone(), lockfile: target.path.clone(), backend,
+            old_versions: old, new_versions: versions })
+    }
+    changes
+}
+
+priv fn check_lock_snapshots(target: LockTarget)
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    for path in target.snapshots.keys_view() {
+        if status_stat(path)? != target.snapshots.lookup(path) { fail invalid("tool declarations changed during locking") }
+    }
+}
+
+priv fn editable_pair(p: Project, target: LockTarget, o: LockOptions) -> mbl.editor.LockPair
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if target.files.len() != 1 { fail invalid("lock updates require one configuration per lockfile") }
+    let source = target.files[0]
+    let file = std.path.file_name(source) ?? fail invalid("missing config name")
+    let dir = std.path.parent(source) ?? fail invalid("missing config directory")
+    let pair = mbl.editor.read_lock_pair(dir, p.trusted, o.global, file)?
+    if std.path.join(pair.cwd, pair.lock_file) != target.path {
+        fail invalid("lockfile is outside the configuration directory")
+    }
+    check_lock_snapshots(target)?
+    let doc = parsed(pair.config_text, source)?
+    let .Some(layer) = p.files.find { f => f.source == source } else { fail invalid("missing lockfile owner") }
+    if toml.encode_json(layer.doc, true) != toml.encode_json(doc, true) {
+        fail invalid("configuration changed since discovery")
+    }
+    pair
+}
+
+// An explicit out-of-range version changes one scalar request at its saved
+// precision. A task, array, idiomatic version file or ambiguous owner cannot
+// be rewritten safely through this command.
+priv fn lock_override(pair: mbl.editor.LockPair, req: LockRequest, version: str, mut ops: Vec<toml.EditOp>)
+    -> str fails { Problem } {
+    let .Some(next) = update_bump(req.spec, version)? else { return req.spec.clone() }
+    if !req.editable || req.task || req.source != std.path.join(pair.cwd, pair.config_file) {
+        fail invalid("changing a request requires a single editable project tool")
+    }
+    let doc = parsed(pair.config_text, req.source)?
+    let tools = doc.get_table("tools") ?? fail invalid("missing tools table")
+    if tools.get_str(req.key) != .Some(req.spec.clone()) { fail invalid("request changed during locking") }
+    ops.push(.Set { path: "tools.${lock_key(req.key)}", raw_value: next.clone(), as_string: true })
+    next
+}

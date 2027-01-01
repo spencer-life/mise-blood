@@ -66,9 +66,10 @@ priv fn install_options(p: Project, cli: Cli) -> Installation needs { std.sys.En
 
 // A checksum in a project lock is a trust decision. Only use the trusted
 // layout, without redirecting an existing policy to a different mirror.
-priv fn check_download_policy(p: Project, npm_only: bool = false) needs { std.sys.Env } fails { Problem } {
+priv fn check_download_policy(p: Project, locking: bool = false, npm_only: bool = false) needs { std.sys.Env } fails { Problem } {
     for (key, _) in std.sys.Env.vars() {
         if key == "MISE_VERIFY_INSTALLS" { continue } // Parsed before selection in install_options.
+        if locking && key == "MISE_LOCKFILE_PLATFORMS" { continue } // Parsed by lock_settings.
         for override in ["MISE_OS", "MISE_ARCH", "MISE_LIBC", "MISE_PLATFORM", "MISE_LOCKED_SCOPES",
             "NODE_BUILD_MIRROR_URL", "BUN_INSTALL_MIRROR", "BUN_DOWNLOAD_MIRROR", "BUN_INSTALL_URL",
             "DENO_INSTALL_MIRROR", "DENO_DOWNLOAD_MIRROR", "DENO_INSTALL_URL",
@@ -169,7 +170,7 @@ priv fn install_missing(p: Project, opts: Installation, selected: Vec<mbl.tools.
     fails { Problem, std.sys.IoError } {
     let graphs = selected.filter { v => v.release is .Some(src) && src.aube.is_some() }
     let npm_only = !graphs.is_empty() && graphs.len() == selected.len()
-    check_download_policy(p, npm_only)?
+    check_download_policy(p, false, npm_only)?
     if !graphs.is_empty() { check_npm_policy(p, opts)? }
     if !npm_only && opts.offline && opts.local.is_empty() { fail invalid("offline: supply a locked local release with --archive PATH") }
     let prefer_offline = flag_env("MISE_PREFER_OFFLINE")? ||

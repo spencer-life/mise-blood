@@ -1,7 +1,10 @@
 """Offline lockfile comparisons in trusted, disposable project roots."""
 
+import fcntl
 import json
+import os
 import shutil
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -148,4 +151,206 @@ class LockCompatibility(unittest.TestCase):
         self.c.env["MISE_TRUSTED_CONFIG_PATHS"] = ""
         self.c.assert_refused("lock", "--check", "--json")
         self.c.assert_refused("lock", "--sidecars", "--json")
+        self.assertEqual(before, self.snapshot())
+
+    def test_preview_generate_and_consume_with_both_clis(self):
+        self.config.write_text('[tools]\npython = "3.13.18"\n')
+        before = self.snapshot()
+        planned = self.run_lock("-n", "--json", "-p", "linux-x64")
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(self.lock.exists())
+        created = self.run_lock("--json", "--platform=linux-x64")
+        self.assertEqual(created.stdout, planned.stdout)
+        self.assertEqual(
+            json.loads(created.stdout),
+            [
+                {
+                    "name": "python",
+                    "backend": "core:python",
+                    "lockfile": str(self.lock),
+                    "old_versions": [],
+                    "new_versions": ["3.13.18"],
+                }
+            ],
+        )
+        doc = tomllib.loads(self.lock.read_text())
+        self.assertEqual(doc["lockfile_version"], 5)
+        pin = doc["tools"]["python"][0]
+        self.assertEqual(pin["specifiers"], ["3.13.18"])
+        self.assertEqual(
+            pin["platforms.linux-x64"]["checksum"],
+            "sha256:ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7",
+        )
+        self.assertIn("cpython-3.13.18+", pin["platforms.linux-x64"]["url"])
+        self.compare_json("--check")
+        self.compare_json("--dry-run")
+        self.compare_json("--dry-run", "--bump")
+        before = self.snapshot()
+        self.assertEqual(json.loads(self.run_lock("--json").stdout), [])
+        self.assertEqual(self.snapshot(), before)
+        for binary in (self.c.rust, self.c.blood):
+            result = self.c.invoke(binary, "install", "--locked", "--dry-run")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("python@3.13.18", result.stderr)
+        self.assertFalse((self.c.installs / "python").exists())
+
+    def test_explicit_override_keeps_a_prefix_and_changes_it_when_needed(self):
+        initial = b'# keep\r\n[tools]\r\npython="3.13" # pin\r\n'
+        self.config.write_bytes(initial)
+        self.run_lock("python@3.13.18")
+        self.assertEqual(self.config.read_bytes(), initial)
+        self.compare_json("--check")
+        old = self.lock.read_bytes()
+        self.run_lock("python@3.14.11", "--dry-run")
+        self.assertEqual(self.lock.read_bytes(), old)
+        self.assertEqual(self.config.read_bytes(), initial)
+        result = json.loads(self.run_lock("python@3.14.11", "--json").stdout)
+        self.assertEqual(result[0]["old_versions"], ["3.13.18"])
+        self.assertEqual(result[0]["new_versions"], ["3.14.11"])
+        self.assertEqual(self.config.read_bytes(), initial.replace(b"3.13", b"3.14"))
+        self.compare_json("--check")
+        self.assertIn('specifiers = ["3.14"]', self.lock.read_text())
+        self.assertNotIn("3.13", self.lock.read_text())
+        before = self.snapshot()
+        self.c.assert_refused("lock", "--bump")
+        self.assertEqual(before, self.snapshot())
+
+    def test_generation_respects_tool_filters_task_requests_and_multiple_versions(self):
+        self.config.write_text(
+            '[tools]\nnode="22"\n[tasks.test]\nrun="touch marker"\n'
+            '[tasks.test.tools]\npython="3.14.11"\n'
+            '[tasks.typecheck]\nrun="touch marker"\n'
+            '[tasks.typecheck.tools]\npython="3.13.18"\n'
+        )
+        self.c.assert_refused("lock")
+        self.assertFalse(self.lock.exists())
+        result = json.loads(self.run_lock("--json", "python").stdout)
+        self.assertEqual(result[0]["new_versions"], ["3.14.11", "3.13.18"])
+        self.assertNotIn("node", self.lock.read_text())
+        self.assertFalse((self.project / "marker").exists())
+        self.c.assert_refused("lock", "python@3.12.16")
+        self.compare_json("--check", "python")
+
+    def test_upgrade_legacy_and_retain_foreign_platforms_and_versions(self):
+        self.config.write_text(CONFIG)
+        old = LOCK.split("\n", 1)[1].replace('specifiers = ["22"]\n', "")
+        self.lock.write_text("# original\n" + old)
+        self.compare_json("--dry-run", "--upgrade")
+        self.run_lock("--upgrade")
+        upgraded = tomllib.loads(self.lock.read_text())
+        self.assertEqual(upgraded["lockfile_version"], 5)
+        self.assertEqual(upgraded["tools"]["node"][0]["specifiers"], ["22"])
+        self.assertIn("# original", self.lock.read_text())
+        self.compare_json("--check")
+        self.config.write_text(CONFIG + 'python = "3.13.18"\n')
+        foreign = self.lock.read_text() + (
+            '\n[tools.node."platforms.macos-arm64"]\n'
+            f'checksum = "sha256:{"a" * 64}" # comment\n'
+            'url = "https://example.org/mac.tar.gz"\n'
+            'provenance = "github-attestations"\n'
+        )
+        self.lock.write_text(foreign)
+        self.run_lock("python", "-p", "linux-x64")
+        self.assertTrue(self.lock.read_text().startswith(foreign))
+        self.compare_json("--check", "-p", "linux-x64")
+        before = self.snapshot()
+        self.c.assert_refused("lock", "python", "-p", "macos-arm64")
+        self.assertEqual(before, self.snapshot())
+
+    def test_repair_only_verified_metadata_and_keep_conflicts_intact(self):
+        self.config.write_text('[tools]\npython="3.13.18"\n')
+        self.run_lock()
+        old = self.lock.read_text()
+        checksum = next(v for v in old.splitlines() if v.startswith("checksum = "))
+        self.lock.write_text(old.replace(checksum, "# preserve"))
+        self.run_lock("--dry-run")
+        self.assertNotIn(checksum, self.lock.read_text())
+        self.assertEqual(json.loads(self.run_lock("--json").stdout), [])
+        self.assertIn(checksum, self.lock.read_text())
+        self.assertIn("# preserve", self.lock.read_text())
+        for content in (
+            old.replace(checksum, f'checksum = "sha256:{"a" * 64}"'),
+            old.replace("github.com", "example.org"),
+            old.replace("sha256:", "unverified:"),
+            old.replace(" = 5\n", " = 99\n"),
+        ):
+            self.lock.write_text(content)
+            before = self.snapshot()
+            self.c.assert_refused("lock")
+            self.assertEqual(before, self.snapshot())
+
+    def test_local_global_and_multi_scope_publication(self):
+        extra = self.project / "mise.local.toml"
+        extra_lock = self.project / "mise.local.lock"
+        extra.write_text('[tools]\npython="3.14.11"\n')
+        self.config.write_text('[tools]\npython="3.13.18"\n')
+        before = self.snapshot()
+        self.assertEqual(
+            len(json.loads(self.run_lock("--dry-run", "--json").stdout)), 2
+        )
+        self.c.assert_refused("lock")
+        self.assertEqual(before, self.snapshot())
+        self.run_lock("--local")
+        self.assertIn("3.14.11", extra_lock.read_text())
+        self.assertFalse(self.lock.exists())
+        self.run_lock()
+        self.assertIn("3.13.18", self.lock.read_text())
+        self.compare_json("--check")
+        self.compare_json("--check", "--local")
+        shared = Path(self.c.env["MISE_CONFIG_DIR"])
+        (shared / "config.toml").write_text('[tools]\npython="3.12.16"\n')
+        self.c.env["MISE_TRUSTED_CONFIG_PATHS"] += ":" + str(shared)
+        self.c.assert_refused("lock", "--global")
+        self.assertFalse((shared / "mise.lock").exists())
+        before = self.snapshot()
+        home = Path(self.c.env["HOME"])
+        separate = home / ".config" / "miseblood"
+        separate.mkdir(parents=True)
+        (separate / "config.toml").write_text('[tools]\npython="3.15.3"\n')
+        del self.c.env["MISE_CONFIG_DIR"]
+        self.c.env["MISE_TRUSTED_CONFIG_PATHS"] += ":" + str(separate)
+        self.run_lock("--global")
+        self.assertIn("3.15.3", (separate / "mise.lock").read_text())
+        self.assertEqual(before, self.snapshot())
+
+    def test_refuse_policy_violations_conflicts_and_unreviewed_inputs(self):
+        initial = '[tools]\npython="3.13.18"\n'
+        self.config.write_text(initial)
+        for key, value in (
+            ("MISE_LOCKFILE", "false"),
+            ("MISE_VERIFY_INSTALLS", "true"),
+            ("MISE_PYTHON_MIRROR_URL", "https://example.org"),
+            ("MISE_LOCKED_VERIFY_PROVENANCE", "1"),
+            ("MISE_BACKENDS_PYTHON", "other"),
+            ("MISE_TRUSTED_CONFIG_PATHS", ""),
+        ):
+            original = self.c.env.copy()
+            self.c.env[key] = value
+            self.c.assert_refused("lock")
+            self.assertFalse(self.lock.exists())
+            self.c.env = original
+        for args in (
+            ("--minimum-release-age", "unknown"),
+            ("python@3.16.0",),
+            ("--bump", "--dry-run", "--check"),
+            ("--platform", "linux-x64,macos-arm64"),
+        ):
+            self.c.assert_refused("lock", *args)
+            self.assertFalse(self.lock.exists())
+        self.lock.symlink_to(self.config)
+        self.c.assert_refused("lock")
+        self.assertEqual(self.config.read_text(), initial)
+        self.lock.unlink()
+        self.run_lock()
+        before = self.snapshot()
+        directory = os.open(self.project, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX)
+            self.c.assert_refused("lock", "python@3.14.11")
+        finally:
+            os.close(directory)
+        self.assertEqual(before, self.snapshot())
+        self.lock.chmod(0o444)
+        self.c.assert_refused("lock", "python@3.14.11")
+        self.assertEqual(self.config.read_text(), initial)
         self.assertEqual(before, self.snapshot())
