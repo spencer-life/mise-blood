@@ -247,7 +247,7 @@ priv fn request_tools(mut catalog: mbl.tools.Catalog, specs: Vec<str>) fails { P
 priv fn activate(mut changes: Changes, tools: mbl.tools.Resolved, p: Project) needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
     if !tools.unsupported.is_empty() { fail unsupported(tools.unsupported[0]) }
     if !tools.missing.is_empty() {
-        fail unsupported("missing local installation: ${std.text.join(tools.missing, ", ")}")
+        fail invalid("missing local installation: ${std.text.join(tools.missing, ", ")}. Preview with miseblood install --dry-run --json")
     }
     backend_env(mut changes, tools, p)?
     let parts = changes.paths.clone()

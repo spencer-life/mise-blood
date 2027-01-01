@@ -3,6 +3,7 @@
 import gzip
 import hashlib
 import io
+import json
 import os
 import stat
 import subprocess
@@ -96,6 +97,53 @@ class Install(unittest.TestCase):
 
     def install(self, status=0):
         return self.invoke("install", "--locked", "--archive", "release", status=status)
+
+    def test_machine_plan_requires_preview_and_skips_the_payload(self):
+        self.release(tar([(NODE, PROGRAM)]))
+        # Passing an archive here would perform a real install without the guard.
+        rejected = self.invoke(
+            "install", "--locked", "--archive", "release", "--json", status=1
+        )
+        self.assertEqual(rejected.stdout, "")
+        self.assertIn("requires --dry-run", rejected.stderr)
+        self.assertFalse(self.installs.exists())
+        self.archive.rename(self.archive.with_name("unused"))
+        report = {
+            "schema_version": 1,
+            "missing_count": 1,
+            "tools": [
+                {
+                    "name": "node",
+                    "version": "1.2.3",
+                    "source": "lockfile",
+                    "installed": False,
+                }
+            ],
+        }
+        for flag, status in (("--dry-run", 0), ("-n", 0), ("--dry-run-code", 1)):
+            proc = self.invoke(
+                "i", "--locked", flag, "-J", "--archive", "private-file", status=status
+            )
+            self.assertEqual(proc.stderr, "")
+            self.assertEqual(json.loads(proc.stdout), report)
+            self.assertNotIn("private", proc.stdout)
+            self.assertFalse(self.installs.exists())
+        self.archive.with_name("unused").rename(self.archive)
+        self.install()
+        report["missing_count"] = 0
+        report["tools"][0]["installed"] = True
+        proc = self.invoke("install", "--dry-run-code", "--json", "node")
+        self.assertEqual(json.loads(proc.stdout), report)
+        self.assertFalse(proc.stderr)
+
+    def test_machine_plan_never_fetches_unresolved_requests(self):
+        proc = self.invoke("install", "--json", "-n", "node@26", "go@1.26")
+        plan = json.loads(proc.stdout)
+        self.assertEqual(plan["missing_count"], 2)
+        self.assertEqual([row["name"] for row in plan["tools"]], ["node", "go"])
+        self.assertEqual([row["version"] for row in plan["tools"]], ["26", "1.26"])
+        self.assertTrue(all(row["source"] == "request" for row in plan["tools"]))
+        self.assertFalse(self.installs.exists())
 
     def test_install_consumes_the_configured_lock_then_executes_without_mise(self):
         self.release(

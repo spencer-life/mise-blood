@@ -85,6 +85,7 @@ Other supported tools require a trusted Linux x64 lock entry with SHA-256.
   --archive FILE    Verify one local archive against its lock
   -n, --dry-run     Check requests without downloading or writing
   --dry-run-code    Exit 1 when an installation is missing
+  --json, -J        With either dry run, list selected and missing tools
 
 Examples:
   miseblood install node@26

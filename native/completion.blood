@@ -50,7 +50,7 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         "which" => "--tool -t --version --plugin --complete"
         "tool" => "--json -J --backend --installed --active --requested --config-source --description --url --tool-options"
         "bin-paths" => "--json -J --bin-names"
-        "install" | "i" => "--locked --archive --dry-run -n --dry-run-code --offline --quiet -q --silent -S"
+        "install" | "i" => "--locked --archive --dry-run -n --dry-run-code --json -J --offline --quiet -q --silent -S"
         "use" => "--pin --fuzzy --offline --dry-run -n --dry-run-code --quiet -q"
         "unuse" => "--no-prune --quiet -q"
         "registry" => "--json -J --backend -b --hide-aliased --complete"

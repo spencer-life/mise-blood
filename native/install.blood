@@ -3,6 +3,7 @@ namespace mbl
 priv struct Installation {
     specs: Vec<str> = [],
     dry: bool = false,
+    json: bool = false,
     status: bool = false,
     quiet: bool = false,
     locked: bool = false,
@@ -32,6 +33,7 @@ priv fn install_options(p: Project, cli: Cli) -> Installation needs { std.sys.En
         match arg {
             "--dry-run" | "-n" => opts.dry = true
             "--dry-run-code" => opts.status = true
+            "--json" | "-J" => opts.json = true
             "--quiet" | "-q" | "--silent" | "-S" => opts.quiet = true
             "--locked" => opts.locked = true
             "--offline" => opts.offline = true
@@ -51,6 +53,9 @@ priv fn install_options(p: Project, cli: Cli) -> Installation needs { std.sys.En
         if settings.get("offline").is_some() && (settings.get_bool("offline") ?? fail invalid("invalid offline setting")) {
             opts.offline = true
         }
+    }
+    if opts.json && !opts.dry && !opts.status {
+        fail invalid("install --json requires --dry-run or --dry-run-code")
     }
     for key in ["MISE_FORCE", "MISE_GENERATE_LOCKFILES", "MISE_LOCKED_VERIFY_PROVENANCE"] {
         if flag_env(key)? { fail unsupported("install with $key") }
@@ -101,6 +106,7 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
     catalog.require_lock = opts.locked
     catalog.installing = true
     let versions = mbl.tools.install_selection(catalog, opts.specs)?
+    if opts.json { return show_install_plan(versions, opts.status)? }
     let missing: Vec<mbl.tools.Version> = []
     for v in versions {
         if !v.installed { missing.push(v.clone()) }

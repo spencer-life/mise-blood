@@ -60,10 +60,10 @@ priv fn inspect_plan(mut cli: Cli) -> PlanReport
 priv fn plan_problem(message: str) -> Problem {
     if message.starts_with("untrusted configuration ") { return invalid("untrusted configuration or task file") }
     if message.starts_with("cannot honor ") { return invalid("cannot honor the selected security policy natively") }
-    if message.starts_with("requires upstream mise: missing local installation") {
-        return unsupported("missing local installation")
+    if message.starts_with("missing local installation:") {
+        return invalid("missing local installation. Preview with miseblood install --dry-run --json")
     }
-    if message.starts_with("requires upstream mise:") { return unsupported("unsupported task plan feature") }
+    if message.starts_with("requires upstream mise:") { return invalid("unsupported task plan feature") }
     if message.starts_with("unknown task:") { return invalid("unknown task in requested plan") }
     if message.starts_with("dependency cycle at ") { return invalid("dependency cycle in task plan") }
     if message.starts_with("task file is not executable:") { return invalid("required file is missing or not executable") }

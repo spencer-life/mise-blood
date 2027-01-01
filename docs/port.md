@@ -36,6 +36,14 @@ Trust, supported settings and local tool availability still matter.
 `--skip-tools` can preview a graph before installing tools, without
 verifying that they are ready for execution.
 
+`miseblood install --locked --dry-run --json` reports `missing_count` and
+an ordered `tools` list. Each selection includes its name, local availability,
+version and source. The version field is null for path selections. Without
+`--locked` an unresolved version can still be a prefix such as `26`.
+This local check does not download, open archives or certify that a future
+installation will succeed. Use `--dry-run-code --json` for status 1 when a
+tool is missing. A failure before selection produces no report.
+
 These reports and `dirs --json` use `schema_version` 1. See the
 [Codex skill](../skills/miseblood/SKILL.md) for a project workflow.
 

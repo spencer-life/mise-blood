@@ -178,7 +178,7 @@ state under `build/`, separate from your usual tools.
 | --- | --- |
 | Find tools and versions | `search jq`, `registry node`, `latest -i node`, `ls-remote node@26 --json` |
 | Install a runtime | `install node@26`, `install go@1.26`, `install python@3.14.11`, `install bun@1.5.0`, `install deno@2.9.10` |
-| Install from a lockfile | `install --dry-run`, `install --locked`, `install --locked --archive FILE node` |
+| Install from a lockfile | `install --locked --dry-run --json`, `install --locked`, `install --locked --archive FILE node` |
 | Activate a shell | `activate bash`, `activate zsh`, `completion bash`, `deactivate` |
 | Switch versions for this shell | `shell node@26`, `sh --unset node` in an activated Bash or Zsh session |
 | Preview updates | `outdated --json`, `outdated --installed`, `upgrade --dry-run` |
