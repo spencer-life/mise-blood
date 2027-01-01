@@ -75,11 +75,16 @@ test "a trusted native link is idempotent and cannot replace a version" {
         std.sys.Fs.make_dir_all("$root/cache")?
         provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
             std.sys.Env.Test.set("MISE_DATA_DIR", "$root/data")
-            std.sys.Env.Test.set("MISE_CACHE_DIR", "$root/cache")
+            std.sys.Env.Test.set("XDG_CACHE_HOME", "$root/default-cache")
+            std.sys.Fs.make_dir_all("$root/default-cache/mise")?
             std.sys.Env.Test.set("MISE_STATE_DIR", "$root/state")
             let c = Catalog {}
             let link: Vec<str> = ["link", "node@26.15.0", "./vendor"]
             let trusted: Vec<str> = [project.clone()]
+            assert manage(c, link, project, trusted)? == .Some(1)
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("MISE_CACHE_DIR")
+            assert std.sys.Fs.list("$root/default-cache/mise")?.is_empty()
+            std.sys.Env.Test.set("MISE_CACHE_DIR", "$root/cache")
             assert manage(c, link, project, [])? == .Some(1)
             assert !std.sys.Fs.exists("$root/data/installs")?
             assert manage(c, link, project, trusted)? == .Some(0)

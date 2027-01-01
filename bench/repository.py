@@ -64,14 +64,8 @@ def prepare(fixture):
     # Installations are read-only inputs. Runtime caches and user state are
     # isolated per side. No task runs against the developer's working tree.
     # The uv graph identity includes the absolute Python installation path.
-    # Relocating the store changes that identity. Seed only the matching
-    # compiler-neutral uv digest cache, never user credentials or task caches.
+    # Both implementations begin with empty, independent caches.
     fixture.env["MISE_INSTALLS_DIR"] = str(source)
-    identities = source.parents[1] / "cache/uv-install-identity"
-    if identities.is_dir():
-        shutil.copytree(
-            identities, Path(fixture.env["MISE_CACHE_DIR"]) / identities.name
-        )
     fixture.env["RUFF_CACHE_DIR"] = str(fixture.root / "ruff-cache")
     fixture.env["MISE_AUTO_INSTALL"] = "0"
     fixture.target_files = len(list(project.rglob("*.py")))

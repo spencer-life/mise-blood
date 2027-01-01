@@ -11,6 +11,8 @@ priv struct Listing {
     pub source: Map<str, str>,
     @std.Json(omit_empty)
     pub symlinked_to: str,
+    @std.Json(omit_empty)
+    pub broken: Option<bool>,
     pub installed: bool,
     pub active: bool,
 }
@@ -22,6 +24,7 @@ priv struct ListOptions {
     pub json: bool = false,
     pub names: Vec<str> = [],
     pub prefix: str = "",
+    pub backends: Vec<str> = [],
 }
 
 priv fn list_options(args: Vec<str>) -> Option<ListOptions> {
@@ -35,19 +38,34 @@ priv fn list_options(args: Vec<str>) -> Option<ListOptions> {
             "-m" | "--missing" => { o.missing = true },
             "-J" | "--json" => { o.json = true },
             "--no-header" | "--no-headers" | "--offline" | "-o" => (),
+            "--backend" | "-b" => {
+                i += 1
+                if i >= args.len() { return .None }
+                o.backends.push(args[i].clone())
+            },
             "--prefix" => {
                 i += 1
                 if i >= args.len() { return .None }
                 o.prefix = args[i].clone()
             },
             _ => {
-                if !valid_name(a) { return .None }
-                o.names.push(unalias(a))
+                if (try std.text.strip_prefix(a, "--prefix=")).ok() is .Some(prefix) { o.prefix = prefix }
+                else if (try std.text.strip_prefix(a, "--backend=")).ok() is .Some(kind) { o.backends.push(kind) }
+                else if valid_name(a) { o.names.push(unalias(a)) }
+                else { return .None }
             },
         }
         i += 1
     }
     if (o.installed && o.missing) || (!o.prefix.is_empty() && o.names.is_empty()) { return .None }
+    let kinds: Vec<str> = [
+        "aqua", "asdf", "cargo", "conda", "core", "dotnet", "forgejo", "gem", "github", "gitlab",
+        "go", "nix", "npm", "packslip", "pipx", "spinel", "spm", "http", "s3", "vfox",
+    ]
+    for i in 0..o.backends.len() {
+        if o.backends[i] == "pypi" { o.backends[i] = "pipx" }
+        if !kinds.contains(o.backends[i]) { return .None }
+    }
     .Some(o)
 }
 
@@ -75,57 +93,51 @@ priv fn listing(v: Version) -> Listing {
         install_path: v.install_path.clone(),
         source: source_of(v.source, v.requested),
         symlinked_to: if v.linked { v.install_path.clone() } else { "" },
+        broken: if v.linked && !v.installed { .Some(true) } else { .None },
         installed: v.installed,
         active: v.installed && !v.requested.is_empty(),
     }
 }
 
-// Legacy manifests identify a backend's original spelling. Keep scanning
-// local directories independent of manifest presence and never rewrite them.
-priv fn inventory_names(r: Resolved) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let root = r.roots.installs.clone()
-    if !installed_dir(root) { return [] }
-    let known: Map<str, str> = Map.new()
-    let meta = "$root/.mise-installs.toml"
-    if std.sys.Fs.exists(meta)? {
-        if read_toml(meta)? is .Table(entries) {
-            for entry in entries {
-                let .Some(name) = entry.value.get_str("short") else { continue }
-                if valid_name(name) && entry.key == folder(name) { known.insert(entry.key.clone(), name) }
-            }
-        }
+priv fn matches_filter(o: ListOptions, name: str, backend: str) -> bool {
+    if !o.backends.is_empty() {
+        let kind = std.text.splitn(backend, ":", 2)[0]
+        if !o.backends.contains(kind) { return false }
     }
-    for v in r.selected { known.insert(folder(v.name), v.name.clone()) }
-    let names: Vec<str> = []
-    for entry in std.sys.Fs.list(root)? {
-        if !(entry.kind is .Dir) || !valid_name(entry.name) { continue }
-        if !known.contains(entry.name) && guess_backend(entry.name).is_empty() { continue }
-        let name = known.lookup(entry.name) ?? entry.name.clone()
-        names.push(name)
-    }
-    names
+    if o.names.is_empty() || o.names.contains(name) { return true }
+    let part = std.text.splitn(name, ":", 2)
+    let tail = std.path.file_name(part[part.len() - 1]) ?? ""
+    o.names.contains(tail)
 }
 
 priv fn rows(r: Resolved, o: ListOptions) -> Vec<Version> needs { std.sys.Fs } fails { std.sys.IoError } {
     let list: Vec<Version> = []
     let seen: Set<str> = Set.new()
     for v in r.selected {
-        if !o.names.is_empty() && !o.names.contains(v.name) { continue }
+        if !matches_filter(o, v.name, v.backend) { continue }
         if !v.version.starts_with(o.prefix) || (v.installed && o.missing) || (!v.installed && o.installed) { continue }
         if !v.installed && v.version == "latest" { continue }
-        if seen.insert(v.install_path.clone()) { list.push(v.clone()) }
+        // An unbound request for a graph release and its raw directory are
+        // separate rows in mise. A bound graph has a single active row.
+        let raw = std.path.file_name(v.install_path) ?? ""
+        let separate = !v.graph_pin && display_version(v.backend, raw) != raw
+        if separate || seen.insert(v.install_path.clone()) { list.push(v.clone()) }
     }
-    if !o.current && !o.missing {
-        let names = if o.names.is_empty() { inventory_names(r)? } else { o.names.clone() }
-        for name in names {
+    if !o.current {
+        for tool in inventory(r, !o.names.is_empty())? {
+            let name = tool.name.clone()
+            if !matches_filter(o, name, tool.backend) { continue }
             let root = "${r.roots.installs}/${folder(name)}"
-            for version in versions(r.roots, name)? {
+            for version in versions(r.roots, name, !o.installed)? {
                 if !version.starts_with(o.prefix) { continue }
                 let path = "$root/$version"
                 if !seen.insert(path.clone()) { continue }
                 let linked = (try std.sys.Fs.read_link(path)).is_ok()
+                let installed = !linked || !broken_link(path)
+                if (o.missing && installed) || (o.installed && !installed) { continue }
                 list.push(Version {
-                    name: name.clone(), version: version.clone(), install_path: path, installed: true, linked,
+                    name: name.clone(), version: display_version(tool.backend, version), backend: tool.backend.clone(),
+                    install_path: path, installed, linked,
                 })
             }
         }
@@ -161,7 +173,9 @@ priv fn text_rows(list: Vec<Version>) -> Vec<str> needs { std.sys.Env } {
     let versions_text: Vec<str> = []
     let sources: Vec<str> = []
     for v in list {
-        let ver = if v.installed { v.version.clone() } else { "${v.version} (missing)" }
+        let ver = if v.installed { v.version.clone() }
+            else if v.linked { "${v.version} (broken symlink)" }
+            else { "${v.version} (missing)" }
         let source = display_source(v.source, v.requested)
         left = std.num.max(left, v.name.len())
         middle = std.num.max(middle, ver.len())
@@ -187,7 +201,15 @@ priv fn text_rows(list: Vec<Version>) -> Vec<str> needs { std.sys.Env } {
 }
 
 priv fn list_versions(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
-    let .Some(o) = list_options(args) else { return reject("invalid or unsupported ls options") }
+    let .Some(o) = list_options(args) else {
+        std.sys.Stdio.eprintln("mise-blood: invalid or unsupported ls options")
+        return 2
+    }
+    for name in o.names {
+        if installed_backend(r.roots, name).is_empty() && !(r.selected.any { v => v.name == name }) {
+            return reject("unknown tool")
+        }
+    }
     let list = rows(r, o)?
     if o.json {
         std.sys.Stdio.write_out("${json_rows(list, !o.names.is_empty())}\n")?

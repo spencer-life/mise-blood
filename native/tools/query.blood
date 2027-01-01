@@ -9,7 +9,7 @@ priv fn print_lines(lines: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoE
     if !lines.is_empty() { std.sys.Stdio.write_out("${std.text.join(lines, "\n")}\n")? }
 }
 
-priv fn current(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn current(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if args.len() > 2 { return reject("expected current [tool]") }
     let name = unalias(args.get(1) ?? "")
     let selected: Map<str, Vec<str>> = Map.new()
@@ -18,7 +18,7 @@ priv fn current(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Stdio } fails
         if v.version == "latest" && !v.installed { continue }
         selected.push_entry(v.name.clone(), v.version.clone())
     }
-    if !name.is_empty() && selected.is_empty() && guess_backend(name).is_empty() {
+    if !name.is_empty() && selected.is_empty() && installed_backend(r.roots, name).is_empty() {
         return reject("unknown tool")
     }
     let lines: Vec<str> = []
@@ -92,11 +92,18 @@ priv fn which(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs
         return reject("expected an executable name")
     }
     let list: Vec<Version> = []
-    if !selector.is_empty() {
+    let (name, version) = split_spec(selector)
+    if !selector.is_empty() && (!valid_name(name) || selector.ends_with("@")) {
+        return reject("invalid tool selection")
+    }
+    if !version.is_empty() {
         let .Some(v) = named(r, selector, true)? else { return reject("tool selection is invalid or not in the lockfile") }
         list.push(v)
-    } else {
-        list = r.selected.clone()
+    }
+    // A tool argument changes that request in the active set. Other tools
+    // remain eligible, and a bare name does not activate a dormant install.
+    for v in r.selected {
+        if version.is_empty() || v.name != name { list.push(v.clone()) }
     }
     for tool in list {
         for dir in tool.bins {
@@ -228,7 +235,7 @@ priv fn tool_info(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys
     let requested: Vec<str> = []
     let source: Option<Map<str, str>> = .None
     let location = "[none]"
-    let backend = guess_backend(name)
+    let backend = installed_backend(r.roots, name)
     for v in r.selected {
         if v.name != name { continue }
         active.push(v.version.clone())
@@ -245,7 +252,17 @@ priv fn tool_info(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys
         location = display_source(req.source, first)
         source = .Some(source_of(req.source, first))
     }
-    let installed = versions(r.roots, name)?
+    let installed: Vec<str> = []
+    if !name.contains(":") || metadata(r.roots, name).is_some() {
+        let root = "${r.roots.installs}/${folder(name)}"
+        for raw in versions(r.roots, name, true)? {
+            let version = raw.clone()
+            for v in r.selected {
+                if v.graph_pin && v.name == name && v.install_path == "$root/$raw" { version = v.version.clone() }
+            }
+            installed.push(version)
+        }
+    }
     if installed.is_empty() && active.is_empty() && backend.is_empty() {
         return reject("unknown tool")
     }

@@ -1,0 +1,95 @@
+namespace mbl.tools
+
+// A menu of local installations is keyed by the short name in the manifest.
+// Neither an arbitrary directory name nor a credential-bearing backend URL
+// is a usable tool identifier. Do not migrate or rewrite these files.
+priv struct InstalledTool {
+    pub name: str,
+    pub backend: str,
+}
+
+priv fn recorded_tool(dir: str, name: str, full: str) -> Option<InstalledTool> {
+    if !valid_name(name) || folder(name) != dir { return .None }
+    let fields = std.text.splitn(full, "[", 2)
+    let backend = if full.is_empty() { guess_backend(name) } else { fields[0].clone() }
+    if !valid_name(backend) { return .None }
+    .Some(InstalledTool { name: name.clone(), backend })
+}
+
+priv fn recorded_toml(dir: str, value: toml.Value) -> Option<InstalledTool> {
+    recorded_tool(dir, value.get_str("short") ?? "", value.get_str("full") ?? "")
+}
+
+priv fn root_records(dirs: Roots) -> Map<str, InstalledTool> needs { std.sys.Fs } {
+    let records: Map<str, InstalledTool> = Map.new()
+    let doc = read_toml("${dirs.installs}/.mise-installs.toml") catch {
+        std.sys.IoError { .. } => return records
+    }
+    if doc is .Table(entries) {
+        for entry in entries {
+            if recorded_toml(entry.key, entry.value) is .Some(tool) {
+                records.insert(entry.key.clone(), tool)
+            }
+        }
+    }
+    records
+}
+
+priv fn legacy_record(path: str, dir: str) -> Option<InstalledTool> needs { std.sys.Fs } {
+    if (try std.sys.Fs.read_regular_bounded_nofollow("$path/.mise.backend.json", 65536)).ok() is .Some(bytes) {
+        let cursor = std.json.Cursor.new(bytes)
+        let name = if (try cursor.field("short")).ok() is .Some(field) { field.as_str() ?? "" } else { dir.clone() }
+        let full = if (try cursor.field("id")).ok() is .Some(field) { field.as_str() ?? "" } else { "" }
+        if recorded_tool(dir, name, full) is .Some(tool) { return .Some(tool) }
+    }
+    let data = std.sys.Fs.read_regular_bounded_nofollow("$path/.mise.backend", 65536) catch {
+        std.sys.IoError { .. } => return .None
+    }
+    let rows = (data.to_str() ?? "").lines().filter { s => !s.is_empty() }
+    recorded_tool(dir, rows.get(0) ?? dir.clone(), rows.get(1) ?? "")
+}
+
+// Per-tool metadata wins over the consolidated record. Legacy records are
+// consulted only when neither current format identifies the tool.
+priv fn read_record(dirs: Roots, dir: str, records: Map<str, InstalledTool>) -> Option<InstalledTool> needs { std.sys.Fs } {
+    let path = "${dirs.installs}/$dir"
+    if (try read_toml("$path/.mise.backend.toml")).ok() is .Some(doc) {
+        if recorded_toml(dir, doc) is .Some(tool) { return .Some(tool) }
+    }
+    if records.lookup(dir) is .Some(tool) { return .Some(tool) }
+    legacy_record(path, dir)
+}
+
+priv fn metadata(dirs: Roots, name: str) -> Option<InstalledTool> needs { std.sys.Fs } {
+    if !valid_name(name) { return .None }
+    let dir = folder(name)
+    if !installed_dir("${dirs.installs}/$dir") { return .None }
+    let .Some(tool) = read_record(dirs, dir, root_records(dirs)) else { return .None }
+    if tool.name == name { .Some(tool) } else { .None }
+}
+
+priv fn installed_backend(dirs: Roots, name: str) -> str needs { std.sys.Fs } {
+    let fallback = guess_backend(name)
+    if name.contains(":") || fallback.starts_with("core:") { return fallback }
+    if metadata(dirs, name) is .Some(tool) { return tool.backend }
+    fallback
+}
+
+priv fn inventory(r: Resolved, filtered: bool) -> Vec<InstalledTool> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Vec<InstalledTool> = []
+    if !installed_dir(r.roots.installs) { return found }
+    let records = root_records(r.roots)
+    for dir in std.sys.Fs.list(r.roots.installs)? {
+        if !(dir.kind is .Dir) || !valid_name(dir.name) { continue }
+        if read_record(r.roots, dir.name, records) is .Some(tool) {
+            found.push(tool)
+        } else {
+            let backend = guess_backend(dir.name)
+            if backend.is_empty() { continue }
+            if backend.starts_with("core:") || filtered || (r.selected.any { v => v.name == dir.name }) {
+                found.push(InstalledTool { name: dir.name.clone(), backend })
+            }
+        }
+    }
+    found
+}

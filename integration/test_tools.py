@@ -1,6 +1,7 @@
 """Offline differential tests for the Blood CLI's installed-tool commands."""
 
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -226,6 +227,132 @@ class ToolCompatibility(unittest.TestCase):
                         self.assertEqual(result.stdout, "", (binary, args))
                         self.assertIn("lockfile", result.stderr.lower(), (binary, args))
 
+    def test_recorded_backends_and_github_release_paths(self):
+        self.config.write_text(
+            '[tools]\n"aqua:astral-sh/ruff" = "0.17.8"\n'
+            '"github:mitsuhiko/gh-issue-sync" = "0.3.0"\nuv = "0.14.0"\n'
+        )
+        records = []
+        for slug, name, backend, version, program in (
+            (
+                "aqua-astral-sh-ruff",
+                "aqua:astral-sh/ruff",
+                "aqua:astral-sh/ruff",
+                "0.17.8",
+                "ruff",
+            ),
+            (
+                "github-mitsuhiko-gh-issue-sync",
+                "github:mitsuhiko/gh-issue-sync",
+                "github:mitsuhiko/gh-issue-sync",
+                "0.3.0",
+                "gh-issue-sync",
+            ),
+            ("uv", "uv", "aqua:astral-sh/uv", "0.14.0", "uv"),
+        ):
+            root = self.installs / slug
+            release = root / version
+            directory = release / "release-linux-x64/bin"
+            directory.mkdir(parents=True)
+            shutil.copy("/usr/bin/true", directory / program)
+            records.append(f'[{slug}]\nshort = "{name}"\nfull = "{backend}"\n')
+            if name.startswith("github:"):
+                continue
+            bins = release / ".mise-bins"
+            bins.mkdir()
+            (bins / program).symlink_to(f"../release-linux-x64/bin/{program}")
+            shutil.copy("/usr/bin/true", directory / "unpublished")
+            (root / ".mise.backend.toml").write_text(
+                f'short = "{name}"\nfull = "{backend}"\n'
+            )
+        manifest = self.installs / ".mise-installs.toml"
+        manifest.write_text("\n".join(records))
+        before = manifest.read_bytes()
+        result = self.invoke(self.blood, "ls", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(manifest.read_bytes(), before)
+        self.compare("current")
+        self.compare("which", "ruff", "--plugin")
+        self.compare("which", "ruff", "--tool=uv")
+        self.compare("which", "gh-issue-sync")
+        self.compare("which", "unpublished", status=1)
+        self.compare("tool", "uv", "--backend")
+        self.compare("ls", "--backend", "aqua", "--json")
+        self.compare("ls", "--current", "--backend=github", "--json")
+        self.compare("ls", "ruff", "--prefix=0.17", "--json")
+        self.compare("ls", "-b", "github", "-b", "aqua", "--json")
+        self.compare("bin-paths")
+        self.compare("bin-paths", "--json")
+
+    def test_pipx_lock_resolves_before_rust_populates_the_cache(self):
+        self.config.write_text(
+            '[tool_config]\nlocked = true\n[tools]\npython = "3.15.3"\n'
+            '"pipx:pyflakes" = "4.1.0"\n'
+        )
+        sidecar = ".mise/locks/pipx-pyflakes/4.1.0"
+        (self.project / sidecar).mkdir(parents=True)
+        head = 'version = 1\nrevision = 5\nrequires-python = ">=3.11"\n'
+        tail = '\n[[package]]\nname = "pyflakes"\nversion = "4.1.0"\n'
+        options = '\n[options]\nexclude-newer = "2026-12-31T00:07:49.363734385Z"\n'
+        raw = head + options + tail
+        (self.project / sidecar / "uv.lock").write_text(raw)
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        label = hashlib.sha256((head + tail).encode()).hexdigest()
+        (self.project / "mise.lock").write_text(
+            'lockfile_version = 3\n[[tools.python]]\nversion = "3.15.3"\n'
+            'backend = "core:python"\nspecifiers = ["3.15.3"]\n'
+            '[[tools."pipx:pyflakes"]]\nversion = "4.1.0"\n'
+            'backend = "pipx:pyflakes"\nspecifiers = ["4.1.0"]\n'
+            f'uv = {{ path = "{sidecar}", digest = "sha256:{digest}" }}\n'
+        )
+        python = self.installs / "python/3.15.3"
+        (python / "bin").mkdir(parents=True)
+        shutil.copy("/usr/bin/true", python / "bin/python")
+        identity = f"sha256:{label}\ncore:python:3.15.3:{python}\n"
+        suffix = hashlib.sha256(identity.encode()).hexdigest()[:16]
+        root = self.installs / "pipx-pyflakes"
+        slot = root / f"4.1.0~uv~{suffix}"
+        for version in (slot, root / "4.0.3~uv~f0a3bcc49f234b89"):
+            real = version / ".mise-uv/.venv/bin"
+            real.mkdir(parents=True)
+            shutil.copy("/usr/bin/true", real / "pyflakes")
+            (version / "bin").mkdir()
+            (version / "bin/pyflakes").symlink_to("../.mise-uv/.venv/bin/pyflakes")
+        (root / ".mise.backend.toml").write_text(
+            'short = "pipx:pyflakes"\nfull = "pipx:pyflakes"\n'
+        )
+        cold = self.invoke(self.blood, "which", "pyflakes")
+        self.assertEqual(cold.returncode, 0, cold.stderr)
+        self.assertEqual(cold.stdout, f"{slot}/bin/pyflakes\n")
+        self.assertEqual(self.compare("which", "pyflakes"), cold.stdout)
+        self.assertEqual(self.compare("which", "pyflakes", "--version"), "4.1.0\n")
+        self.compare("current")
+        self.compare("ls", "pipx:pyflakes", "--json")
+        self.compare("ls", "--backend", "pypi", "--json")
+        self.compare("tool", "pipx:pyflakes", "--installed")
+        self.compare("bin-paths")
+
+    def test_runtime_alias_and_broken_user_link(self):
+        self.config.write_text('[tools]\nnode = "26"\n')
+        root = self.installs / "node"
+        (root / "26").symlink_to("./26.18.1")
+        self.assertEqual(self.compare("which", "node"), f"{root}/26/bin/node\n")
+        self.assertEqual(self.compare("where", "node"), f"{root}/26.18.1\n")
+        (root / "26").unlink()
+        (root / "26").symlink_to("./26.15.0")
+        self.assertEqual(self.compare("which", "node"), f"{root}/26.18.1/bin/node\n")
+        (root / "23.0.0").symlink_to(self.project / "not-present")
+        (root / "23").symlink_to("./23.0.0")
+        self.compare("ls", "node", "--json")
+        self.compare("ls", "node", "--missing", "--json")
+        self.compare("ls", "node", "--installed", "--json")
+        self.compare("tool", "node", "--installed")
+        (self.project / "mise.lock").write_text(
+            'lockfile_version = 3\n[[tools.node]]\nversion = "26.15.0"\n'
+            'backend = "core:node"\nspecifiers = ["26"]\n'
+        )
+        self.assertEqual(self.compare("which", "node"), f"{root}/26.15.0/bin/node\n")
+
     def test_local_install_and_checked_dry_runs(self):
         self.config.write_text('[tools]\nnode = "26.15.0"\n')
         before = set(self.installs.rglob("*"))
@@ -294,6 +421,31 @@ class ToolCompatibility(unittest.TestCase):
         self.assert_refused("link", "node@26.22.1", str(path))
         self.assertEqual(marker.read_text(), "unfinished")
         self.assertFalse(os.path.lexists(slot.with_name("26.22.1")))
+
+    def test_link_needs_explicit_cache_and_unambiguous_backend_ownership(self):
+        path = self.vendor()
+        args = ("link", "node@26.22.0", str(path))
+        fallback = Path(self.env["HOME"]) / ".cache/mise"
+        fallback.mkdir(parents=True)
+        cache = self.env.pop("MISE_CACHE_DIR")
+        self.assert_refused(*args)
+        self.assertEqual(list(fallback.iterdir()), [])
+        linked_cache = self.project / "cache"
+        linked_cache.symlink_to(cache)
+        self.env["MISE_CACHE_DIR"] = str(linked_cache)
+        self.assert_refused(*args)
+        self.env["MISE_CACHE_DIR"] = cache
+        for name, record in (
+            (".mise.backend", "node\\ngithub:org/demo\\n1\\n"),
+            (".mise.backend.json", '{"short":"node","id":"github:org/demo"}'),
+        ):
+            owner = self.installs / "node" / name
+            owner.write_text(record)
+            self.assert_refused(*args)
+            self.assertEqual(owner.read_text(), record)
+            owner.unlink()
+        self.assertEqual(list(Path(cache).iterdir()), [])
+        self.assertFalse(os.path.lexists(self.installs / "node/26.22.0"))
 
     def test_link_honors_the_original_version_lock(self):
         # Rust derives its lock name from the cache and version, independent

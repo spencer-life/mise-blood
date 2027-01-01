@@ -164,6 +164,11 @@ priv fn core_slot(installs: str, tool: str) -> bool needs { std.sys.Fs } {
     for path in [installs.clone(), "$installs/$tool"] {
         if !absent(path) && !canonical(path) { return false }
     }
+    // The legacy records can carry backend-specific ownership and options.
+    // They are readable for queries, but only upstream may migrate them.
+    for name in [".mise.backend", ".mise.backend.json"] {
+        if !absent("$installs/$tool/$name") { return false }
+    }
     let sidecar = "$installs/$tool/.mise.backend.toml"
     for path in ["$installs/.mise-installs.toml", sidecar.clone()] {
         if absent(path) { continue }
@@ -244,7 +249,9 @@ priv fn local_link(c: Catalog, args: Vec<str>, cwd: str, trusted: Vec<str>) -> O
     if dirs.installs != "$data/installs" { return .None }
     if !core_slot(dirs.installs, tool) { return .Some(reject("unsafe install path or incompatible backend")) }
     if !absent("${dirs.installs}/.mise") { return .None }
-    if !canonical(dirs.cache) { return .Some(reject("link requires an existing canonical cache directory")) }
+    if std.sys.Env.var_non_empty("MISE_CACHE_DIR").is_none() || !canonical(dirs.cache) {
+        return .Some(reject("link requires an explicit existing canonical MISE_CACHE_DIR"))
+    }
     let raw = std.path.join(cwd, args[2])
     let source = std.path.normalize(raw)
     if args[2].is_empty() || !canonical(cwd) || !trusted_path(cwd, trusted) ||

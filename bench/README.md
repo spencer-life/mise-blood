@@ -55,14 +55,17 @@ Use `--repository` to add the `repository-format` case or choose it with
 This extra check requires Git and the pinned tools from this checkout.
 It copies the tracked Python inputs, TOML files and lockfiles into each test
 directory. The installed binaries come from the same project tool store.
-Each side has a separate HOME, cache and state. Both use the repository's uv
-installation identity so the Python tool path resolves to the same graph.
+Each side begins with a separate HOME, empty cache and state. Both resolve
+the same installed Python path and read the same uv graph from the copied
+lockfiles.
 
 Preflight adds a deliberately misformatted file, checks for the expected
 error and confirms the file stayed unchanged. Each timed invocation runs
 Ruff and Taplo in check mode. The harness checks the number of files each
 formatter processed and hashes the input files before and after the run.
-The input digest and Python file count are included in `raw.json`.
+The source revision, input digest, Python file count, formatter versions and
+SHA-256 digests are included in `raw.json`. The runner rejects a mismatch in
+formatter identities and rechecks them at the end.
 
 ## How to interpret the results
 
