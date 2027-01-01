@@ -29,10 +29,12 @@ python3 scripts/blood_cli.py build
 
 Review [the example](examples/hello/mise.toml), then run these commands from
 the repository root. The subshell limits project discovery and trust to the
-example and leaves the rest of your session unchanged.
+example and keeps its state under `build/hello`.
 
 ```sh
 (
+  export MISE_CONFIG_DIR="$PWD/build/hello/config" MISE_STATE_DIR="$PWD/build/hello/state"
+  export MISE_DATA_DIR="$PWD/build/hello/data" MISE_CACHE_DIR="$PWD/build/hello/cache"
   export MISE_CEILING_PATHS="$PWD/examples"
   export MISE_TRUSTED_CONFIG_PATHS="$PWD/examples/hello"
   mb() { ./build/mise-blood --local -C examples/hello "$@"; }

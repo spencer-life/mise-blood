@@ -786,6 +786,26 @@ run = "echo ran >> marker"
         self.compare("run", "--no-global", "-q", "other", status=1)
         self.assertFalse(self.marker.exists())
 
+    def test_listing_does_not_apply_untrusted_execution_or_version_settings(self):
+        self.config.write_text(
+            '[settings]\nidiomatic_version_file_enable_tools=["node"]\n'
+            '[settings.task]\nskip=["probe"]\n' + PROBE
+        )
+        (self.p / ".nvmrc").symlink_to(self.root / "missing")
+        self.env["MISE_TRUSTED_CONFIG_PATHS"] = ""
+        for args in (("tasks", "--json"), ("task", "ls", "--json")):
+            rows = json.loads(self.call(*args).stdout)
+            self.assertEqual([row["name"] for row in rows], ["probe", "second"])
+        self.call("tasks", "info", "probe")
+        self.call("tasks", "validate")
+        self.call("run", "probe", status=1)
+        self.call("probe", status=1)
+        self.assertFalse(self.marker.exists())
+        self.config.write_text('[settings.task]\ndisable_paths=["other"]\n' + PROBE)
+        self.call("tasks", "--json", status=1)
+        self.config.write_text("[settings]\nsandbox=true\n" + PROBE)
+        self.call("tasks", "--json", status=1)
+
     def test_untrusted_local_settings_cannot_skip_a_trusted_global_check(self):
         directory = Path(self.env["MISE_CONFIG_DIR"])
         self.env["MISE_TRUSTED_CONFIG_PATHS"] = str(directory)

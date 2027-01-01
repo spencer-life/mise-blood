@@ -379,6 +379,12 @@ overwritten. This operation creates neither shims nor version aliases.
 
 ## Trust and delegation
 
+Listing tasks does not activate runtimes or process tool version files. Custom
+includes, path exclusions and linked directories can require approval even
+during inspection. Commands that apply settings or run work require trust for
+the relevant files. If a user configuration is also loaded, review its
+directory separately, for example `mise-blood trust --show ~/.config/mise`.
+
 Review project files, task scripts, executable directories and PATH as code.
 A child runs with your permissions. Use `mise-blood trust --show` to check the
 current directory. After review, `mise-blood trust` authorizes that directory

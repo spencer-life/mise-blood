@@ -219,7 +219,9 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env, std.os.Li
             }
         }
     }
-    discover_versions(mut p, project_start)?
+    // Task metadata does not resolve or activate tools. Reading a listing
+    // should not open a version file selected by unreviewed configuration.
+    if cli.verb != "tasks" { discover_versions(mut p, project_start)? }
     if local || global {
         check_policy(p)?
         let all = std.mem.take(mut p.files)

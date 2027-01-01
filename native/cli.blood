@@ -53,6 +53,16 @@ priv fn task_settings(mut cli: Cli, p: Project)
     // In particular, validate skip and skip_depends before planning the graph.
     for layer in settings_layers(p) {
         let .Some(settings) = layer.doc.get_table("settings") else { continue }
+        if cli.verb == "tasks" {
+            // Read-only discovery uses path exclusions and declaration rules
+            // but never applies jobs, environment flags or execution settings.
+            if settings.get("task_disable_paths").is_some() ||
+                (settings.get_table("task") is .Some(task) &&
+                (task.get("disable_paths").is_some() || task.get("disable_spec_from_run_scripts").is_some())) {
+                require_trust(p, layer.source)?
+            }
+            continue
+        }
         require_trust(p, layer.source)?
         if !cli.jobs_set && settings.get("jobs").is_some() {
             let .Some(n) = settings.get_int("jobs") else { fail invalid("invalid jobs setting") }
