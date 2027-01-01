@@ -1,0 +1,85 @@
+namespace mbl.tools
+
+priv const BUN_X64: str = "bun-linux-x64.zip"
+priv const BUN_BASELINE: str = "bun-linux-x64-baseline.zip"
+priv const DENO_X64: str = "deno-x86_64-unknown-linux-gnu.zip"
+
+// Both publishers use sha256sum's two-space format. Deno publishes one
+// sidecar per ZIP. Bun publishes a single manifest for the whole release.
+// Reject duplicate names, paths, malformed rows and partial matches.
+priv fn zip_digest(body: str, file: str, single: bool) -> Option<str> {
+    let digest: Option<str> = .None
+    let seen: std.Set<str> = std.Set.new()
+    for row in body.lines() {
+        if row.len() > 321 { return .None }
+        let fields = std.text.split_whitespace(row)
+        if fields.len() != 2 || !valid_sha256(fields[0]) || !asset_label(fields[1]) ||
+            row != "${fields[0]}  ${fields[1]}" || !seen.insert(fields[1].clone()) { return .None }
+        if fields[1] == file {
+            digest = .Some(std.text.ascii_lower_str(fields[0]))
+        } else if single { return .None }
+    }
+    digest
+}
+
+priv struct RuntimeZip {
+    url: str,
+    sums: str,
+    file: str,
+    single: bool,
+}
+
+priv fn runtime_zip(name: str, version: str) -> RuntimeZip fails { std.sys.IoError } {
+    if !stable_triple(version) { fail std.sys.io(.Invalid, "expected a stable release version") }
+    if name == "bun" {
+        // Bun 1.5 unified the x64 binaries. On older versions select the
+        // portable build so an AVX2 assumption cannot break the installation.
+        let v = semver.Version.parse(version) ?? fail std.sys.io(.Invalid, "bad Bun version")
+        let file = if v.cmp_precedence(semver.Version.new(1, 5, 0)) is .Less { BUN_BASELINE } else { BUN_X64 }
+        let base = "https://github.com/oven-sh/bun/releases/download/bun-v$version"
+        return RuntimeZip { url: "$base/$file", sums: "$base/SHASUMS256.txt", file, single: false }
+    }
+    if name == "deno" {
+        // Deno's official installer uses GitHub for stable releases.
+        // dl.deno.land can serve an LTS replacement at the same version.
+        let url = "https://github.com/denoland/deno/releases/download/v$version/$DENO_X64"
+        return RuntimeZip { url, sums: "$url.sha256sum", file: DENO_X64, single: true }
+    }
+    fail std.sys.io(.Invalid, "unknown runtime ZIP")
+}
+
+priv fn zip_release(name: str, version: str) -> Release needs { std.sys.Process } fails { std.sys.IoError } {
+    let asset = runtime_zip(name, version)?
+    let body = fetch_https(asset.sums, "/", "", 1048576)?
+    let sha256 = zip_digest(body, asset.file, asset.single) ??
+        fail std.sys.io(.Invalid, "invalid or missing release checksum for ${asset.file}")
+    Release { url: asset.url.clone(), sha256 }
+}
+
+test "bind runtime checksums to the exact ZIP and version" {
+    let bun = runtime_zip("bun", "1.5.0")?
+    assert bun.url == "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip"
+    assert bun.sums == "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/SHASUMS256.txt"
+    let old = runtime_zip("bun", "1.4.4")?
+    assert old.url.ends_with("/bun-v1.4.4/bun-linux-x64-baseline.zip")
+    let deno = runtime_zip("deno", "2.9.10")?
+    assert deno.url == "https://github.com/denoland/deno/releases/download/v2.9.10/deno-x86_64-unknown-linux-gnu.zip"
+    assert deno.sums == "${deno.url}.sha256sum"
+    for item in [old, bun, deno] {
+        let value = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        let row = "$value  ${item.file}"
+        let wrong = "$value  ${item.file}.other"
+        assert zip_digest(row, item.file, item.single) == .Some(value.clone())
+        assert zip_digest("$row\n", item.file, item.single) == .Some(value.clone())
+        assert zip_digest("$wrong\n$row", item.file, item.single).is_some() == !item.single
+        for bad in ["", "bad  ${item.file}", "$wrong", "$row  extra", "$value", "$row\n$row", "$value  ../${item.file}",
+            "$value  *${item.file}", "$row\nmalformed", "$row\n$wrong\n$wrong", "$row\n\n$wrong", "$row\0"] {
+            assert zip_digest(bad, item.file, item.single).is_none()
+        }
+    }
+    for version in ["1", "1.5", "v1.5.0", "1.5.0-rc.1", "1.5.0+build", "1.5.0/other", "1.5.0?x", "01.5.0"] {
+        assert (try runtime_zip("bun", version)).is_err()
+        assert (try runtime_zip("deno", version)).is_err()
+    }
+    assert (try runtime_zip("other", "1.5.0")).is_err()
+}

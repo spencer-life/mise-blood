@@ -259,7 +259,7 @@ for other providers, toolchain layouts and installations.
 
 | Operation | Boundary |
 | --- | --- |
-| `install`, `install --locked` | Install missing releases. Node, Go and selected Python versions can be downloaded directly. The locked form requires matching pins for missing releases. |
+| `install`, `install --locked` | Install missing releases. Node, Go, Bun, Deno and selected Python versions can be downloaded directly. The locked form requires matching pins for missing releases. |
 | `install --dry-run`, `install --dry-run-code` | Check for missing versions without network access or writes. The latter exits 1 when something is missing. |
 | `use TOOL[@VERSION]`, `use --pin TOOL[@VERSION]` | Select an installed core version or install a supported missing runtime in a trusted local project. |
 | `use -n TOOL`, `use --dry-run-code TOOL` | Preview the selection without network access or writes. The latter returns 1 for a proposed selection. |
@@ -309,8 +309,8 @@ is already present. Use upstream mise for that policy.
 
 ### Direct releases
 
-Use `install node@26`, `install go@1.26` or `install python@3.14.11`. Without a
-matching local installation or lock, a prefix or `latest` uses the public
+Use `install node@26`, `install go@1.26`, `install python@3.14.11`,
+`install bun@1.5.0` or `install deno@2.9.10`. Without a matching local installation or lock, a prefix or `latest` uses the public
 version feed and its configured release-age cutoff. An exact version skips
 this lookup. A lock entry with an incompatible version or missing checksum
 blocks the direct download. `--locked` never chooses a new release.
@@ -326,6 +326,14 @@ blocks the direct download. `--locked` never chooses a new release.
   [Go download service](https://go.dev/dl/) release metadata and checks the
   published SHA-256. The metadata and archive rely on the publisher’s HTTPS
   service. This flow has no independent signature check.
+- For Bun and Deno, the installer reads the Linux ZIP's SHA-256 from the
+  [Bun release manifest](https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/SHASUMS256.txt)
+  or [Deno checksum file](https://github.com/denoland/deno/releases/download/v2.9.10/deno-x86_64-unknown-linux-gnu.zip.sha256sum).
+  Both files come from the publisher over HTTPS without a separate signature
+  check. Bun versions before 1.5 use the
+  [baseline archive](https://github.com/oven-sh/bun/blob/bun-v1.5.0/docs/installation.mdx#L272-L284).
+  The installer supplies the `bunx` link. Deno uses the
+  [stable GitHub releases](https://github.com/denoland/deno_install/blob/master/install.sh#L64-L72).
 - For CPython, [five Linux builds](../native/tools/python_builds.blood) are pinned
   by SHA-256 from [Astral's 20261215 release](https://github.com/astral-sh/python-build-standalone/releases/tag/20261215).
   The supported versions are 3.11.18, 3.12.16, 3.13.18, 3.14.11 and 3.15.3.

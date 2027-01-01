@@ -11,6 +11,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 from bench.workloads import Fixture, script
 
@@ -21,6 +22,16 @@ TREE = "node-v1.2.3-linux-x64"
 NODE = f"{TREE}/bin/node"
 URL = f"https://nodejs.org/dist/v1.2.3/{TREE}.tar.gz"
 SINGLE = "aqua:acme/example"
+BUN_ZIP = (
+    "bun",
+    "https://github.com/oven-sh/bun/releases/download/bun-v1.2.3/bun-linux-x64.zip",
+    "bun-linux-x64/bun",
+)
+DENO_ZIP = (
+    "deno",
+    "https://github.com/denoland/deno/releases/download/v1.2.3/deno-x86_64-unknown-linux-gnu.zip",
+    "deno",
+)
 
 
 def tar(entries):
@@ -163,6 +174,198 @@ class Install(unittest.TestCase):
         self.f.env["MISE_PREFER_OFFLINE"] = "1"
         self.invoke("install", "node@26.1.2", status=1)
         self.assertFalse(self.installs.exists())
+
+    def test_runtime_zips_honor_locked_versions_then_support_local_use(self):
+        for name, url, member in (BUN_ZIP, DENO_ZIP):
+            with self.subTest(runtime=name):
+                self.release(
+                    zipped([(member, PROGRAM)]),
+                    tool=name,
+                    backend=f"core:{name}",
+                    url=url,
+                )
+                original = (self.config.read_bytes(), self.lock.read_bytes())
+                self.install()
+                self.assertEqual(
+                    (self.config.read_bytes(), self.lock.read_bytes()), original
+                )
+                slot = self.installs / name / "1.2.3"
+                self.assertEqual((slot / "bin" / name).read_bytes(), PROGRAM)
+                self.assertEqual(self.invoke("current", name).stdout, "1.2.3\n")
+                self.assertEqual(
+                    self.invoke("exec", "--", name, "ok").stdout, "tool:ok\n"
+                )
+                if name == "bun":
+                    alias = slot / "bin/bunx"
+                    self.assertEqual(os.readlink(alias), "./bun")
+                    self.assertEqual(
+                        self.invoke("which", "bunx").stdout.strip(), str(alias)
+                    )
+                    self.assertEqual(
+                        self.invoke("exec", "--", "bunx", "ok").stdout, "tool:ok\n"
+                    )
+                self.invoke("use", name, status=2)
+                self.assertEqual(
+                    (self.config.read_bytes(), self.lock.read_bytes()), original
+                )
+                self.lock.unlink()
+        self.config.unlink()
+        self.invoke("use", "--offline", "--pin", "bun@1", "deno@1.2")
+        self.assertEqual(
+            self.config.read_text(), '[tools]\nbun = "1.2.3"\ndeno = "1.2.3"\n'
+        )
+        self.invoke("install", "--dry-run-code")
+
+    def test_preserves_verified_bun_baseline_and_upstream_deno_lock_urls(self):
+        for name, url, member in (
+            (
+                "bun",
+                BUN_ZIP[1].replace("x64.zip", "x64-baseline.zip"),
+                "bun-linux-x64-baseline/bun",
+            ),
+            (
+                "deno",
+                "https://dl.deno.land/release/v1.2.3/deno-x86_64-unknown-linux-gnu.zip",
+                "deno",
+            ),
+        ):
+            archive = zipped([(member, PROGRAM)])
+            self.release(archive, tool=name, backend=f"core:{name}", url=url)
+            self.archive.write_bytes(b"wrong")
+            self.assertIn("checksum mismatch", self.install(1).stderr)
+            self.archive.write_bytes(archive)
+            self.install()
+            self.assertEqual(self.invoke("current", name).stdout, "1.2.3\n")
+
+    def test_runtime_lock_urls_and_archive_members_must_match(self):
+        for name, url, member in (BUN_ZIP, DENO_ZIP):
+            for bad in (
+                url.replace("1.2.3", "1.2.4"),
+                url.replace("github.com", "github.com@other.invalid"),
+                url.replace("x64", "arm64").replace("x86_64", "aarch64"),
+                url + "?extra",
+                url + "/",
+            ):
+                with self.subTest(url=bad):
+                    self.release(
+                        zipped([(member, PROGRAM)]),
+                        tool=name,
+                        backend=f"core:{name}",
+                        url=bad,
+                    )
+                    self.install(1)
+            for entries in (
+                [(f"other/{name}", PROGRAM)],
+                [(member, PROGRAM), ("bunx", PROGRAM)],
+                [(f"../{name}", PROGRAM)],
+            ):
+                with self.subTest(entries=entries):
+                    self.release(
+                        zipped(entries), tool=name, backend=f"core:{name}", url=url
+                    )
+                    self.install(1)
+        self.assertFalse(self.installs.exists())
+
+    def test_direct_runtime_installs_honor_dry_offline_and_locked_requests(self):
+        requested = ("bun@1.5.0", "deno@2.9")
+        for verb in ("install", "use"):
+            result = self.invoke(verb, "--dry-run", *requested)
+            for tool in requested:
+                self.assertIn(tool, result.stderr)
+            self.invoke(verb, "--dry-run-code", *requested, status=1)
+            self.assertIn("offline", self.invoke(verb, *requested, status=1).stderr)
+        self.f.env.pop("MISE_OFFLINE")
+        for verb in ("install", "use"):
+            self.assertIn(
+                "offline", self.invoke(verb, "--offline", *requested, status=1).stderr
+            )
+        for spec in requested:
+            self.assertIn(
+                "mise.lock", self.invoke("install", "--locked", spec, status=1).stderr
+            )
+            self.invoke("install", "--archive", "release", spec, status=1)
+        self.invoke("install", *requested, "other@1.0.0", status=1)
+        self.invoke("use", "--dry-run", "bun", "deno")
+        self.assertFalse(self.config.exists())
+        self.assertFalse(self.installs.exists())
+
+    def test_policy_overrides_and_interruptions_block_the_whole_runtime_batch(self):
+        self.f.env.pop("MISE_OFFLINE")
+        requested = ("bun@1.5.0", "deno@2.9")
+        for key, value, reason in (
+            ("MISE_BUN_VERIFY", "0", "MISE_BUN_VERIFY"),
+            (
+                "MISE_DENO_DOWNLOAD_MIRROR",
+                "https://other.invalid",
+                "MISE_DENO_DOWNLOAD_MIRROR",
+            ),
+            ("MISE_USE_VERSIONS_HOST", "0", "host disabled"),
+            ("MISE_GITHUB_ATTESTATIONS", "0", "MISE_GITHUB_ATTESTATIONS"),
+            ("DENO_INSTALL_MIRROR", "https://other.invalid", "DENO_INSTALL_MIRROR"),
+            ("MISE_PREFER_OFFLINE", "1", "offline"),
+        ):
+            with self.subTest(key=key), patch.dict(self.f.env, {key: value}):
+                for verb in ("install", "use"):
+                    self.assertIn(
+                        reason, self.invoke(verb, *requested, status=1).stderr
+                    )
+        with patch.dict(self.f.env, {"MISE_LOCKED_VERIFY_PROVENANCE": "1"}):
+            self.assertIn(
+                "MISE_LOCKED_VERIFY_PROVENANCE",
+                self.invoke("install", *requested, status=1).stderr,
+            )
+            self.assertIn("overrides", self.invoke("use", *requested, status=2).stderr)
+        for setting in (
+            "bun.verify = false",
+            'deno.download_mirror = "https://other.invalid"',
+        ):
+            self.config.write_text(f"[settings]\n{setting}\n")
+            self.assertIn(
+                "settings.", self.invoke("install", *requested, status=1).stderr
+            )
+            self.config.unlink()
+        for path in (
+            "state/incomplete-installs/deno/2.9.10/postinstall-token",
+            "state/incomplete-installs/bun/1.5.0/incomplete",
+            "cache/deno/2.9.10/incomplete",
+        ):
+            marker = self.f.root / path
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_bytes(b"pending")
+            for verb in ("install", "use"):
+                self.assertIn(
+                    "incomplete", self.invoke(verb, *requested, status=1).stderr
+                )
+            self.assertEqual(marker.read_bytes(), b"pending")
+            marker.unlink()
+        outside = self.f.root / "other"
+        outside.mkdir()
+        self.installs.symlink_to(outside)
+        for verb in ("install", "use"):
+            self.assertIn("unsafe", self.invoke(verb, *requested, status=1).stderr)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertFalse(self.config.exists())
+
+    def test_install_will_not_reuse_a_runtime_with_unfinished_postinstall(self):
+        binary = self.installs / "deno/2.9.10/bin/deno"
+        script(binary, "#!/bin/sh\nexit 99\n")
+        state = self.f.root / "state/incomplete-installs"
+        state.mkdir(parents=True)
+        (state / ".migrated").touch()
+        for marker in (
+            state / "deno/2.9.10/postinstall-token",
+            self.f.root / "cache/deno/2.9.10/incomplete",
+        ):
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_bytes(b"pending")
+            for verb in ("install", "use"):
+                self.assertIn(
+                    "incomplete", self.invoke(verb, "deno@2", status=1).stderr
+                )
+            self.assertEqual(marker.read_bytes(), b"pending")
+            marker.unlink()
+        self.assertFalse(self.config.exists())
+        self.invoke("install", "deno@2")
 
     def test_recorded_github_attestation_never_relaxes_a_reverification_policy(self):
         self.release(

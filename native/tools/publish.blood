@@ -46,9 +46,10 @@ pub struct Pending {
     pub asset: Asset,
 }
 
-priv fn valid_slot(dirs: Roots, v: Version) -> bool needs { std.sys.Fs } {
+priv fn valid_slot(dirs: Roots, v: Version, preflight: bool = false) -> bool needs { std.sys.Fs } {
     let dir = folder(v.name)
-    if dir.is_empty() || !asset_label(dir) || !asset_label(v.version) || v.installed ||
+    let wildcard = preflight && v.may_fetch && v.release.is_none() && v.version == "*"
+    if dir.is_empty() || !asset_label(dir) || (!wildcard && !asset_label(v.version)) || v.installed ||
         v.install_path != "${dirs.installs}/$dir/${v.version}" { return false }
     absent(v.install_path) && absent("${dirs.installs}/.mise") &&
         clean_slot(dirs, dir, v.version) && compatible_slot(dirs.installs, dir,

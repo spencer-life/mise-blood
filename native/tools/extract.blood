@@ -4,6 +4,7 @@ namespace mbl.tools
 // Never copy owners, set-id bits, extended attributes or device nodes.
 pub struct Layout {
     pub tree: str = "",
+    pub member: str = "",
     pub programs: Vec<str>,
 }
 
@@ -168,6 +169,10 @@ priv fn unpack_zip(root: std.os.DirFd, layout: Layout, raw: [u8])
     for i in 0..archive.entries().len() {
         let entry = archive.entries()[i]
         let path = output_path(layout, entry.path)?
+        if !layout.member.is_empty() && entry.path != layout.member {
+            if entry.path.ends_with("/") && layout.member.starts_with(entry.path) { continue }
+            fail bad_archive()
+        }
         if path.is_empty() || entry.path.ends_with("/") { continue }
         let mode = entry.external_attrs >> 16
         let kind = mode & 0o170000
@@ -176,6 +181,12 @@ priv fn unpack_zip(root: std.os.DirFd, layout: Layout, raw: [u8])
         defer std.os.close_quiet(move file)
         let bytes = archive.bytes_at(i, opts) ?? fail bad_archive()
         std.os.write_all(file, bytes)?
+    }
+    // Provide the upstream Bun alias ourselves. Never accept a ZIP symlink.
+    if !layout.member.is_empty() && layout.programs == ["bun"] {
+        let bin = root.open_dir_at_nofollow("bin")?
+        defer std.os.DirFd.close_quiet(move bin)
+        std.os.symlinkat("./bun", bin, "bunx")?
     }
 }
 

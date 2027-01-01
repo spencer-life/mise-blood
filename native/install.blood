@@ -64,12 +64,17 @@ priv fn check_download_policy(p: Project) needs { std.sys.Env } fails { Problem 
     for (key, _) in std.sys.Env.vars() {
         if key == "MISE_VERIFY_INSTALLS" { continue } // Parsed before selection in install_options.
         for override in ["MISE_OS", "MISE_ARCH", "MISE_LIBC", "MISE_PLATFORM", "MISE_LOCKED_SCOPES",
+            "BUN_INSTALL_MIRROR", "BUN_DOWNLOAD_MIRROR", "BUN_INSTALL_URL",
+            "DENO_INSTALL_MIRROR", "DENO_DOWNLOAD_MIRROR", "DENO_INSTALL_URL",
             "MISE_GPG_VERIFY", "MISE_ALL_COMPILE", "MISE_TRUST_LOCKFILES", "MISE_PROVENANCE_API_FAILURES_FATAL"] {
             if key == override { fail unsupported("install with $key") }
         }
         for prefix in ["MISE_BACKENDS_", "MISE_NODE_", "MISE_GO_", "MISE_PYTHON_", "MISE_AQUA_", "MISE_BUN_", "MISE_DENO_",
             "MISE_GITHUB_", "MISE_LOCKFILE_", "MISE_URL_REPLACEMENTS", "MISE_ALWAYS_KEEP_", "MISE_VERIFY_"] {
-            if key.starts_with(prefix) && !key.ends_with("_VERSION") { fail unsupported("install with $key") }
+            if key.starts_with(prefix) && key != "MISE_BUN_VERSION" && key != "MISE_DENO_VERSION" &&
+                key != "MISE_NODE_VERSION" && key != "MISE_GO_VERSION" && key != "MISE_PYTHON_VERSION" {
+                fail unsupported("install with $key")
+            }
         }
     }
     for layer in settings_layers(p) {
@@ -84,16 +89,8 @@ priv fn check_download_policy(p: Project) needs { std.sys.Env } fails { Problem 
 
 priv fn direct_request(v: mbl.tools.Version) -> bool {
     if !v.may_fetch || v.backend != "core:${v.name}" || v.linked || v.graph_pin ||
-        (v.name != "node" && v.name != "go" && v.name != "python") { return false }
-    if v.version == "latest" || v.version == "*" || mbl.tools.stable_triple(v.version) { return true }
-    if v.version.len() > 20 { return false }
-    let parts = v.version.split(".")
-    if parts.len() > 2 { return false }
-    for part in parts {
-        if part.is_empty() { return false }
-        for i in 0..part.len() { if !std.text.is_ascii_digit(part.byte(i)) { return false } }
-    }
-    true
+        !mbl.tools.direct_tool(v.name) { return false }
+    v.version == "latest" || v.version == "*" || mbl.tools.stable_selector(v.version)
 }
 
 priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
@@ -126,7 +123,7 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
 
 // Return the exact identities that reached the store. A subsequent local
 // selection must not accept a different version installed concurrently.
-priv fn install_missing(p: Project, opts: Installation, missing: Vec<mbl.tools.Version>) -> Vec<str>
+priv fn install_missing(p: Project, opts: Installation, missing: Vec<mbl.tools.Version>, project: str = "") -> Vec<str>
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
     fails { Problem, std.sys.IoError } {
     check_download_policy(p)?
@@ -142,12 +139,19 @@ priv fn install_missing(p: Project, opts: Installation, missing: Vec<mbl.tools.V
         if v.release is .Some(locked) {
             if !locked.reason.is_empty() { fail invalid("$id: ${locked.reason}") }
             if mbl.tools.plan_asset(v, locked).is_none() { fail invalid("$id: unsupported release or URL mismatch") }
-        } else if !v.may_fetch || !opts.local.is_empty() || !direct_request(v) {
-            fail invalid("$id needs a matching release in mise.lock")
-        } else if v.name == "python" && mbl.tools.stable_triple(v.version) && mbl.tools.python_build(v.version).is_none() {
-            fail invalid("$id has no reviewed CPython build. Supply a trusted lock")
+        } else {
+            if !opts.local.is_empty() || !direct_request(v) {
+                fail invalid("$id needs a matching release in mise.lock")
+            }
+            if v.name == "python" && mbl.tools.stable_triple(v.version) && mbl.tools.python_build(v.version).is_none() {
+                fail invalid("$id has no reviewed CPython build. Supply a trusted lock")
+            }
+            let policy = release_policy(p, v.name, opts.offline)?
+            if !policy.mirror || policy.offline { fail invalid("public versions host disabled or source overridden") }
+            let _ = release_cutoff(policy.age, std.sys.Clock.wall().ns)?
         }
     }
+    if opts.local.is_empty() { mbl.tools.check_destinations(missing, project)? }
     for item in missing {
         let v = item.clone()
         let release = if item.release is .Some(pin) { pin.clone() } else {

@@ -86,6 +86,7 @@ pub fn plan_asset(v: Version, release: Release) -> Option<Asset> {
     let file = std.path.file_name(url) ?? return .None
     if !asset_label(file) { return .None }
     let tree = ""
+    let member = ""
     let programs: Vec<str> = []
     match v.backend {
         "core:node" if v.name == "node" => {
@@ -100,14 +101,17 @@ pub fn plan_asset(v: Version, release: Release) -> Option<Asset> {
             programs = ["go", "gofmt"]
         }
         "core:bun" if v.name == "bun" => {
-            if url != "https://github.com/oven-sh/bun/releases/download/bun-v$version/bun-linux-x64.zip" &&
-                url != "https://github.com/oven-sh/bun/releases/download/bun-v$version/bun-linux-x64-baseline.zip" {
-                return .None
-            }
+            if (file != BUN_X64 && file != BUN_BASELINE) ||
+                url != "https://github.com/oven-sh/bun/releases/download/bun-v$version/$file" { return .None }
+            let directory = std.text.strip_suffix(file, ".zip") ?? return .None
+            member = "$directory/bun"
             programs = ["bun"]
         }
         "core:deno" if v.name == "deno" => {
-            if !github_asset("denoland/deno", version, url) || file != "deno-x86_64-unknown-linux-gnu.zip" { return .None }
+            // Upstream mise locks can specify the original Deno distribution host.
+            if file != DENO_X64 || (!github_asset("denoland/deno", version, url) &&
+                url != "https://dl.deno.land/release/v$version/$file") { return .None }
+            member = "deno"
             programs = ["deno"]
         }
         "core:python" if v.name == "python" => {
@@ -129,7 +133,7 @@ pub fn plan_asset(v: Version, release: Release) -> Option<Asset> {
             programs = if binary == "uv" { ["uv", "uvx"] } else { [binary] }
         }
     }
-    .Some(Asset { layout: Layout { tree, programs }, url, file, checksum: release.sha256.clone() })
+    .Some(Asset { layout: Layout { tree, member, programs }, url, file, checksum: release.sha256.clone() })
 }
 
 test "release checks bind GitHub downloads to the expected repository and version" {

@@ -29,13 +29,7 @@ priv fn numeric_prefix(s: str) -> bool {
 // Numeric selectors extend to a valid stable triple. Reject ranges, leading
 // zeroes and unsupported aliases before consulting any installation.
 priv fn version_selector(value: str) -> bool {
-    let v = std.text.strip_prefix(value, "prefix:") ?? value.clone()
-    if !numeric_prefix(v) { return false }
-    match v.split(".").len() {
-        1 => v.len() <= 20 && mbl.tools.stable_triple("$v.0.0"),
-        2 => v.len() <= 20 && mbl.tools.stable_triple("$v.0"),
-        _ => mbl.tools.stable_triple(v),
-    }
+    mbl.tools.stable_selector(std.text.strip_prefix(value, "prefix:") ?? value.clone())
 }
 
 priv fn selection_request(args: Vec<str>) -> Request fails { Issue } {
@@ -169,7 +163,7 @@ priv fn choose_versions(mut r: Request, doc: toml.Value, mut plan: Selection)
         } else {
             let version = std.text.strip_prefix(selector, "prefix:") ?? selector.clone()
             let id = "$name@$version"
-            if name != "node" && name != "go" && name != "python" {
+            if !mbl.tools.direct_tool(name) {
                 fail Issue { message: "no complete local installation for $id. Use upstream mise to install this tool" }
             }
             if name == "python" && mbl.tools.stable_triple(version) && mbl.tools.python_build(version).is_none() {

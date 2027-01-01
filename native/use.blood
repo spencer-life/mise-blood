@@ -35,13 +35,9 @@ priv fn use_tools(p: Project, cli: Cli, args: Vec<str>) -> u8
     }
     let versions = mbl.tools.install_selection(mbl.tools.Catalog { installing: true }, plan.pending)?
     for v in versions {
-        if v.installed || !direct_request(v) { fail invalid("cannot install selected tool. Retry with a supported stable core version") }
-        let policy = release_policy(p, v.name, opts.offline)?
-        if !policy.mirror || policy.offline { fail invalid("public versions host disabled or source overridden") }
-        let _ = release_cutoff(policy.age, std.sys.Clock.wall().ns)?
+        if v.installed || !direct_request(v) { fail invalid("cannot install selected tool. Retry with a supported stable version") }
     }
-    mbl.tools.check_destinations(versions, p.cwd)?
-    let installed = install_missing(p, opts, versions)?
+    let installed = install_missing(p, opts, versions, p.cwd)?
     for id in installed { plan.confirmed.push(id.clone()) }
     plan.pending.clear()
     plan.prepare = false

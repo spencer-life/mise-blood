@@ -72,7 +72,8 @@ List project tasks and aliases. Filter with --tag TAG or include --hidden.
 """
         "install" | "i" => """
 install [OPTIONS] [TOOL@VERSION ...]
-Install missing tools. Direct releases include Node, Go and selected CPython builds.
+Install missing tools. Direct releases include Node, Go, Bun, Deno and
+selected CPython builds.
 Other supported tools require a trusted Linux x64 lock entry with SHA-256.
 
   --locked          Require a matching lock for missing installations

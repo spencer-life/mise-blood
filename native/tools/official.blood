@@ -11,6 +11,16 @@ pub fn stable_triple(version: str) -> bool {
     (try semver.Version.parse(version)).is_ok()
 }
 
+// Only numeric selectors that can be extended to a valid release are accepted.
+pub fn stable_selector(v: str) -> bool {
+    if v.len() > 32 { return false }
+    match v.split(".").len() {
+        1 => v.len() <= 20 && stable_triple("$v.0.0"),
+        2 => v.len() <= 20 && stable_triple("$v.0"),
+        _ => stable_triple(v),
+    }
+}
+
 priv fn manifest_entry(body: str, filename: str) -> Option<str> {
     let match_digest: Option<str> = .None
     for row in body.lines() {
@@ -109,6 +119,13 @@ priv fn go_release(version: str) -> Release needs { std.sys.Process } fails { st
     Release { url: "https://go.dev/dl/$file", sha256 }
 }
 
+pub fn direct_tool(name: str) -> bool {
+    match name {
+        "node" | "go" | "python" | "bun" | "deno" => true,
+        _ => false,
+    }
+}
+
 pub fn official_release(name: str, version: str) -> Release
     needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     if !stable_triple(version) { fail std.sys.io(.Invalid, "expected a stable release version") }
@@ -116,6 +133,7 @@ pub fn official_release(name: str, version: str) -> Release
         "node" => node_release(version)?
         "go" => go_release(version)?
         "python" => python_build(version) ?? fail std.sys.io(.Invalid, "no reviewed CPython build for $version. Use a trusted lock")
+        "bun" | "deno" => zip_release(name, version)?
         _ => fail std.sys.io(.Invalid, "this tool requires a locked release")
     }
 }
