@@ -7,6 +7,7 @@ priv struct ValueSource {
 }
 
 priv fn value_rows(values: Map<str, ValueSource>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if values.is_empty() { output("\n")?; return }
     let keys: u64 = 0
     let width: u64 = 0
     for name in values.keys_view() {
@@ -23,10 +24,11 @@ priv fn value_rows(values: Map<str, ValueSource>) needs { std.sys.Stdio } fails 
 
 // With a local mise.toml or .mise.toml the named set query reads the
 // assignment itself. Listing all values instead shows resolved file entries.
-priv fn declared_values(doc: toml.Value, source: str, mut values: Map<str, ValueSource>) fails { Problem } {
+priv fn declared_values(doc: toml.Value, source: str, late: bool, mut values: Map<str, ValueSource>) fails { Problem } {
     let .Table(entries) = doc else { fail invalid("expected environment table") }
     for e in entries {
         if e.key == "_" || e.key == "mise" { continue }
+        if (e.value.get_bool("tools") ?? false) != late { continue }
         if env_assignment(e.value)? is .Set(value) {
             values.insert(e.key.clone(), ValueSource { value: value.clone(), source: source.clone() })
         }
@@ -38,9 +40,11 @@ priv fn local_values(p: Project, mut values: Map<str, ValueSource>) -> bool fail
         for layer in p.files {
             if layer.source != path { continue }
             if layer.doc.get("env") is .Some(env) {
-                if env is .Array(groups) {
-                    for group in groups { declared_values(group, path, mut values)? }
-                } else { declared_values(env, path, mut values)? }
+                for late in [false, true] {
+                    if env is .Array(groups) {
+                        for group in groups { declared_values(group, path, late, mut values)? }
+                    } else { declared_values(env, path, late, mut values)? }
+                }
             }
             return true
         }

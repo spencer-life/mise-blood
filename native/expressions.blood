@@ -142,6 +142,7 @@ priv fn expr_atom(mut e: Expression, root: str, cwd: str, source: str, env: Chan
         "cwd" => .Some(cwd.clone())
         "config_root" => .Some(root.clone())
         "config_source" => .Some(source.clone())
+        "tools" => tool_expression(mut e, env.tool_values)?
         "env" | "vars" => {
             let name = if expr_take(mut e, '.') { expr_name(mut e)? }
                 else if expr_take(mut e, '[') {

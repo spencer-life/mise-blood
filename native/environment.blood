@@ -22,6 +22,8 @@ priv struct Changes {
     var_sources: Map<str, str> = Map.new(),
     required: Vec<EnvRequirement> = [],
     warnings: Vec<str> = [],
+    late: Vec<LateEnv> = [],
+    tool_values: Vec<ToolExpression> = [],
     // New declarative values are data, never task source or dotenv filenames.
     data_only: Set<str> = Set.new(),
 }
@@ -141,7 +143,7 @@ priv fn apply_env(mut changes: Changes, value: toml.Value, p: Project, root: str
         if e.key == "_" || e.key == "mise" {
             env_directives(mut changes, e.value, p, root, site)?
         } else if !site.source.is_empty() {
-            resolve_assignment(mut changes, e.key, env_assignment(e.value)?, false, site, p.cwd)?
+            project_assignment(mut changes, e.key, e.value, site, p.cwd)?
         } else if e.value is .Bool(false) {
             unset_env(mut changes, e.key)?
         } else {
@@ -185,6 +187,7 @@ priv fn project_env(p: Project, report_sources: bool = false, inspect_vars: bool
             let site = expression_site(layer)
             let .Table(entries) = vars else { fail invalid("expected a variables table") }
             for e in entries {
+                if e.value.get_bool("tools") == .Some(true) { fail unsupported("tools=true in [vars]") }
                 resolve_assignment(mut changes, e.key, env_assignment(e.value)?, true, site, p.cwd)?
             }
         }
@@ -253,14 +256,7 @@ priv fn activate(mut changes: Changes, tools: mbl.tools.Resolved, p: Project) ne
     if !tools.missing.is_empty() {
         fail invalid("missing local installation: ${std.text.join(tools.missing, ", ")}. Preview with miseblood install --dry-run --json")
     }
-    backend_env(mut changes, tools, p)?
-    let parts = changes.paths.clone()
-    for item in tools.paths { if !parts.contains(item) { parts.push(item.clone()) } }
-    if parts.is_empty() && changes.remove.contains("PATH") { return }
-    let existing = lookup(changes, "PATH") ?? ""
-    if !existing.is_empty() { parts.push(existing) }
-    let path = std.text.join(parts, ":")
-    assign(mut changes, "PATH", path)?
+    activate_values(mut changes, tools, p)?
 }
 
 priv fn child_env(changes: Changes) -> Vec<str> needs { std.sys.Env } {

@@ -108,15 +108,16 @@ priv fn with_environment(p: Project, cli: Cli, inherited: Option<std.sys.EnvMap>
         if !report.tools.is_empty() && !resolved.missing.is_empty() {
             fail invalid("missing local installation for the requested environment")
         }
-        backend_env(mut changes, resolved, p)?
+        activate_values(mut changes, resolved, p, true)?
         print_env(changes, report, resolved)?
         return 0
     }
+    let declared: Map<str, EnvSource> = if extended { declared_environment(changes) } else { Map.new() }
     let _ = changes.remove.remove("PATH")
-    let declared_path = changes.set.remove("PATH")
+    let _ = changes.set.remove("PATH")
     activate(mut changes, resolved, p)?
     if extended {
-        print_env_sources(changes, declared_path, resolved, p)?
+        print_env_sources(changes, declared, resolved, p)?
         return 0
     }
     if cli.verb == "env" {

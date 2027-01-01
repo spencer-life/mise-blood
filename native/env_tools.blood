@@ -1,0 +1,127 @@
+namespace mbl
+
+priv struct ToolExpression {
+    name: str,
+    version: str,
+    path: str,
+}
+
+priv struct LateEnv {
+    key: str,
+    assignment: EnvAssignment,
+    site: ExpressionSite,
+}
+
+// Only the second pass gets this context. No command, package backend or
+// executable lookup is performed to render a tool reference.
+priv fn tool_expression(mut e: Expression, tools: Vec<ToolExpression>) -> Option<str> fails { Problem } {
+    let key = if expr_take(mut e, '.') { expr_name(mut e)? }
+        else if expr_take(mut e, '[') {
+            let name = expr_string(mut e)?
+            if !expr_take(mut e, ']') { fail expr_error() }
+            name
+        } else { fail expr_error() }
+    let indexed = expr_take(mut e, '[')
+    let index: u64 = 0
+    if indexed {
+        expr_space(mut e)
+        let start = e.at
+        while e.at < e.text.len() && std.text.is_ascii_digit(e.text.byte(e.at)) { e.at += 1 }
+        index = std.num.parse_u64(e.text[start..e.at]) ?? fail expr_error()
+        if !expr_take(mut e, ']') { fail expr_error() }
+    }
+    if !expr_take(mut e, '.') { fail expr_error() }
+    let field = expr_name(mut e)?
+    let result: Option<str> = .None
+    let count: u64 = 0
+    for tool in tools {
+        if tool.name != key { continue }
+        if count == index {
+            result = match field {
+                "version" => .Some(tool.version.clone())
+                "path" => .Some(tool.path.clone())
+                _ => .None
+            }
+        }
+        count += 1
+    }
+    if count <= index || indexed != (count > 1) {
+        fail invalid("tool expression does not match the active versions")
+    }
+    result
+}
+
+priv fn project_assignment(mut changes: Changes, key: str, value: toml.Value, site: ExpressionSite, cwd: str)
+    needs { std.sys.Env } fails { Problem } {
+    let assignment = env_assignment(value)?
+    if value.get_bool("tools") == .Some(true) {
+        if !variable_name(key) { fail invalid("invalid environment key") }
+        changes.late.push(LateEnv { key: key.clone(), assignment, site: site.clone() })
+    } else { resolve_assignment(mut changes, key, assignment, false, site, cwd)? }
+}
+
+// Build the same PATH for activated commands and for tools=true expressions
+// in dotenv output. The latter prints only an explicitly assigned PATH.
+priv fn managed_path(changes: Changes, tools: mbl.tools.Resolved, inherited: Option<str>) -> Option<str> {
+    let parts = changes.paths.clone()
+    for item in tools.paths { if !parts.contains(item) { parts.push(item.clone()) } }
+    if parts.is_empty() && inherited.is_none() && changes.remove.contains("PATH") { return .None }
+    if inherited is .Some(value) && !value.is_empty() { parts.push(value.clone()) }
+    .Some(std.text.join(parts, ":"))
+}
+
+priv fn activate_values(mut changes: Changes, tools: mbl.tools.Resolved, p: Project, dotenv: bool = false)
+    needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    backend_env(mut changes, tools, p)?
+    if dotenv && changes.late.is_empty() { return }
+    let original: Option<str> = if dotenv { changes.set.remove("PATH") } else { .None }
+    let removed = dotenv && changes.remove.remove("PATH")
+    let inherited = lookup(changes, "PATH")
+    if managed_path(changes, tools, inherited) is .Some(path) { assign(mut changes, "PATH", path)? }
+    if changes.late.is_empty() { return }
+
+    let initial: Set<str> = Set.new()
+    for key in changes.set.keys_view() { let _ = initial.insert(key.clone()) }
+    changes.sources.clear()
+    for tool in tools.selected {
+        if !tool.installed { continue }
+        changes.tool_values.push(ToolExpression {
+            name: tool.name.clone(), version: tool.version.clone(), path: tool.install_path.clone(),
+        })
+    }
+    let late = std.mem.take(mut changes.late)
+    for item in late {
+        resolve_assignment(mut changes, item.key, item.assignment, false, item.site, p.cwd)?
+    }
+    check_required(mut changes, false, false, initial)?
+    changes.tool_values.clear()
+    // The shared Rust runtime must still match the already validated paths.
+    for key in tools.runtime_env.keys_view() {
+        if changes.set.lookup(key) != tools.runtime_env.lookup(key) {
+            fail unsupported("conflicting $key for shared runtime")
+        }
+    }
+    if dotenv {
+        if !changes.sources.contains("PATH") && !changes.remove.contains("PATH") {
+            let _ = changes.set.remove("PATH")
+            if original is .Some(value) { assign(mut changes, "PATH", value)? }
+            if removed { unset_env(mut changes, "PATH")? }
+        }
+    } else if managed_path(changes, tools, inherited) is .Some(path) {
+        assign(mut changes, "PATH", path)?
+    }
+    changes.sources.clear()
+}
+
+test "tool references enforce single and multiple release shapes" {
+    let releases: Vec<ToolExpression> = [ToolExpression { name: "go", version: "1.26", path: "/go" }]
+    let value = Expression { text: ".go.version" }
+    assert tool_expression(mut value, releases)? == .Some("1.26")
+    let indexed = Expression { text: ".go[0].version" }
+    assert (try tool_expression(mut indexed, releases)).is_err()
+    releases.push(ToolExpression { name: "go", version: "1.25", path: "/older" })
+    let selected = Expression { text: "['go'][1].path" }
+    assert tool_expression(mut selected, releases)? == .Some("/older")
+    let missing = Expression { text: ".go[2].path" }
+    assert (try tool_expression(mut missing, releases)).is_err()
+}

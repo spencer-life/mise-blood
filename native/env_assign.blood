@@ -32,7 +32,8 @@ priv fn env_assignment(value: toml.Value) -> EnvAssignment fails { Problem } {
                     _ => fail invalid("expected a boolean or help text for required")
                 }
             }
-            "redact" | "tools" if f.value is .Bool(false) => {}
+            "redact" if f.value is .Bool(false) => {}
+            "tools" if f.value is .Bool(_) => {}
             _ => fail unsupported("environment assignment option ${f.key}")
         }
     }
@@ -113,9 +114,11 @@ priv fn resolve_assignment(mut changes: Changes, key: str, assignment: EnvAssign
 
 // A required name can be supplied by either the caller (including an empty
 // value) or another source. Validate only after local overrides have loaded.
-priv fn check_required(mut changes: Changes, vars: bool, warn: bool = false) needs { std.sys.Env } fails { Problem } {
+priv fn check_required(mut changes: Changes, vars: bool, warn: bool = false, initial: Set<str> = Set.new())
+    needs { std.sys.Env } fails { Problem } {
     for entry in changes.required {
         let key = entry.key
+        if initial.contains(key) { continue }
         let source = if vars { changes.var_sources.lookup(key) } else { changes.sources.lookup(key) }
         if source is .Some(file) && file != entry.source { continue }
         if pristine_value(key)?.is_some() { continue }

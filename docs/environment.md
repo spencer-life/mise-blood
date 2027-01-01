@@ -67,3 +67,27 @@ Run `miseblood set` to inspect the resolved environment declarations. With a
 local `mise.toml` or `.mise.toml`, `miseblood set LABEL` prints the assignment
 as written, including any template. Protected assignments, encrypted values
 and interactive prompts remain unsupported and stop environment loading.
+
+## Read values from active tools
+
+`tools = true` resolves an entry after ordinary environment values and tool
+activation. This makes tool paths, versions and backend variables available
+without starting a tool.
+
+```toml
+[tools]
+go = "1.26.0"
+node = ["24.1.0", "22.1.0"]
+
+[env]
+GO_BIN = { default = "$GOROOT/bin", tools = true }
+GO_VERSION = { value = "{{ tools.go.version }}", tools = true }
+OLDER_NODE = { value = "{{ tools.node[1].path }}", tools = true }
+```
+
+Use a zero-based index for a tool with multiple releases. A single release
+needs no index. Use quotes for backend names, as in
+`{{ tools['npm:prettier'].version }}`. Only path and version metadata are
+available. These expressions cannot start subprocesses. An extended report
+shows the first-pass assignment when a later tool-dependent entry replaces
+one and omits the source for a new tool-dependent value.

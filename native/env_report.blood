@@ -68,14 +68,22 @@ priv struct EnvSource {
 // This command reports the configured sources, not just the applied delta.
 // For example, an explicit PATH is reported verbatim, and backend declarations
 // are listed even when configuration overrides or removes their defaults.
-priv fn print_env_sources(changes: Changes, declared_path: Option<str>, tools: mbl.tools.Resolved, p: Project)
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+priv fn declared_environment(changes: Changes) -> Map<str, EnvSource> {
     let values: Map<str, EnvSource> = Map.new()
     for name in changes.set.keys_view() {
         let value = changes.set.lookup(name) ?? continue
-        let source = changes.sources.lookup(name)
-        if name == "PATH" && declared_path is .Some(raw) { value = raw.clone() }
-        values.insert(name.clone(), EnvSource { source, value })
+        values.insert(name.clone(), EnvSource { source: changes.sources.lookup(name), value })
+    }
+    values
+}
+
+priv fn print_env_sources(changes: Changes, declared: Map<str, EnvSource>, tools: mbl.tools.Resolved, p: Project)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let values = declared.clone()
+    for name in changes.set.keys_view() {
+        if values.contains(name) { continue }
+        let value = changes.set.lookup(name) ?? continue
+        values.insert(name.clone(), EnvSource { value })
     }
     for tool in tools.selected {
         let defaults = Changes {}

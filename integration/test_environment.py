@@ -235,3 +235,83 @@ SUMMARY = { value = "{{vars['build-name']}}/{{vars.CHANNEL}}:$HTTP_PORT" }
                 self.config.write_text(f"[env]\nKEY={value}\n")
                 self.call("env", "--json", KEY="present", status=1)
                 self.call("exec", "--", "touch", "unexpected", KEY="present", status=1)
+
+    def test_tools_assignments_see_the_resolved_environment_on_the_second_pass(self):
+        go = self.tool("go", "1.26.0")
+        node = self.tool("node", "24.1.0")
+        other = self.tool("node", "22.1.0")
+        self.config.write_text("""[tools]
+go="1.26.0"
+node=["24.1.0", "22.1.0"]
+
+[[env]]
+_.path=["local"]
+PREFIX={value="$EARLY/$GOROOT", tools=true}
+GO_BIN={default="$GOROOT/bin", tools=true}
+GO_VERSION={value="{{ tools.go.version }}", tools=true}
+NODE_ONE={value="{{ tools.node[0].version }}", tools=true}
+NODE_TWO={value="{{ tools['node'][1].path }}", tools=true}
+REMOVED={value=false, tools=true}
+LATE_PATH={value="$PATH", tools=true}
+GOROOT={required=true, tools=true}
+OVERLAP={value="$GO_BIN", tools=true}
+[[env]]
+EARLY="ready"
+OVERLAP="before"
+REMOVED="gone"
+[tasks.demo]
+run="printenv NODE_ONE GO_BIN"
+""")
+        result = self.compare("env", "--json")
+        self.assertEqual(result["GO_BIN"], str(go))
+        self.assertEqual(result["GO_VERSION"], "1.26.0")
+        self.assertEqual(result["NODE_ONE"], node.parent.name)
+        self.assertEqual(result["NODE_TWO"], str(other.parent))
+        self.assertEqual(result["LATE_PATH"], result["PATH"])
+        self.assertNotIn("REMOVED", result)
+        self.assertEqual(result["OVERLAP"], str(go))
+        sources = self.compare("env", "--json-extended")
+        self.assertEqual(sources["OVERLAP"]["value"], "before")
+        self.assertEqual(sources["REMOVED"]["value"], "gone")
+        self.assertNotIn("source", sources["NODE_TWO"])
+        self.compare("env", "-D")
+        self.compare("set", "OVERLAP")
+        self.compare("set")
+        self.compare("exec", "--", "printenv", "GO_BIN", "OVERLAP", "NODE_TWO")
+        self.compare("run", "-q", "demo")
+
+    def test_tool_expressions_use_explicit_backend_names_and_enforce_shape(self):
+        for backend, directory in [
+            ("npm:prettier", "npm-prettier"),
+            ("pipx:black", "pipx-black"),
+            ("cargo:ripgrep", "cargo-ripgrep"),
+        ]:
+            with self.subTest(backend=backend):
+                tool = self.tool(directory, "1.2.3")
+                self.config.write_text(
+                    f'[tools]\n"{backend}"="1.2.3"\n[env]\n'
+                    f"ROOT={{value=\"{{{{tools['{backend}'].path}}}}\",tools=true}}\n"
+                )
+                self.assertEqual(self.compare("env", "-J")["ROOT"], str(tool.parent))
+                self.compare("env", "--paths")
+                self.compare("set")
+        self.tool("node", "24.1.0")
+        for expr in (
+            "tools.node[0].version",
+            "tools.node[99].path",
+            "tools.node[env.INDEX].path",
+            "tools.absent.path",
+            "tools.node.install_path",
+            "exec(command='touch unexpected')",
+        ):
+            with self.subTest(expr=expr):
+                self.config.write_text(
+                    '[tools]\nnode="24.1.0"\n[env]\n'
+                    f'VALUE={{value="{{{{{expr}}}}}",tools=true}}\n'
+                )
+                self.call("env", "-J", status=1)
+                self.call("exec", "--", "touch", "unexpected", status=1)
+        self.config.write_text(
+            '[tools]\nnode="24.1.0"\n[env]\nVALUE="{{ tools.node.version }}"\n'
+        )
+        self.compare("env", "-J", status=1)
