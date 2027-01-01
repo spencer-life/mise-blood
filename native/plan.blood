@@ -10,6 +10,9 @@ priv struct Call {
     overrides: Map<str, str> = Map.new(),
     owner: Option<u64> = .None,
     stage: u64 = 0,
+    post: bool = false,
+    triggers: Vec<u64> = [],
+    required: Vec<u64> = [],
 }
 
 priv struct Plan {
@@ -17,6 +20,7 @@ priv struct Plan {
     indices: std.SecureMap<str, u64>,
     roots: Vec<u64> = [],
     order: Vec<u64> = [],
+    edges: Vec<(u64, u64)> = [],
 }
 
 priv fn requests(rest: Vec<str>) -> Vec<Call> fails { Problem } {
@@ -80,9 +84,9 @@ priv fn expand_names(b: Book, pattern: str) -> Vec<str> from {} fails { Problem 
     fail invalid("unknown task: $pattern")
 }
 
-priv fn call_key(name: str, args: Vec<str>, overrides: Map<str, str>) -> str {
-    if args.is_empty() && overrides.is_empty() { return name.clone() }
-    let key = "$name\0${std.json.encode(args)}"
+priv fn call_key(name: str, args: Vec<str>, overrides: Map<str, str>, post: bool = false) -> str {
+    if !post && args.is_empty() && overrides.is_empty() { return name.clone() }
+    let key = if post { "$name\0post\0${std.json.encode(args)}" } else { "$name\0${std.json.encode(args)}" }
     if !overrides.is_empty() {
         let keys = overrides.keys()
         keys.sort()
@@ -93,24 +97,53 @@ priv fn call_key(name: str, args: Vec<str>, overrides: Map<str, str>) -> str {
     key
 }
 
-priv fn add_call(mut plan: Plan, name: str, args: Vec<str>, overrides: Map<str, str> = Map.new()) -> u64 {
-    let key = call_key(name, args, overrides)
+priv fn add_call(mut plan: Plan, name: str, args: Vec<str>, overrides: Map<str, str> = Map.new(), post: bool = false) -> u64 {
+    let key = call_key(name, args, overrides, post)
     if plan.indices.get_cloned(key) is .Some(id) { return id }
     let id = plan.calls.len()
-    plan.calls.push(Call { name: name.clone(), args: args.clone(), overrides: overrides.clone() })
+    plan.calls.push(Call { name: name.clone(), args: args.clone(), overrides: overrides.clone(), post })
     plan.indices.insert(key, id)
     id
 }
 
 priv fn edge(mut plan: Plan, id: u64, prereq: u64) {
-    if !plan.calls[id].deps.contains(prereq) { plan.calls[id].deps.push(prereq) }
+    if plan.calls[id].deps.contains(prereq) { return }
+    plan.calls[id].deps.push(prereq)
+    plan.edges.push((id, prereq))
 }
 
 priv fn dependency(mut plan: Plan, b: Book, id: u64, spec: Dependency, post: bool) fails { Problem } {
     for name in dependency_names(b, spec)? {
         if name == plan.calls[id].name && !spec.tag.is_empty() { continue }
-        let dep = add_call(mut plan, name, spec.args, spec.env)
-        if post { edge(mut plan, dep, id) } else { edge(mut plan, id, dep) }
+        let phase = post || plan.calls[id].post
+        let dep = add_call(mut plan, name, spec.args, spec.env, phase)
+        if post {
+            if !plan.calls[dep].triggers.contains(id) { plan.calls[dep].triggers.push(id) }
+        } else {
+            edge(mut plan, id, dep)
+            if !plan.calls[id].required.contains(dep) { plan.calls[id].required.push(dep) }
+        }
+    }
+}
+
+// An entire post subtree starts after its trigger. Install these barriers
+// after discovery so shared cleanup waits for each of its parents.
+priv fn post_barriers(mut plan: Plan) {
+    let queue: Vec<(u64, u64)> = []
+    for id in 0..plan.calls.len() {
+        for parent in plan.calls[id].triggers { queue.push((id, parent)) }
+    }
+    let i: u64 = 0
+    while i < queue.len() {
+        let (id, parent) = queue[i]
+        edge(mut plan, id, parent)
+        let prerequisites = plan.calls[id].required.clone()
+        for dep in prerequisites {
+            if dep == parent || !plan.calls[dep].post || plan.calls[dep].triggers.contains(parent) { continue }
+            plan.calls[dep].triggers.push(parent)
+            queue.push((dep, parent))
+        }
+        i += 1
     }
 }
 
@@ -147,14 +180,17 @@ priv fn build_plan(p: Project, b: Book, requested: Vec<Call>, skip_deps: bool, v
     if !skip_deps {
         let env: Option<Changes> = .None
         // Grow a work list instead of recursing into an unbounded task graph.
-        let i: u64 = 0
-        while i < plan.calls.len() {
+        let stack = plan.roots.clone()
+        while !stack.is_empty() {
+            let i = stack.pop() ?? break
+            let start = plan.calls.len()
             let .Some(t) = b.tasks.get_view(plan.calls[i].name) else { fail invalid("missing task") }
             for spec in t.depends { dependency(mut plan, b, i, rendered_dependency(spec, t, p, mut env)?, false)? }
             for spec in t.post { dependency(mut plan, b, i, rendered_dependency(spec, t, p, mut env)?, true)? }
             if validating && !t.entries.is_empty() { validation_edges(mut plan, b, t, i)? }
-            i += 1
+            for k in start..plan.calls.len() { stack.push(k) }
         }
+        post_barriers(mut plan)
         // A wait_for only orders jobs already selected by another edge.
         for id in 0..plan.calls.len() {
             let .Some(t) = b.tasks.get_view(plan.calls[id].name) else { continue }
@@ -163,13 +199,18 @@ priv fn build_plan(p: Project, b: Book, requested: Vec<Call>, skip_deps: bool, v
                 let names = dependency_names(b, spec)?
                 // An unqualified wait applies to every selected invocation.
                 // An explicit argument list only matches that invocation.
+                let same: Vec<u64> = []
+                let other: Vec<u64> = []
+                let waiting = plan.calls[id].post
                 for dep in 0..plan.calls.len() {
                     if !names.contains(plan.calls[dep].name) { continue }
                     if id == dep && !spec.tag.is_empty() { continue }
                     if !spec.args.is_empty() && plan.calls[dep].args != spec.args { continue }
                     if !spec.env.is_empty() && plan.calls[dep].overrides != spec.env { continue }
-                    edge(mut plan, id, dep)
+                    if plan.calls[dep].post == waiting { same.push(dep) } else { other.push(dep) }
                 }
+                let matched = if same.is_empty() { other } else { same }
+                for dep in matched { edge(mut plan, id, dep) }
             }
         }
     }
@@ -184,7 +225,7 @@ priv fn plan_tasks(p: Project, b: Book, requested: Vec<Call>, skip_deps: bool) -
     plan
 }
 
-priv fn graph_output(plan: Plan, dot: bool) -> str {
+priv fn graph_output(plan: Plan, dot: bool, compact: bool) -> str fails { Problem } {
     let text: str = ""
     if dot {
         text.push("digraph {\n")
@@ -192,9 +233,7 @@ priv fn graph_output(plan: Plan, dot: bool) -> str {
             let label = std.text.escape_term_hazards(plan.calls[i].name)
             text.push("    $i [ label = ${std.json.encode(label)}]\n")
         }
-        for i in 0..plan.calls.len() {
-            for dep in plan.calls[i].deps { text.push("    $i -> $dep [ ]\n") }
-        }
+        for (i, dep) in plan.edges { text.push("    $i -> $dep [ ]\n") }
         text.push("}\n\n")
     } else {
         let stack: Vec<(u64, str, str)> = []
@@ -204,8 +243,13 @@ priv fn graph_output(plan: Plan, dot: bool) -> str {
             while !stack.is_empty() {
                 let (id, prefix, mark) = stack.pop() ?? break
                 let call = plan.calls[id]
-                text.push("$prefix$mark${std.text.escape_term_hazards(call.name)}\n")
-                if !seen.insert(id) { continue }
+                if text.len() > 16 * 1024 * 1024 { fail invalid("dependency tree exceeds 16 MiB. Use --compact or --dot") }
+                text.push("$prefix$mark${std.text.escape_term_hazards(call.name)}")
+                if compact && !seen.insert(id) && !mark.is_empty() {
+                    text.push(" (already shown)\n")
+                    continue
+                }
+                text.push("\n")
                 let more = match mark { "" => "", "└── " => "    ", _ => "│   " }
                 for i in 0..call.deps.len() {
                     let branch = if i == 0 { "└── " } else { "├── " }
@@ -220,22 +264,30 @@ priv fn graph_output(plan: Plan, dot: bool) -> str {
 priv fn show_dependencies(p: Project, b: Book, args: Vec<str>) needs { std.sys.Stdio, std.sys.Random, std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let roots: Vec<Call> = []
     for i in 1..args.len() {
-        if args[i] == "--dot" { continue }
+        if args[i] == "--dot" || args[i] == "--compact" || args[i] == "--hidden" { continue }
         if args[i].starts_with("-") { fail unsupported("tasks ${args[0]} ${args[i]}") }
         // Inspect one named root. Dependencies still expand to all siblings.
-        roots.push(Call { name: canonical_name(b, args[i]) })
+        let targets = expand_names(b, args[i])?
+        roots.push(Call { name: targets[0].clone() })
     }
     if roots.is_empty() {
         let names = b.tasks.keys()
         names.sort()
-        for name in names { roots.push(Call { name: name.clone() }) }
+        for name in names {
+            let .Some(t) = b.tasks.get_view(name) else { continue }
+            if t.hidden && !args.contains("--hidden") { continue }
+            roots.push(Call { name: name.clone() })
+        }
     }
     let plan = plan_tasks(p, b, roots, false)?
     for i in 0..plan.calls.len() {
         let .Some(t) = b.tasks.get_view(plan.calls[i].name) else { continue }
-        plan.calls[i].name = task_label(t)
+        if plan.calls[i].post {
+            plan.calls[i].name = "${task_label(t)} (post)"
+            plan.roots.push(i)
+        } else { plan.calls[i].name = task_label(t) }
     }
-    output(graph_output(plan, args.contains("--dot")))?
+    output(graph_output(plan, args.contains("--dot"), args.contains("--compact"))?)?
 }
 
 test "multiple roots retain their own arguments" {

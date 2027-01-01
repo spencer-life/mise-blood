@@ -14,6 +14,10 @@ pub struct Job {
     /// The stable task identity can differ from the displayed label.
     pub history_key: str = "",
     pub deps: Vec<u64> = [],
+    /// Parent completion barriers and ordinary task dependencies are both
+    /// in deps, but have different behavior during failure cleanup.
+    pub triggers: Vec<u64> = [],
+    pub required: Vec<u64> = [],
     pub stages: Vec<Stage> = [],
     pub commands: Vec<std.sys.Command> = [],
     pub scripts: Map<u64, Script> = Map.new(),
@@ -54,6 +58,10 @@ priv struct Schedule {
     priv owner: Vec<Option<u64>>,
     priv stage: Vec<u64>,
     priv waiting: Vec<u64>,
+    priv started: Vec<bool>,
+    priv succeeded: Vec<bool>,
+    priv cleanup: Vec<bool>,
+    priv failed_child: Vec<bool>,
     priv changed: Vec<bool>,
 }
 
@@ -68,6 +76,10 @@ priv fn schedule(jobs: Vec<Job>) -> Option<Schedule> {
         owner: Vec.filled(n, .None),
         stage: Vec.filled(n, 0),
         waiting: Vec.filled(n, 0),
+        started: Vec.filled(n, false),
+        succeeded: Vec.filled(n, false),
+        cleanup: Vec.filled(n, false),
+        failed_child: Vec.filled(n, false),
         changed: Vec.filled(n, false),
     }
     // A stage is an independent subgraph. It may only depend on its own
@@ -88,14 +100,20 @@ priv fn schedule(jobs: Vec<Job>) -> Option<Schedule> {
             if d >= i || gate[i] != gate[d] { return .None }
             plan.dependents[d].push(i)
         }
+        for d in jobs[i].triggers { if !jobs[i].deps.contains(d) { return .None } }
+        for d in jobs[i].required { if !jobs[i].deps.contains(d) { return .None } }
+        plan.cleanup[i] = !jobs[i].triggers.is_empty()
+        if plan.owner[i] is .Some(parent) && plan.cleanup[parent] { plan.cleanup[i] = true }
         plan.pending[i] = jobs[i].deps.len()
         if plan.pending[i] == 0 && plan.owner[i].is_none() { plan.ready.push(std.Reverse.new(i)) }
     }
     .Some(plan)
 }
 
-priv fn finish(mut plan: Schedule, id: u64, ran: bool) {
+priv fn finish(mut plan: Schedule, id: u64, ran: bool, success: bool = true) {
+    plan.succeeded[id] = success
     if plan.owner[id] is .Some(parent) {
+        if !success { plan.failed_child[parent] = true }
         plan.waiting[parent] -= 1
         if plan.waiting[parent] == 0 { plan.ready.push(std.Reverse.new(parent)) }
     }
@@ -262,6 +280,12 @@ priv fn execute(
                 return 1
             }
             let id = slot.value
+            if code != 0 && !opts.continue_on_error && !owes_cleanup(jobs[id], plan, id) {
+                if plan.failed_child[id] { observe_end(mut records, id, .Failed, .Some(code)) }
+                else { observe_end(mut records, id, .Cancelled, .None) }
+                finish(mut plan, id, false, false)
+                continue
+            }
             let step = plan.step[id]
             let verbose = !(opts.quiet || opts.silent || jobs[id].quiet || jobs[id].silent)
             let first = step == 0 && plan.stage[id] == 0
@@ -278,6 +302,7 @@ priv fn execute(
                 finish(mut plan, id, false)
                 continue
             }
+            plan.started[id] = true
             if opts.timings && first { starts[id] = std.sys.Clock.now() }
             // A stage never consumes a process slot. This also works with
             // one job, recursive groups and a condition before the first child.
@@ -319,9 +344,9 @@ priv fn execute(
                 e => {
                     let rc = failure(jobs[id].name, e)
                     observe_end(mut records, id, .Failed, .Some(rc))
-                    if !opts.continue_on_error { return rc }
+                    if !opts.continue_on_error { stop_ordinary(mut plan, mut active, mut records) }
                     if code == 0 { code = rc }
-                    finish(mut plan, id, true)
+                    finish(mut plan, id, true, false)
                     continue
                 }
             }
@@ -362,6 +387,7 @@ priv fn execute(
                         std.sys.Stdio.eprintln("[${jobs[id].name}] skip_if condition met, skipping")
                     }
                     observe_end(mut records, id, .Skipped, .None)
+                    plan.started[id] = false
                     finish(mut plan, id, false)
                 } else if jobs[id].commands.len() > 1 || !jobs[id].stages.is_empty() {
                     plan.step[id] += 1
@@ -375,7 +401,7 @@ priv fn execute(
         if rc != 0 {
             observe_end(mut records, id, .Failed, .Some(rc))
             std.sys.Stdio.eprintln("[${jobs[id].name}] ERROR task failed")
-            if !opts.continue_on_error { return rc }
+            if !opts.continue_on_error { stop_ordinary(mut plan, mut active, mut records) }
             if code == 0 { code = rc }
         }
         plan.step[id] += 1
@@ -386,7 +412,7 @@ priv fn execute(
             if opts.timings && rc == 0 {
                 std.sys.Stdio.eprintln("[${jobs[id].name}] Finished in ${elapsed(starts[id])}")
             }
-            finish(mut plan, id, true)
+            finish(mut plan, id, true, rc == 0)
         }
     }
     code

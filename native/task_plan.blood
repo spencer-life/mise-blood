@@ -19,6 +19,8 @@ priv struct PlannedTask {
     argument_count: u64,
     depends_on: Vec<u64>,
     configured_skip: bool,
+    @std.Json(omit_empty)
+    phase: Option<str> = .None,
     checks: Vec<str> = [],
     @std.Json(omit_empty)
     steps: Vec<PlannedStep> = [],
@@ -69,6 +71,7 @@ priv fn describe_plan(b: Book, ready: PreparedTasks, force: bool) -> PlanReport 
         let row = PlannedTask {
             id, name: call.name.clone(), kind, argument_count: call.args.len(),
             depends_on: call.deps.clone(), configured_skip: job.skip,
+            phase: if call.post { .Some("post") } else { .None },
             steps: describe_steps(task, job, ids)?,
         }
         // At runtime, changed dependencies can bypass a freshness check,

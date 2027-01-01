@@ -28,10 +28,11 @@ test "task terminal keeps escaped name collisions distinct and bounds padding" {
 test "task terminal graph quotes escaped labels and retains tree branches" {
     provide { std.sys.Random.Fixed } {
         let p = Plan { indices: std.SecureMap.new()?, roots: [0] }
-        p.calls.push(Call { name: "parent", deps: [1] })
+        p.calls.push(Call { name: "parent" })
         p.calls.push(Call { name: "test\"\u{1b}[0m\u{009b}" })
-        assert graph_output(p, false) == "parent\n└── test\"\\x1b[0m\\u{009b}\n"
-        let dot = graph_output(p, true)
+        edge(mut p, 0, 1)
+        assert graph_output(p, false, false)? == "parent\n└── test\"\\x1b[0m\\u{009b}\n"
+        let dot = graph_output(p, true, false)?
         assert dot.contains("1 [ label = \"test\\\"\\\\x1b[0m\\\\u{009b}\"]")
         assert dot.contains("0 -> 1 [ ]")
     }

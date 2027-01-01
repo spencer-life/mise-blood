@@ -72,7 +72,7 @@ priv fn prerequisites(plan: Plan, owner: u64) -> Set<str> {
     while !pending.is_empty() {
         let i = pending.pop() ?? break
         let call = plan.calls[i]
-        if !done.insert(call_key(call.name, call.args, call.overrides)) { continue }
+        if !done.insert(call_key(call.name, call.args, call.overrides, call.post)) { continue }
         for dep in call.deps { pending.push(dep) }
     }
     done
@@ -87,7 +87,7 @@ priv fn append_group(
     let mapped: Map<u64, u64> = Map.new()
     for i in child.order {
         let call = child.calls[i]
-        let key = call_key(call.name, call.args, call.overrides)
+        let key = call_key(call.name, call.args, call.overrides, call.post)
         if !done.insert(key) { continue }
         let cursor: Option<u64> = .Some(owner)
         while cursor is .Some(parent) {
@@ -97,10 +97,16 @@ priv fn append_group(
         if plan.calls.len() >= 100000 { fail invalid("too many nested tasks") }
         let next = Call {
             name: call.name.clone(), args: call.args.clone(), overrides: call.overrides.clone(),
-            owner: .Some(owner), stage,
+            owner: .Some(owner), stage, post: call.post,
         }
         for dep in call.deps {
             if mapped.get_cloned(dep) is .Some(new_id) { next.deps.push(new_id) }
+        }
+        for dep in call.required {
+            if mapped.get_cloned(dep) is .Some(new_id) { next.required.push(new_id) }
+        }
+        for dep in call.triggers {
+            if mapped.get_cloned(dep) is .Some(new_id) { next.triggers.push(new_id) }
         }
         let id = plan.calls.len()
         mapped.insert(i, id)

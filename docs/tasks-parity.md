@@ -112,3 +112,16 @@ even when those entries do not appear under `tasks deps`.
 Use `run -n --json NAME` as a separate execution preview. Validation reports may contain
 paths, task names and configuration values. The [validation tests](../integration/test_task_validation.py)
 compare human-readable and JSON output in isolated projects.
+
+## Inspect dependencies and cleanup
+
+`miseblood tasks deps NAME` prints the full dependency tree, including each occurrence
+of a shared branch. Use `--compact` to collapse repeated branches, `--dot` for Graphviz
+or `--hidden` to include hidden tasks as roots when listing all trees. A declared
+`depends_post` creates a separate occurrence marked `(post)`. Its ordinary prerequisites
+also wait for the triggering task to finish, even if those same tasks ran earlier.
+
+On a command failure, the scheduler stops unrelated processes and runs cleanup for
+parents that started. A cleanup task still needs successful prerequisites. The first
+failure sets the exit code. A run-wide timeout or an interrupt stops the entire run.
+See the [cleanup tests](../integration/test_task_cleanup.py) for examples.

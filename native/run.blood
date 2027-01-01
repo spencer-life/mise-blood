@@ -266,6 +266,8 @@ priv fn prepare_tasks(p: Project, cli: Cli, b: Book, requested: Vec<Call>) -> Pr
             }
         }
         for dep in call.deps { job.deps.push(positions[dep]) }
+        for trigger in call.triggers { job.triggers.push(positions[trigger]) }
+        for dep in call.required { job.required.push(positions[dep]) }
         let position = jobs.len()
         positions[index] = position
         if call.owner is .Some(owner) {
