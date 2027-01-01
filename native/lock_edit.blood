@@ -73,6 +73,15 @@ priv fn update_assets(u: LockUpdate) -> Vec<mbl.tools.LockAsset> fails { Problem
     assets
 }
 
+priv fn lock_fields(u: LockUpdate, item: mbl.tools.LockAsset) -> Vec<(str, str)> {
+    let fields: Vec<(str, str)> = [("checksum", "sha256:${item.release.sha256}"), ("url", item.release.url.clone())]
+    if mbl.tools.reviewed_asset(u.backend, u.version, item.platform) is .Some(proof) {
+        fields.push(("url_api", proof.api.clone()))
+        if !proof.provenance.is_empty() { fields.push(("provenance", proof.provenance.clone())) }
+    }
+    fields
+}
+
 priv fn append_release(text: str, u: LockUpdate, bound: bool, assets: Vec<mbl.tools.LockAsset>) -> str {
     let key = lock_key(u.name)
     let content = "[[tools.$key]]\nversion = ${toml.format_toml_string(u.version)}\n"
@@ -80,8 +89,9 @@ priv fn append_release(text: str, u: LockUpdate, bound: bool, assets: Vec<mbl.to
     if bound { content.push("specifiers = [${toml.format_toml_string(u.requested)}]\n") }
     for item in assets {
         content.push("\n[tools.$key.\"platforms.${item.platform}\"]\n")
-        content.push("checksum = \"sha256:${item.release.sha256}\"\n")
-        content.push("url = ${toml.format_toml_string(item.release.url)}\n")
+        for (field, value) in lock_fields(u, item) {
+            content.push("$field = ${toml.format_toml_string(value)}\n")
+        }
     }
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" }
     let result = text.clone()
@@ -93,17 +103,17 @@ priv fn append_release(text: str, u: LockUpdate, bound: bool, assets: Vec<mbl.to
 
 // Version changes must refresh every previously locked platform. Refuse
 // unknown metadata whose meaning might depend on the old version.
-priv fn replaceable_row(row: toml.Value, name: str, assets: Vec<mbl.tools.LockAsset>) -> bool {
+priv fn replaceable_row(row: toml.Value, u: LockUpdate, assets: Vec<mbl.tools.LockAsset>) -> bool {
     let keys = assets.map { item => item.platform.clone() }
     let .Table(fields) = row else { return false }
     for field in fields {
         match field.key {
             "backend" | "version" | "specifiers" => {}
-            "unsupported_platforms" if name == "node" || name == "deno" => {
+            "unsupported_platforms" => {
                 let .Array(excluded) = field.value else { return false }
                 for item in excluded {
                     let .Str(key) = item else { return false }
-                    if !implicit_exclusion(name, key, LockOptions {}) || keys.contains(key) { return false }
+                    if !implicit_exclusion(u.name, key, LockOptions {}) || keys.contains(key) { return false }
                 }
             }
             _ if field.key.starts_with("platforms.") && keys.contains(field.key[10..]) => {}
@@ -118,7 +128,14 @@ priv fn replaceable_row(row: toml.Value, name: str, assets: Vec<mbl.tools.LockAs
         let entry = lock_platform(row, key) ?? return false
         let .Some(asset) = entry else { continue }
         let .Table(data) = asset else { return false }
-        for item in data { if item.key != "url" && item.key != "checksum" { return false } }
+        let proof = mbl.tools.reviewed_asset(u.backend, u.version, key)
+        for item in data {
+            if item.key == "url" || item.key == "checksum" { continue }
+            if item.key == "url_api" && proof.is_some() && mbl.tools.lock_metadata_issue(asset).is_empty() { continue }
+            if item.key == "provenance" && proof is .Some(next) && !next.provenance.is_empty() &&
+                asset.get_str("provenance") == .Some(next.provenance.clone()) { continue }
+            return false
+        }
     }
     true
 }
@@ -152,7 +169,7 @@ priv fn edit_release(text: str, u: LockUpdate) -> str fails { Problem } {
     if !old.backend.is_empty() && old.backend != u.backend { fail invalid("locked backend differs from the release source") }
     let row = lock_row(doc, u.name, index)?
     let replacing = old.version != u.version
-    if replacing && (!replaceable_row(row, u.name, assets) || old.specs.len() > 1) {
+    if replacing && (!replaceable_row(row, u, assets) || old.specs.len() > 1) {
         fail invalid("cannot replace a release with shared requests, other platforms or version-specific metadata")
     }
     let target = "tools.${lock_key(u.name)}[$index]"
@@ -177,7 +194,7 @@ priv fn edit_release(text: str, u: LockUpdate) -> str fails { Problem } {
         let sub = if row.get("platforms") is .Some(nested) && nested.get(key).is_some() {
             "$target.platforms.$key"
         } else { "$target.\"platforms.$key\"" }
-        for (field, value) in [("checksum", "sha256:${item.release.sha256}"), ("url", item.release.url.clone())] {
+        for (field, value) in lock_fields(u, item) {
             if asset.get(field).is_some() {
                 let existing = asset.get_str(field) ?? fail invalid("malformed locked URL or checksum")
                 if existing == value { continue }
@@ -209,9 +226,10 @@ pub fn updated_lock(text: str, updates: Vec<LockUpdate>) -> str fails { Problem 
         let row = lock_row(doc, update.name, index)?
         for item in update_assets(update)? {
             let asset = lock_platform(row, item.platform)? ?? fail invalid("edited lockfile lost a platform")
-            if asset.get_str("url") != .Some(item.release.url.clone()) ||
-                asset.get_str("checksum") != .Some("sha256:${item.release.sha256}") ||
-                (item.platform == "linux-x64" && !pin.release.reason.is_empty()) {
+            for (field, expected) in lock_fields(update, item) {
+                if asset.get_str(field) != .Some(expected.clone()) { fail invalid("lockfile release metadata mismatch") }
+            }
+            if item.platform == "linux-x64" && !pin.release.reason.is_empty() {
                 fail invalid("edited lockfile did not resolve to the verified release")
             }
         }

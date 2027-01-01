@@ -24,7 +24,15 @@ priv fn check_lock_policy(p: Project, o: LockOptions)
 priv fn complete_platform(name: str, pin: mbl.tools.Pin, row: toml.Value, key: str) -> bool fails { Problem } {
     let .Some(asset) = lock_platform(row, key)? else { return false }
     if asset.get("url").is_none() || asset.get("checksum").is_none() { return false }
-    if !mbl.tools.direct_tool(name) || (!pin.backend.is_empty() && pin.backend != "core:$name") { return true }
+    if !mbl.tools.direct_tool(name) {
+        if mbl.tools.reviewed_asset(pin.backend, pin.version, key) is .Some(reviewed) &&
+            asset.get_str("url") == .Some(reviewed.url.clone()) &&
+            asset.get_str("checksum") != .Some("sha256:${reviewed.sha256}") {
+            fail invalid("checksum conflicts with the reviewed public release")
+        }
+        return true
+    }
+    if !pin.backend.is_empty() && pin.backend != "core:$name" { return true }
     if key == "linux-x64" {
         let version = mbl.tools.Version { name: name.clone(), version: pin.version.clone(), backend: "core:$name",
             install_path: "", installed: false }
@@ -66,25 +74,28 @@ priv fn lock_resolution(p: Project, o: LockOptions, target: LockTarget, req: Loc
         if missing.is_empty() { return .None }
         platforms = missing
     }
-    if !mbl.tools.direct_tool(name) { fail invalid("no reviewed direct release source for $name") }
+    let backend = mbl.tools.lock_backend(name) ?? fail invalid("no reviewed release source for $name")
     if platforms.is_empty() { fail invalid("no compatible platform for the selected release source") }
     for key in platforms {
         if !mbl.tools.lock_platform_supported(name, key) { fail invalid("no reviewed $name release for $key") }
     }
-    if slot is .Some(i) && !pins[i].backend.is_empty() && pins[i].backend != "core:$name" {
+    if slot is .Some(i) && !pins[i].backend.is_empty() && pins[i].backend != backend {
         fail invalid("configured backend differs from the verified release source")
     }
     let prefix = update_prefix(req.spec)?
     if prefix != "latest" && !mbl.tools.stable_selector(prefix) { fail invalid("unsupported lockfile request") }
     let policy = release_policy(p, name, o.offline)?
     if !policy.mirror || (policy.prerelease && resolve) { fail invalid("cannot use this public release policy") }
-    if policy.offline && (resolve || name != "python") {
+    if policy.offline && (resolve || (name != "python" && !mbl.tools.reviewed_release(backend, version))) {
         fail invalid("offline, no verified metadata for $name@${req.spec}")
     }
     let _ = release_cutoff(policy.age, std.sys.Clock.wall().ns)?
     if !resolve && !mbl.tools.stable_triple(version) { fail invalid("expected a stable release") }
     if !resolve && name == "python" && mbl.tools.python_build(version).is_none() {
         fail invalid("no reviewed CPython build for $version")
+    }
+    if !resolve && !mbl.tools.direct_tool(name) && !mbl.tools.reviewed_release(backend, version) {
+        fail invalid("no reviewed GitHub archive for $name@$version")
     }
     // A changed scalar configuration can outlive its old lock binding.
     // Reuse that slot only if this tool has exactly one previous and one
@@ -105,9 +116,10 @@ priv fn resolve_lock_updates(p: Project, o: LockOptions, planned: Vec<LockResolu
     for work in planned {
         let name = work.name.clone()
         let version = work.version.clone()
+        let backend = mbl.tools.lock_backend(name) ?? fail invalid("missing release source")
         if work.resolve {
-            let tool = mbl.registry.lookup(name) ?? fail invalid("missing public versions feed")
-            if (tool.backends.get(0) ?? "") != "core:$name" { fail invalid("different public release source") }
+            let tool = mbl.tools.lock_feed(name) ?? fail invalid("missing public versions feed")
+            if (tool.backends.get(0) ?? "") != backend { fail invalid("different public release source") }
             if !feeds.contains(name) {
                 feeds.insert(name.clone(), list_releases(p, tool, o.offline, o.age, false, false)?)
             }
@@ -125,7 +137,7 @@ priv fn resolve_lock_updates(p: Project, o: LockOptions, planned: Vec<LockResolu
         let records = assets.get_view(id) ?? fail invalid("missing verified release")
         if records.is_empty() { fail invalid("no verified assets") }
         updates.push(LockUpdate { name: name.clone(), requested: work.requested.clone(), previous: work.previous.clone(),
-            version, backend: "core:$name", release: records[0].release.clone(), platform: records[0].platform.clone(),
+            version, backend, release: records[0].release.clone(), platform: records[0].platform.clone(),
             additional: records.slice(1, records.len()) })
     }
     updates

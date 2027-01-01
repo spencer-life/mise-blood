@@ -222,6 +222,7 @@ priv fn generation_platforms(doc: toml.Value, o: LockOptions, requests: Vec<Lock
 }
 
 priv fn implicit_exclusion(name: str, key: str, o: LockOptions) -> bool {
-    if !o.platforms.is_empty() || !o.configured.is_empty() || (name != "node" && name != "deno") { return false }
+    if !o.platforms.is_empty() || !o.configured.is_empty() { return false }
+    if name != "node" && name != "deno" { return mbl.tools.catalog_excluded(name, key) }
     key == "linux-arm64-musl" || key == "linux-x64-musl" || key == "linux-x64-musl-baseline"
 }

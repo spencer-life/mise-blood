@@ -1,0 +1,110 @@
+namespace mbl.tools
+
+// GitHub and Aqua can refer to the same public archive. Only immutable
+// publisher records reviewed by verify_github_locks.py can introduce a new
+// URL or claim that a workflow attested to the corresponding exact digest.
+pub struct GitHubLock {
+    pub url: str,
+    pub api: str,
+    pub sha256: str,
+    pub provenance: str = "",
+}
+
+priv fn lock_repo(backend: str) -> Option<str> {
+    let repo = std.text.strip_prefix(backend, "aqua:") ?? std.text.strip_prefix(backend, "github:") ?? return .None
+    let parts = repo.split("/")
+    if parts.len() != 2 || !asset_label(parts[0]) || !asset_label(parts[1]) { return .None }
+    .Some(repo)
+}
+
+priv fn catalog_has(prefix: str) -> bool {
+    GITHUB_LOCK_CATALOG.starts_with(prefix) || GITHUB_LOCK_CATALOG.contains("\n$prefix")
+}
+
+pub fn lock_backend(name: str) -> Option<str> {
+    if direct_tool(name) { return .Some("core:$name") }
+    let backend = name.clone()
+    if !name.contains(":") {
+        let tool = mbl.registry.lookup(name) ?? return .None
+        backend = tool.backends.get(0) ?? return .None
+    }
+    let repo = lock_repo(backend) ?? return .None
+    if !catalog_has("$repo|") || github_programs(name, backend, repo).is_none() { return .None }
+    .Some(backend)
+}
+
+pub fn reviewed_release(backend: str, version: str) -> bool {
+    let repo = lock_repo(backend) ?? return false
+    stable_triple(version) && catalog_has("$repo|$version|")
+}
+
+priv fn catalog_target(backend: str, key: str) -> bool {
+    let repo = lock_repo(backend) ?? return false
+    let normalized = archive_platform(repo, key)
+    for line in GITHUB_LOCK_CATALOG.lines() {
+        if line.starts_with("$repo|") && line.contains("|$normalized|") { return true }
+    }
+    false
+}
+
+pub fn catalog_excluded(name: str, key: str) -> bool {
+    if direct_tool(name) { return false }
+    let backend = lock_backend(name) ?? return false
+    !catalog_target(backend, key)
+}
+
+pub fn reviewed_asset(backend: str, version: str, platform: str) -> Option<GitHubLock> {
+    let repo = lock_repo(backend) ?? return .None
+    if !stable_triple(version) || !asset_label(platform) { return .None }
+    let key = archive_platform(repo, platform)
+    let prefix = "$repo|$version|$key|"
+    let start: u64 = 0
+    if !GITHUB_LOCK_CATALOG.starts_with(prefix) {
+        start = (GITHUB_LOCK_CATALOG.find("\n$prefix") ?? return .None) + 1
+    }
+    let end = GITHUB_LOCK_CATALOG.find_from("\n", start) ?? GITHUB_LOCK_CATALOG.len()
+    let row = GITHUB_LOCK_CATALOG[start..end].split("|")
+    if row.len() != 8 || !valid_sha256(row[6]) { return .None }
+    let url = "https://github.com/$repo/releases/download/${row[3]}/${row[4]}"
+    let api = "https://api.github.com/repos/$repo/releases/assets/${row[5]}"
+    if !github_asset(repo, version, url) || !valid_api_url(url, api) { return .None }
+    let workflow = row[7]
+    let info = mbl.registry.details("", "aqua:$repo")
+    if !workflow.is_empty() {
+        let expected = "github_attestations:$repo/.github/workflows/$workflow"
+        if !std.text.split_whitespace(info.capabilities).contains(expected) { return .None }
+    } else if info.capabilities.contains("github_attestations:") { return .None }
+    .Some(GitHubLock { url, api, sha256: row[6].clone(),
+        provenance: if workflow.is_empty() { "" } else { "github-attestations" } })
+}
+
+pub fn lock_feed(name: str) -> Option<mbl.registry.Tool> {
+    if direct_tool(name) { return mbl.registry.lookup(name) }
+    let backend = lock_backend(name) ?? return .None
+    let repo = lock_repo(backend) ?? return .None
+    let alias = std.path.file_name(repo) ?? return .None
+    let tool = mbl.registry.lookup(alias) ?? return .None
+    if !tool.backends.contains(backend) { return .None }
+    .Some(tool)
+}
+
+test "the catalog binds trusted release digests to known repositories and signers" {
+    let count: u64 = 0
+    let seen: Set<str> = Set.new()
+    for line in GITHUB_LOCK_CATALOG.lines() {
+        if line.trim().is_empty() { continue }
+        let row = line.split("|")
+        assert row.len() == 8 && seen.insert("${row[0]} ${row[1]} ${row[2]}")
+        let backend = "github:${row[0]}"
+        let reviewed = reviewed_asset(backend, row[1], row[2]) ?? fail std.sys.io(.Invalid, "unreviewed $backend")
+        assert reviewed.sha256 == row[6] && reviewed.api.ends_with("/${row[5]}")
+        assert reviewed.provenance.is_empty() == row[7].is_empty()
+        count += 1
+    }
+    assert count == 93
+    assert lock_backend("golangci-lint") == .Some("aqua:golangci/golangci-lint")
+    assert lock_backend("github:someone/unknown").is_none()
+    assert reviewed_asset("aqua:astral-sh/ruff", "0.17.8", "linux-x64").is_some()
+    assert reviewed_asset("aqua:astral-sh/ruff", "9.9.9", "linux-x64").is_none()
+    assert reviewed_asset("aqua:other/ruff", "0.17.8", "linux-x64").is_none()
+}

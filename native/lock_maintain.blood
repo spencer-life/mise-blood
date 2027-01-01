@@ -57,23 +57,23 @@ priv fn locked_versions(pins: Vec<mbl.tools.Pin>) -> Vec<str> {
     result
 }
 
-// The official Node.js and Deno sources cannot supply musl builds. A
-// sibling runtime may still require those platform keys. Record the
-// exclusion only for implicit targets, never over an existing build.
+// A sibling may require platform keys that a publisher does not ship.
+// Record exclusions only for implicit targets and known sources, never
+// over an existing build.
 priv fn record_exclusions(text: str, target: LockTarget, o: LockOptions) -> str fails { Problem } {
-    if !o.platforms.is_empty() || !o.configured.is_empty() ||
-        !(target.requests.any { req => req.name == "node" || req.name == "deno" }) { return text.clone() }
+    if !o.platforms.is_empty() || !o.configured.is_empty() { return text.clone() }
     let doc = parsed(text, target.path)?
     let keys = lock_platforms(doc, o)?
     let ops: Vec<toml.EditOp> = []
     let seen: Set<str> = Set.new()
     for req in target.requests {
         let name = req.name.clone()
-        if name != "node" && name != "deno" { continue }
+        let .Some(backend) = mbl.tools.lock_backend(name) else { continue }
         let pins = lock_records(doc, name)?
         let .Some(slot) = lock_slot(pins, req.spec)? else { continue }
-        if pins[slot].backend != "core:$name" { continue }
-        let path = "tools.$name[$slot].unsupported_platforms"
+        if pins[slot].backend != backend || (name != "node" && name != "deno" &&
+            !mbl.tools.reviewed_release(backend, pins[slot].version)) { continue }
+        let path = "tools.${lock_key(name)}[$slot].unsupported_platforms"
         if !seen.insert(path.clone()) { continue }
         let row = lock_row(doc, name, slot)?
         let values = field_list(row, "unsupported_platforms")?
