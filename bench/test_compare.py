@@ -1,0 +1,106 @@
+"""Fast, offline checks for experiment isolation, validation and statistics."""
+
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import compare
+from workloads import CASES, FORMAT_EXPECTED, Fixture, validate
+
+
+def reading(milliseconds):
+    return {
+        "wall_ns": milliseconds * 1_000_000,
+        "cpu_us": milliseconds * 500,
+        "stdout_bytes": 20,
+        "stderr_bytes": 0,
+    }
+
+
+class ComparisonTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_every_first_use_has_a_matching_reused_command(self):
+        labels = {case.label for case in CASES}
+        self.assertEqual(len(labels), len(CASES))
+        for case in CASES:
+            if case.first_use:
+                other = next(c for c in CASES if c.label == case.name)
+                self.assertEqual((case.fixture, case.args), (other.fixture, other.args))
+
+    def test_first_use_never_inherits_state_even_during_warmups_and_rss(self):
+        case = next(c for c in CASES if c.label == "cold-pinned-env")
+        fixtures = {
+            side: {"empty": Fixture(self.root / side / "empty", "empty")}
+            for side in compare.SIDES
+        }
+        roots = []
+
+        def probe(binary, args, fixture, *, rss):
+            self.assertEqual(fixture.root.parent, self.root / binary)
+            self.assertEqual(
+                fixture.env["MISE_TRUSTED_CONFIG_PATHS"], str(fixture.project)
+            )
+            self.assertEqual(fixture.env["MISE_OFFLINE"], "1")
+            self.assertNotIn("MISE_BLOOD_FALLBACK", fixture.env)
+            self.assertTrue((fixture.project / "mise.lock").is_file())
+            for key in ("HOME", "MISE_STATE_DIR", "MISE_CACHE_DIR"):
+                path = Path(fixture.env[key])
+                self.assertEqual(list(path.iterdir()), [])
+                (path / "marker").touch()
+            roots.append(fixture.root)
+            bins = [
+                "node/26.15.0/bin",
+                "aqua-astral-sh-ruff/0.17.8/.mise-bins",
+                "aqua-tamasfe-taplo/0.10.0/.mise-bins",
+                "aqua-rvben-rumdl/0.4.5/.mise-bins",
+            ]
+            paths = ":".join(str(fixture.root / "data/installs" / b) for b in bins)
+            output = f'{{"BENCH_PROFILE":"review","PATH":"{paths}:/usr/bin:/bin"}}'
+            return output, "", 2048 if rss else reading(2)
+
+        options = SimpleNamespace(warmup=1, runs=2, rss_runs=1)
+        binaries = {side: side for side in compare.SIDES}
+        with patch.object(compare, "run", probe):
+            result = compare.compare(case, binaries, fixtures, options)
+        self.assertEqual(len(set(roots)), 8)
+        self.assertFalse(any(path.exists() for path in roots))
+        self.assertEqual([p["first"] for p in result["samples"]], ["before", "after"])
+        self.assertEqual(result["summary"]["before"]["rss_mib"], 2)
+        self.assertIsNone(result["summary"]["ratio_ci95"])
+
+    def test_paired_interval_preserves_correlated_latency(self):
+        samples = [
+            {"before": reading(2 * i), "after": reading(i)} for i in range(1, 21)
+        ]
+        stats = compare.summarize(samples, [])
+        self.assertEqual(stats["after"]["median_ms"], 10.5)
+        self.assertEqual(stats["after"]["p95_ms"], 19)
+        self.assertEqual(stats["ratio"], 2)
+        self.assertEqual(stats["ratio_ci95"], [2, 2])
+
+    def test_noop_requires_correct_message_and_intact_lock(self):
+        fixture = Fixture(self.root / "pinned", "pinned")
+        msg = "mise all tools are installed\n"
+        validate("pinned-check", fixture, "", msg)
+        with self.assertRaises(ValueError):
+            validate("pinned-check", fixture, "", "")
+        (fixture.project / "mise.lock").write_text("lockfile_version = 3\n")
+        with self.assertRaises(ValueError):
+            validate("pinned-check", fixture, "", msg)
+
+    def test_formatter_rejects_partial_or_unchanged_input(self):
+        fixture = Fixture(self.root / "format", "format")
+        validate("fmt-stdin", fixture, FORMAT_EXPECTED, "")
+        for text in (FORMAT_EXPECTED[:-1], fixture.stdin.read_text()):
+            with self.assertRaises(ValueError):
+                validate("fmt-stdin", fixture, text, "")
+
+
+if __name__ == "__main__":
+    unittest.main()

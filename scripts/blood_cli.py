@@ -147,6 +147,7 @@ def main() -> None:
         env["MISE_ORIGINAL_BIN"] = before
         for command in [
             ["-m", "unittest", "discover", "-s", "integration", "-v"],
+            ["-m", "unittest", "discover", "-s", "bench", "-v"],
             [
                 "bench/compare.py",
                 "--before",

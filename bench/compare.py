@@ -8,6 +8,8 @@ import json
 import math
 import os
 import platform
+import random
+import re
 import shlex
 import signal
 import sys
@@ -17,17 +19,27 @@ from datetime import UTC, datetime
 from pathlib import Path
 from statistics import median
 
-from workloads import CASES, Fixture, expect, validate
+import repository
+from workloads import CASES, FORMAT_INPUT, Case, Fixture, expect, validate
+
+REPOSITORY = Case(
+    "repository-format",
+    "repository",
+    ("run", "-q", "format:check"),
+    "Ruff and Taplo, unchanged inputs",
+)
 
 SIDES = ("before", "after")
 GNU_TIME = Path("/usr/bin/time")
+RESAMPLES = 2000
+MIN_PAIRS = 20
 
 
 def timeout(_signum, _frame):
     raise TimeoutError("command exceeded 30 seconds")
 
 
-def run(binary, args, fixture, *, rss=False):
+def run(binary, args, fixture, *, rss=False, expected_status=0):
     """Use files so wait4 can collect CPU time without pipe stalls."""
     command = [str(binary), *args]
     usage_file = fixture.root / "rss"
@@ -39,7 +51,7 @@ def run(binary, args, fixture, *, rss=False):
         tempfile.TemporaryFile(dir=fixture.root) as err,
     ):
         actions = [
-            (os.POSIX_SPAWN_OPEN, 0, "/dev/null", os.O_RDONLY, 0),
+            (os.POSIX_SPAWN_OPEN, 0, str(fixture.stdin or "/dev/null"), os.O_RDONLY, 0),
             (os.POSIX_SPAWN_DUP2, out.fileno(), 1),
             (os.POSIX_SPAWN_DUP2, err.fileno(), 2),
         ]
@@ -59,10 +71,9 @@ def run(binary, args, fixture, *, rss=False):
             raise
         finally:
             signal.alarm(0)
-        if status:
-            err.seek(0)
-            detail = err.read(600).decode(errors="replace").strip()
-            raise ValueError(f"exit {os.waitstatus_to_exitcode(status)} {detail}")
+        code = os.waitstatus_to_exitcode(status)
+        if code != expected_status:
+            raise ValueError(f"expected exit {expected_status}, got {code}")
         sample = {
             "wall_ns": elapsed,
             "cpu_us": round(1e6 * (usage.ru_utime + usage.ru_stime)),
@@ -72,36 +83,87 @@ def run(binary, args, fixture, *, rss=False):
         if rss:
             sample = int(usage_file.read_text().strip())
         out.seek(0)
-        return out.read().decode(), sample
+        err.seek(0)
+        return out.read().decode(), err.read().decode(), sample
 
 
-def measure(binary, case, fixture, *, rss=False, preflight=False):
-    if case.name == "parallel":
-        (fixture.project / "overlap").write_text("")
-    if case.name == "fresh" and preflight:
-        output = fixture.project / "output.dat"
-        os.utime(output, (1500000000, 1500000000))
-        for args in (case.args, ("run", "-q", "--force", "fresh")):
-            stdout, _ = run(binary, args, fixture)
-            expect(stdout, "rebuilt\n")
-            expect(output.read_text(), "rebuilt\n")
-            output.write_text("ready\n")
-    stdout, sample = run(binary, case.args, fixture, rss=rss)
-    validate(case.name, fixture, stdout)
-    return sample
+@contextlib.contextmanager
+def project_for(case, fixtures):
+    if not case.first_use:
+        yield fixtures[case.fixture]
+        return
+    # No command, including preflight or --version, ran in this project or
+    # its isolated home. Fixture creation and cleanup are outside the timer.
+    with tempfile.TemporaryDirectory(dir=fixtures["empty"].root.parent) as tmp:
+        yield Fixture(Path(tmp), case.fixture)
+
+
+def rejected_graph(binary, fixtures):
+    with tempfile.TemporaryDirectory(dir=fixtures["empty"].root.parent) as tmp:
+        fixture = Fixture(Path(tmp), "empty")
+        (fixture.project / "mise.toml").write_text(
+            '[tasks.check]\ndepends = ["unresolved:check"]\n'
+        )
+        out, err, _ = run(binary, ("tasks", "validate"), fixture, expected_status=1)
+        if "unresolved:check" not in out + err:
+            raise ValueError("validation did not identify the missing dependency")
+
+
+def measure(binary, case, fixtures, *, rss=False, preflight=False):
+    if preflight and case.name in ("validate", "validate-500"):
+        rejected_graph(binary, fixtures)
+    with project_for(case, fixtures) as fixture:
+        if case.fixture == "repository" and preflight:
+            repository.verify_tools(fixture, binary, run)
+        if case.name == "parallel":
+            (fixture.project / "overlap").write_text("")
+        if case.name == "fresh" and preflight:
+            output = fixture.project / "output.dat"
+            os.utime(output, (1500000000, 1500000000))
+            for args in (case.args, ("run", "-q", "--force", "fresh")):
+                stdout, _, _ = run(binary, args, fixture)
+                expect(stdout, "rebuilt\n")
+                expect(output.read_text(), "rebuilt\n")
+                output.write_text("ready\n")
+        stdout, stderr, sample = run(binary, case.args, fixture, rss=rss)
+        if case.fixture == "repository":
+            repository.verify_output(fixture, stdout, stderr)
+        else:
+            validate(case.name, fixture, stdout, stderr)
+        return sample
 
 
 def describe(binary, fixture):
-    version, _ = run(binary, ("--version",), fixture)
-    validate("version", fixture, version)
+    version, err, _ = run(binary, ("--version",), fixture)
+    validate("version", fixture, version, err)
+    # Keep release labels, never the caller's path or custom build metadata.
+    family = "mise-blood" if version.startswith("mise-blood ") else "mise"
+    release = re.search(r"\d+(?:\.\d+){1,3}", version).group()
     with binary.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
     return {
-        "binary": binary.name,
-        "version": version.strip(),
+        "binary": family,
+        "version": f"{family} {release}",
         "sha256": digest,
         "bytes": binary.stat().st_size,
     }
+
+
+def paired_interval(samples):
+    """Resample whole pairs to preserve correlated fluctuations in host load."""
+    n = len(samples)
+    if n < MIN_PAIRS:
+        return None
+    rng = random.Random(731)
+    draws = []
+    for _ in range(RESAMPLES):
+        pairs = rng.choices(samples, k=n)
+        before, after = (
+            median(pair[side]["wall_ns"] for pair in pairs) for side in SIDES
+        )
+        draws.append(before / after)
+    draws.sort()
+    return [draws[math.ceil(p * RESAMPLES) - 1] for p in (0.025, 0.975)]
 
 
 def summarize(samples, memory):
@@ -114,8 +176,10 @@ def summarize(samples, memory):
             "cpu_ms": median(pair[side]["cpu_us"] / 1000 for pair in samples),
             "rss_mib": median(pair[side] / 1024 for pair in memory) if memory else None,
             "stdout_bytes": median(pair[side]["stdout_bytes"] for pair in samples),
+            "stderr_bytes": median(pair[side]["stderr_bytes"] for pair in samples),
         }
     stats["ratio"] = stats["before"]["median_ms"] / stats["after"]["median_ms"]
+    stats["ratio_ci95"] = paired_interval(samples)
     return stats
 
 
@@ -125,11 +189,9 @@ def compare(case, binaries, fixtures, options):
         result = {"first": order[0]}
         for side in order:
             try:
-                result[side] = measure(
-                    binaries[side], case, fixtures[side][case.fixture], rss=rss
-                )
+                result[side] = measure(binaries[side], case, fixtures[side], rss=rss)
             except (ValueError, TypeError, KeyError, OSError, IndexError) as e:
-                raise ValueError(f"{case.name}/{side}, sample {i + 1}: {e}") from e
+                raise ValueError(f"{case.label}/{side}, sample {i + 1}: {e}") from e
         return result
 
     for i in range(options.warmup):
@@ -139,6 +201,8 @@ def compare(case, binaries, fixtures, options):
     return {
         "argv": case.args,
         "fixture": case.fixture,
+        "first_use": case.first_use,
+        "stdin_bytes": len(FORMAT_INPUT.encode()) if case.fixture == "format" else 0,
         "check": case.check,
         "summary": summarize(samples, memory),
         "samples": samples,
@@ -154,7 +218,9 @@ def report(data):
         f"Run on {data['started_utc']} with {data['system']} "
         f"and {data['cpu_count']} available CPUs.",
         f"Each case used {data['warmup']} warmup and {data['runs']} measured pairs.",
-        "Each sample launched a new process with warm caches and offline fixtures.",
+        "Each sample launched a new process. Reused projects kept CLI state.",
+        "Cold cases used fresh projects with empty CLI state and cache for each "
+        "launch. OS caches stayed warm in both modes.",
         "Order alternated. All selected checks passed before and during timing.",
         "",
         "| Binary | Version | Size (MiB) |",
@@ -169,10 +235,16 @@ def report(data):
             "",
             "## Wall time",
             "",
-            "Times are in milliseconds. Ratios above 1 favor the after binary.",
+            "Times are in milliseconds. Ratios divide the before median by the "
+            "after median. Values above 1 favor the after binary.",
+            f"Intervals use {RESAMPLES:,} paired bootstrap resamples and describe "
+            "variation in this run. All observations were retained."
+            if data["runs"] >= MIN_PAIRS
+            else f"Intervals require at least {MIN_PAIRS} measured pairs.",
             "",
-            "| Case | Before p50 | After p50 | Before p95 | After p95 | p50 ratio |",
-            "| --- | ---: | ---: | ---: | ---: | ---: |",
+            "| Case | Before p50 | After p50 | Before p95 | After p95 | p50 ratio | "
+            "95% interval |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
     )
     costs = [
@@ -183,7 +255,8 @@ def report(data):
         f"Peak RSS came from {data['rss_runs']} separate pairs per case using GNU time."
         if data["rss_runs"]
         else "This run omitted peak RSS measurements.",
-        "Output lengths may differ for the same checked fields.",
+        "Output lengths may differ for the same checked fields. Raw JSON "
+        "retains stdout and stderr byte counts for every sample.",
         "",
         "| Case | CPU (ms) | Peak RSS (MiB) | Stdout (bytes) |",
         "| --- | ---: | ---: | ---: |",
@@ -192,23 +265,31 @@ def report(data):
         "",
         "## Workloads",
         "",
-        "| Case | Arguments | Check |",
-        "| --- | --- | --- |",
+        "Checks cover the named behavior. Task JSON checks selected fields. "
+        "The pinned project runs local stand-ins for developer tools. "
+        "No package downloads or installations are measured.",
+        "",
+        "| Case | Project | Arguments | Check |",
+        "| --- | --- | --- | --- |",
     ]
     for name, case in data["cases"].items():
         summary = case["summary"]
         b, a = (summary[side] for side in SIDES)
+        ci = summary["ratio_ci95"]
+        interval = f"{ci[0]:.2f}–{ci[1]:.2f}×" if ci else "—"
         rows.append(
             f"| `{name}` | {b['median_ms']:.3f} | {a['median_ms']:.3f} | "
-            f"{b['p95_ms']:.3f} | {a['p95_ms']:.3f} | {summary['ratio']:.2f}× |"
+            f"{b['p95_ms']:.3f} | {a['p95_ms']:.3f} | {summary['ratio']:.2f}× | "
+            f"{interval} |"
         )
         rss = f"{b['rss_mib']:.2f} / {a['rss_mib']:.2f}" if data["rss_runs"] else "—"
         costs.append(
             f"| `{name}` | {b['cpu_ms']:.3f} / {a['cpu_ms']:.3f} | {rss} | "
             f"{b['stdout_bytes']:g} / {a['stdout_bytes']:g} |"
         )
+        state = "First use" if case["first_use"] else "Reused"
         commands.append(
-            f"| `{name}` | `{shlex.join(case['argv'])}` | {case['check']} |"
+            f"| `{name}` | {state} | `{shlex.join(case['argv'])}` | {case['check']} |"
         )
     return "\n".join(rows + costs + commands) + "\n"
 
@@ -220,7 +301,14 @@ def arguments():
     parser.add_argument(
         "--out", type=Path, help="destination for raw.json and summary.md"
     )
-    parser.add_argument("--case", action="append", choices=[c.name for c in CASES])
+    parser.add_argument(
+        "--repository",
+        action="store_true",
+        help="include this checkout's format:check using its installed tools",
+    )
+    parser.add_argument(
+        "--case", action="append", choices=[c.label for c in [*CASES, REPOSITORY]]
+    )
     parser.add_argument(
         "--runs", type=int, default=40, help="measured pairs (default 40)"
     )
@@ -239,8 +327,8 @@ def arguments():
     )
     options = parser.parse_args()
     if options.list:
-        for c in CASES:
-            print(f"{c.name:17} {shlex.join(c.args)}")
+        for c in [*CASES, REPOSITORY]:
+            print(f"{c.label:20} {shlex.join(c.args)}")
         parser.exit()
     for path in (options.before, options.after):
         if (
@@ -266,25 +354,47 @@ def arguments():
 
 def main():
     options = arguments()
-    cases = [c for c in CASES if not options.case or c.name in options.case]
+    cases = [c for c in CASES if not options.case or c.label in options.case]
+    if (options.repository and not options.case) or REPOSITORY.label in (
+        options.case or []
+    ):
+        cases.append(REPOSITORY)
     binaries = {"before": options.before, "after": options.after}
     signal.signal(signal.SIGALRM, timeout)
     with tempfile.TemporaryDirectory(prefix="mise-compare-") as tmp:
-        kinds = {c.fixture for c in cases} | {"empty"}
+        kinds = {c.fixture for c in cases if not c.first_use} | {"empty"}
+        kinds.discard("repository")
         fixtures = {
             side: {k: Fixture(Path(tmp) / str(i) / k, k) for k in kinds}
             for i, side in enumerate(SIDES)
         }
         data = {
             "started_utc": datetime.now(UTC).isoformat(timespec="seconds"),
-            "system": f"{platform.system()} {platform.release()} {platform.machine()}",
+            "system": f"{platform.system()} {platform.machine()}",
             "cpu_count": len(os.sched_getaffinity(0)),
             "python": platform.python_version(),
             "runs": options.runs,
             "warmup": options.warmup,
             "rss_runs": options.rss_runs,
+            "paired_bootstrap": {
+                "resamples": RESAMPLES,
+                "seed": 731,
+                "minimum_pairs": MIN_PAIRS,
+                "statistic": "before median / after median",
+                "percentiles": [2.5, 97.5],
+            },
             "cases": {},
         }
+        if REPOSITORY in cases:
+            for i, side in enumerate(SIDES):
+                fixture = Fixture(Path(tmp) / str(i) / "repository", "empty")
+                repository.prepare(fixture)
+                fixtures[side]["repository"] = fixture
+                info = {
+                    "python_files": fixture.target_files,
+                    "input_sha256": fixture.fingerprint,
+                }
+                expect(data.setdefault("repository", info), info)
         for side in SIDES:
             data[side] = describe(binaries[side], fixtures[side]["empty"])
             print(f"{side}: {data[side]['version']}", flush=True)
@@ -292,11 +402,9 @@ def main():
         for c in cases:
             for side in SIDES:
                 try:
-                    measure(
-                        binaries[side], c, fixtures[side][c.fixture], preflight=True
-                    )
+                    measure(binaries[side], c, fixtures[side], preflight=True)
                 except (ValueError, TypeError, KeyError, OSError, IndexError) as e:
-                    print(f"FAILED {c.name}/{side}: {e}", file=sys.stderr)
+                    print(f"FAILED {c.label}/{side}: {e}", file=sys.stderr)
                     failures += 1
         if failures:
             raise ValueError(
@@ -309,10 +417,10 @@ def main():
             return
         for c in cases:
             result = compare(c, binaries, fixtures, options)
-            data["cases"][c.name] = result
+            data["cases"][c.label] = result
             s = result["summary"]
             print(
-                f"{c.name:17} {s['before']['median_ms']:7.3f} → "
+                f"{c.label:20} {s['before']['median_ms']:7.3f} → "
                 f"{s['after']['median_ms']:7.3f} ms {s['ratio']:6.2f}×",
                 flush=True,
             )

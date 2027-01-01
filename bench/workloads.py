@@ -4,8 +4,10 @@ import json
 import os
 import re
 import shutil
+import stat
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import cache
 from pathlib import Path
 
 LARGE = Path(__file__).resolve().parent / "fixtures" / "large"
@@ -85,6 +87,66 @@ TASKS = tomllib.loads(SMALL)["tasks"]
 TASKS["hello"] = {"run": TASKS["hello"]}
 TASKS["hello-file"] = {"description": "Run the script"}
 
+# A local CI graph exercises real task and tool dispatch. Its four programs
+# print their identities, environment and argument boundaries instead of
+# invoking a linter, formatter, package manager or interpreter.
+PINNED_TASKS = r"""[env]
+BENCH_PROFILE = "review"
+
+[tasks."format:check"]
+description = "Check Python and TOML formatting"
+run = ["bench-ruff format --check src", "bench-taplo fmt --check mise.toml"]
+
+[tasks.lint]
+description = "Check source files and documentation"
+run = ["bench-ruff check src", "bench-rumdl check docs"]
+
+[tasks.test]
+description = "Run unit tests"
+run = 'bench-node test "unit suite"'
+
+[tasks.ci]
+description = "Run local project checks"
+depends = ["format:check", "lint", "test"]
+run = 'echo "done $BENCH_PROFILE"'
+"""
+
+
+@dataclass(frozen=True)
+class Pin:
+    name: str
+    request: str
+    version: str
+    folder: str
+    program: str
+
+    def installation(self, root):
+        return root / "data" / "installs" / self.folder / self.version
+
+    def bindir(self, root):
+        return self.installation(root) / (
+            "bin" if self.name == "node" else ".mise-bins"
+        )
+
+
+PINS = (
+    Pin("node", "26", NODE, "node", "node"),
+    Pin("aqua:astral-sh/ruff", "0.17.8", "0.17.8", "aqua-astral-sh-ruff", "ruff"),
+    Pin("aqua:tamasfe/taplo", "0.10.0", "0.10.0", "aqua-tamasfe-taplo", "taplo"),
+    Pin("aqua:rvben/rumdl", "0.4.5", "0.4.5", "aqua-rvben-rumdl", "rumdl"),
+)
+
+FORMAT_INPUT = '# formatter workload\n[env]\nBENCH_PROFILE= "review"\n' + "".join(
+    f'\n[tasks.job-{i:02}]\ndescription="Check {i}"\n'
+    'depends=[ "prepare", "build"]\nrun="echo done"\n'
+    for i in range(48)
+)
+FORMAT_EXPECTED = '# formatter workload\n[env]\nBENCH_PROFILE = "review"\n' + "".join(
+    f'\n[tasks.job-{i:02}]\ndescription = "Check {i}"\n'
+    'depends = ["prepare", "build"]\nrun = "echo done"\n'
+    for i in range(48)
+)
+
 
 @dataclass(frozen=True)
 class Case:
@@ -92,6 +154,11 @@ class Case:
     fixture: str
     args: tuple[str, ...]
     check: str
+    first_use: bool = False
+
+    @property
+    def label(self):
+        return f"cold-{self.name}" if self.first_use else self.name
 
 
 CASES = [
@@ -128,7 +195,45 @@ CASES = [
     Case("bin-paths", "tools", ("bin-paths",), "bin directory"),
     Case("ls", "tools", ("ls", "--current", "--json"), "active installation"),
     Case("exec", "tools", ("exec", "--", "node", "ping"), "tool, arg and env"),
+    Case("validate", "small", ("tasks", "validate"), "validate 12 tasks"),
+    Case("validate-500", "many", ("tasks", "validate"), "validate 500 tasks"),
+    Case(
+        "config-list",
+        "tools",
+        ("-C", "sub", "config", "ls", "--json"),
+        "both source records in precedence order",
+    ),
+    Case("config-get", "pinned", ("config", "get", "tools"), "complete tools table"),
+    Case(
+        "fmt-stdin",
+        "format",
+        ("fmt", "--stdin"),
+        "48 tables from stdin, exact bytes and TOML values",
+    ),
+    Case(
+        "pinned-ls",
+        "pinned",
+        ("ls", "--current", "--json"),
+        "all four lock selections and source metadata",
+    ),
+    Case("pinned-env", "pinned", ("env", "--json"), "four pinned paths and profile"),
+    Case(
+        "pinned-check",
+        "pinned",
+        ("install", "--dry-run"),
+        "all tools present, unchanged project and install tree",
+    ),
+    Case(
+        "pinned-ci",
+        "pinned",
+        ("run", "-q", "-j", "1", "ci"),
+        "four tasks, five mock tool calls and final join",
+    ),
 ]
+
+# These use identical commands and checks with a new fixture for every launch.
+COLD = {"list-500", "hello", "pinned-env", "pinned-check", "pinned-ci"}
+CASES += [replace(case, first_use=True) for case in CASES if case.name in COLD]
 
 
 def script(path, contents):
@@ -137,11 +242,54 @@ def script(path, contents):
     path.chmod(0o755)
 
 
+def pinned_project(root, project):
+    config = "[tool_config]\nlocked = true\n\n[tools]\n"
+    lock = "lockfile_version = 3\n"
+    for pin in PINS:
+        backend = "core:node" if pin.name == "node" else pin.name
+        config += f'"{pin.name}" = "{pin.request}"\n'
+        lock += (
+            f'\n[[tools."{pin.name}"]]\nversion = "{pin.version}"\n'
+            f'backend = "{backend}"\nspecifiers = ["{pin.request}"]\n'
+        )
+        script(
+            pin.bindir(root) / f"bench-{pin.program}",
+            f"""#!/bin/sh
+printf '%s %s' '{pin.program}@{pin.version}' "$BENCH_PROFILE"
+printf ' <%s>' "$@"
+printf '\\n'
+""",
+        )
+    # Without the lock a resolver might pick the newest available 26.x.
+    script(
+        root / "data/installs/node/26.18.0/bin/bench-node",
+        "#!/bin/sh\necho unpinned\n",
+    )
+    (project / "mise.toml").write_text(config + "\n" + PINNED_TASKS)
+    (project / "mise.lock").write_text(lock)
+
+
+def snapshot(fixture):
+    result = {}
+    for tree in (fixture.project, fixture.root / "data/installs"):
+        for path in tree.rglob("*"):
+            info = path.lstat()
+            contents = path.read_bytes() if stat.S_ISREG(info.st_mode) else None
+            result[path] = (info.st_mode, info.st_mtime_ns, contents)
+    return result
+
+
+@cache
+def records():
+    return "".join(json.dumps({"id": i, "kind": "test"}) + "\n" for i in range(20000))
+
+
 class Fixture:
     def __init__(self, root: Path, kind: str):
         self.root = root
         self.project = p = root / "project"
         self.install = root / "data" / "installs" / "node" / NODE
+        self.stdin = None
         self.env = {
             "PATH": "/usr/bin:/bin",
             "LANG": "C.UTF-8",
@@ -182,9 +330,7 @@ class Fixture:
             os.utime(source, (1600000000, 1600000000))
             (p / "output.dat").write_text("ready\n")
             (p / "summarize.py").write_text(PAYLOAD)
-            with (p / "records.jsonl").open("w") as f:
-                for i in range(20000):
-                    print(json.dumps({"id": i, "kind": "test"}), file=f)
+            (p / "records.jsonl").write_text(records())
         elif kind == "many":
             config.write_text(
                 "".join(f'[tasks.{n}]\nrun = "true"\n' for n in NAMES_500)
@@ -200,6 +346,12 @@ class Fixture:
                 self.install / "bin" / "node",
                 '#!/bin/sh\necho "fake-node $BENCH_MODE $1"\n',
             )
+        elif kind == "format":
+            self.stdin = root / "input.toml"
+            self.stdin.write_text(FORMAT_INPUT)
+        elif kind == "pinned":
+            pinned_project(root, p)
+            self.original = snapshot(self)
         elif kind != "empty":
             raise ValueError(kind)
 
@@ -236,11 +388,80 @@ def check_dot(stdout):
     )
 
 
-def validate(name: str, fixture: Fixture, stdout: str):
-    p, install = fixture.project, fixture.install
+def check_pinned(name, fixture, stdout, stderr):
+    expect(stderr, "mise all tools are installed\n" if name == "pinned-check" else "")
+    if name == "pinned-check":
+        expect(stdout, "")
+    elif name == "config-get":
+        expect(tomllib.loads(stdout), {pin.name: pin.request for pin in PINS})
+    elif name == "pinned-ls":
+        source = {"type": "mise.toml", "path": str(fixture.project / "mise.toml")}
+        expected = {
+            pin.name: [
+                {
+                    "version": pin.version,
+                    "requested_version": pin.request,
+                    "install_path": str(pin.installation(fixture.root)),
+                    "source": source,
+                    "installed": True,
+                    "active": True,
+                }
+            ]
+            for pin in PINS
+        }
+        expect(json.loads(stdout), expected)
+    elif name == "pinned-env":
+        bins = ":".join(str(pin.bindir(fixture.root)) for pin in PINS)
+        expect(
+            json.loads(stdout),
+            {"BENCH_PROFILE": "review", "PATH": f"{bins}:/usr/bin:/bin"},
+        )
+    elif name == "pinned-ci":
+        groups = (
+            (
+                "ruff@0.17.8 review <format> <--check> <src>",
+                "taplo@0.10.0 review <fmt> <--check> <mise.toml>",
+            ),
+            ("ruff@0.17.8 review <check> <src>", "rumdl@0.4.5 review <check> <docs>"),
+            (f"node@{NODE} review <test> <unit suite>",),
+        )
+        # Independent prerequisites may run in any order. Commands within
+        # each task must stay in order and the join must be last.
+        lines = stdout.splitlines()
+        expect(lines[-1:], ["done review"])
+        expect(sorted(lines[:-1]), sorted(line for group in groups for line in group))
+        for group in groups:
+            expect(tuple(line for line in lines if line in group), group)
+    else:
+        raise ValueError(f"missing check for {name}")
+    expect(snapshot(fixture), fixture.original)
+
+
+def validate(name: str, fixture: Fixture, stdout: str, stderr: str):
+    p = fixture.project
     if name == "version":
         if len(stdout.splitlines()) != 1 or not re.search(r"\d+\.\d+", stdout):
             raise ValueError("expected one line with a version number")
+    elif name.startswith("pinned-") or name == "config-get":
+        check_pinned(name, fixture, stdout, stderr)
+    elif name in ("validate", "validate-500"):
+        count = len(TASKS) if name == "validate" else len(NAMES_500)
+        expect(stdout, f"✓ All {count} task(s) validated successfully\n")
+        expect(stderr, "")
+    elif name == "config-list":
+        expect(
+            json.loads(stdout),
+            [
+                {"path": str(p / "sub/mise.toml"), "tools": [], "override": False},
+                {"path": str(p / "mise.toml"), "tools": ["node"], "override": False},
+            ],
+        )
+        expect(stderr, "")
+    elif name == "fmt-stdin":
+        expect(stdout, FORMAT_EXPECTED)
+        expect(tomllib.loads(stdout), tomllib.loads(FORMAT_INPUT))
+        expect(stderr, "")
+        expect(list(p.iterdir()), [])
     elif name in ("list", "list-500", "upstream-list"):
         expected = {
             "list": sorted(TASKS),
@@ -280,7 +501,7 @@ def validate(name: str, fixture: Fixture, stdout: str):
             {
                 "BENCH_MODE": "nested" if name == "nested-env" else "normal",
                 "BENCH_ROOT": "parent",
-                "PATH": f"{install}/bin:/usr/bin:/bin",
+                "PATH": f"{fixture.install}/bin:/usr/bin:/bin",
             },
         )
     elif name == "ls":
@@ -291,8 +512,9 @@ def validate(name: str, fixture: Fixture, stdout: str):
         expect(row["installed"], True)
         expect(row["active"], True)
         expect(row["version"], NODE)
-        expect(row["install_path"], str(install))
+        expect(row["install_path"], str(fixture.install))
     else:
+        install = fixture.install
         expected = {
             "hello": "hello",
             "file": "hello from file",

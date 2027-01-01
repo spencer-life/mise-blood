@@ -8,29 +8,68 @@ after="$PWD/build/mise-blood"
 /usr/bin/python3 bench/compare.py --list
 /usr/bin/python3 bench/compare.py --before "$before" --after "$after" --check-only
 /usr/bin/python3 bench/compare.py --before "$before" --after "$after" \
-  --runs 40 --warmup 5 --rss-runs 3 --out build/bench-results
+  --runs 60 --warmup 5 --rss-runs 3 --out build/bench-results
 ```
 
-Use `--case list --case diamond` to select individual workloads. Omit `--rss-runs` to detect GNU time automatically, or set it to zero to skip memory sampling. For a control run, pass the same executable to both arguments and use another results directory.
+Use `--case hello --case cold-hello` to select individual workloads. Omit `--rss-runs` to detect GNU time automatically, or set it to zero to skip memory sampling. For a control run, pass the same executable to both arguments and use another results directory. Run the harness tests with `/usr/bin/python3 -m unittest discover -s bench`.
+
+## First use and reused projects
+
+Every sample launches a new process. Ordinary cases reuse the same project and CLI directories on each side after preflight and warmup. The five `cold-` cases repeat listing 500 tasks, a shell task, a pinned environment, an install dry run and a CI task graph. Each invocation gets a new project and home, empty CLI cache and state, and its own copy of any required mock installations. This applies even to preflight, warmups and separate memory runs. Fixture construction and cleanup happen outside the timer.
+
+First use measures CLI initialization with warm operating system caches. The runner never flushes the page cache, restarts the machine, downloads packages or times installation. Compare the two binaries within each row. Reused and first-use rows are measured at different times, so their difference can include scheduling and load changes.
 
 ## What counts as a match
 
 Each side receives a separate temporary copy of the same inputs. The runner constructs the entire child environment, including isolated home, config, data, state, system, cache and temporary directories. It trusts only the generated project, restricts config discovery to the fixture, sets `MISE_OFFLINE=1` and `MISE_AUTO_INSTALL=0`, and supplies `PATH=/usr/bin:/bin`. No user task, managed credential or installed runtime is needed.
 
-Both binaries must exit successfully and satisfy independent assertions in [workloads.py](workloads.py) before any timings are reported. `--check-only` performs this preflight, identifies the failing case and side, and exits nonzero on mismatch. It writes no results. Timed, warmup and memory samples are all checked again outside the timer. A mismatch, timeout or changed executable stops the comparison. The runner refuses to overwrite existing results.
+Both binaries must satisfy independent assertions in [workloads.py](workloads.py) before any timings are reported. `--check-only` performs this preflight, identifies the failing case and side, and exits nonzero on mismatch. It writes no results. Timed, warmup and memory samples are all checked again outside the timer. A mismatch, timeout or changed executable stops the comparison. The runner refuses to overwrite existing results.
 
-- Task lists must contain all expected names in order. Task JSON checks names, file paths, descriptions, aliases, dependencies, commands, sources and outputs. Graph checks compare directed edges independent of node numbering.
+- Task lists must contain every expected name in order. Task JSON checks names, file paths, descriptions, aliases, dependencies, commands, sources and outputs. Graph checks compare directed edges independent of node numbering.
+- Task validation requires a successful exit and the exact task count for valid graphs of 12 and 500 tasks. A separate untimed negative control requires exit status 1 and identification of a missing dependency. These checks cover the selected graphs. Upstream validation can perform additional checks beyond those implemented in Blood.
 - The diamond must run its shared dependency once, both middle tasks, then the final task. The parallel case requires both workers to start before either finishes. Each sleeps for 30 ms and records events in a shared file.
 - The freshness check first rebuilds a stale output and forces a rebuild. Timed calls must leave the fresh file untouched. Other executions check exact output, including quoted arguments, environment values and the sum of 20,000 JSON records.
-- The tool fixture supplies a local executable in the Node 26.15.0 install layout. It verifies paths, version, active installation, command arguments, environment and a nested override. It measures lookup and launch overhead without downloading Node.
-- Version checks allow each binary to identify itself. JSON checks cover the stated fields. Extra fields, history, help text, formatting and diagnostic messages can differ. Compare the output byte counts alongside timings.
+- The tool fixture supplies a local executable in the Node 26.15.0 install layout. It verifies paths, version, active installation, command arguments, environment and a nested override. The configuration list must return both full source records in precedence order.
+- The formatter reads 48 task tables through redirected standard input. Its complete output must equal the expected formatted text, preserve the parsed TOML values and leave the project directory empty.
+- Version checks allow each binary to identify itself. Extra fields, history, help text, formatting and diagnostics can differ outside the stated checks. Compare output byte counts alongside timings.
+
+### Pinned developer project
+
+A synthetic project declares four tools, a lockfile and a CI graph modeled on local developer checks. The lock selects Node 26.15.0 for a request of `26` even though 26.18.0 is also available. Ruff, Taplo and rumdl use the filtered Aqua binary directory layout. All executables are tiny stand-ins that report their identity, arguments and profile. This isolates orchestration and tool selection from the work of actual formatters or linters.
+
+- `config-get` checks the complete tools table as TOML.
+- `pinned-ls` checks every field of the four active installation records. `pinned-env` checks the full environment delta and path order.
+- `pinned-check` runs `install --dry-run` with all tools already installed. Both output streams must indicate the expected no-op.
+- `pinned-ci` checks five tool calls across four tasks, including argument boundaries, command order within each task and the final join.
+
+All pinned cases check the project and installation trees for changes to the files, modes or modification times after every run.
+
+### Upstream project
 
 The [upstream fixture](fixtures/large) comes from [mise v2026.12.19 at commit 0390ac4](https://github.com/jdx/mise/tree/0390ac454c75d81dcb838089254506834998da1c/benchmarks/large-fixture), under the [MIT license](fixtures/LICENSE). Configuration and lockfiles use `.in` suffixes here. The harness restores their names and six executable task files only in the temporary project. It checks all 47 task names and runs the eight-step build chain with `--skip-tools`. It does not run upstream setup, populate fake tool installs for this case or require the npm backend lock directories.
 
+## Include the repository's own formatting task
+
+Use `--repository` to add the `repository-format` case or choose it with
+`--case repository-format`. Run `python3 scripts/mise_project.py run setup` first.
+This extra check requires Git and the pinned tools from this checkout.
+It copies the tracked Python inputs, TOML files and lockfiles into each test
+directory. The installed binaries come from the same project tool store.
+Each side has a separate HOME, cache and state. Both use the repository's uv
+installation identity so the Python tool path resolves to the same graph.
+
+Preflight adds a deliberately misformatted file, checks for the expected
+error and confirms the file stayed unchanged. Each timed invocation runs
+Ruff and Taplo in check mode. The harness checks the number of files each
+formatter processed and hashes the input files before and after the run.
+The input digest and Python file count are included in `raw.json`.
+
 ## How to interpret the results
 
-`summary.md` reports wall time, CPU, peak memory, executable size and commands. `raw.json` records both binary versions and SHA-256 digests, platform, argument vectors, per-pair order, measured samples and summaries. No environment dump or task output is stored.
+`summary.md` reports wall time, CPU, peak memory, executable size, command arguments and the scope of each check. `raw.json` records release labels and SHA-256 digests, operating system and architecture, available CPU count, input mode, every pair in launch order and summaries. It omits hostnames, executable paths, environment dumps and task output.
 
-Each sample starts a fresh process with warm caches. Each pair runs both implementations, alternating which runs first. Timing starts immediately before `posix_spawn` and ends when `wait4` returns. Standard output and errors go to temporary files. CPU includes user and system time, including work by waited-for children. Peak resident memory is measured separately with GNU time to keep its wrapper out of wall and CPU measurements. Linux reports the largest observed process footprint. Concurrent worker memory is measured individually.
+Each pair runs both implementations, alternating which runs first. Timing starts immediately before `posix_spawn` and ends when `wait4` returns. Standard output and errors go to temporary files. CPU includes user and system time, including work by waited-for children. Peak resident memory is measured separately with GNU time to keep its wrapper out of wall and CPU measurements. Linux reports the largest observed process footprint. Concurrent worker memory is measured individually.
 
-All measured samples are retained. No outlier trimming, launch-time subtraction or extrapolation is applied. The median uses the middle observation or the mean of the two middle observations. The 95th percentile uses the nearest rank, rounded up. The ratio divides the before median by the after median, so 2× means half the elapsed time and 0.5× means twice as long. Host load and scheduling affect short runs. A speed ratio describes this command and fixture only. The workloads exercise local behavior and exclude downloads, installs and live maintenance.
+All observations are retained. The runner applies no outlier trimming, launch-time subtraction or extrapolation. The median uses the middle observation or the mean of the two middle observations. The 95th percentile uses the nearest rank, rounded up. The ratio divides the before median by the after median, so 2× means half the elapsed time and 0.5× means twice as long.
+
+With at least 20 measured pairs, the report gives a 95% paired bootstrap interval. It resamples whole before/after pairs with replacement 2,000 times using seed 731, recomputes the ratio of medians and reports the 2.5th and 97.5th percentiles. This estimates sampling variation within the run. It cannot account for systematic drift, other machines or untested features. Treat intervals spanning 1× as inconclusive.
