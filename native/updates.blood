@@ -195,7 +195,10 @@ priv fn finish_update(o: UpdateOptions, query: UpdateQuery, original: mbl.tools.
             row.write_request = if pin { .Some(next.clone()) } else { changed }
         }
     }
-    if row.install || row.write_request.is_some() { report.rows.push(row) }
+    if row.install || row.write_request.is_some() {
+        if o.apply && v.graph_pin { fail invalid("upgrade cannot regenerate this dependency graph") }
+        report.rows.push(row)
+    }
 }
 
 priv fn update_report(p: Project, cli: Cli) -> u8

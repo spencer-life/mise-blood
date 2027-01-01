@@ -11,12 +11,14 @@ priv fn unuse_slots(scan: PruneScan, targets: Map<str, str>, o: UpdateOptions) -
     let installed = mbl.tools.inactive_updates(inventory, blank.disabled, targets.keys_view().to_vec())?
     let chosen: Map<str, str> = Map.new()
     for name in targets.keys_view() {
+        if !mbl.tools.selection_tool(name) { continue }
         let .Some(value) = targets.lookup(name) else { continue }
         if !value.is_empty() { chosen.insert(name.clone(), mbl.tools.local_choice(name, value)? ?? "") }
     }
     let planned: Vec<Scheduled> = []
     for v in installed {
-        if !targets.contains(v.name) || o.keep.contains(v.name) || o.keep.contains(v.backend) { continue }
+        if !mbl.tools.selection_tool(v.name) || !targets.contains(v.name) ||
+            o.keep.contains(v.name) || o.keep.contains(v.backend) { continue }
         if chosen.lookup(v.name) is .Some(version) && version != v.version { continue }
         let spec = "${v.name}@${v.version}"
         let .Some(slot) = mbl.tools.retirement(scan.catalog, spec, scan.sources) else { continue }

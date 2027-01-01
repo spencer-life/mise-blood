@@ -186,6 +186,46 @@ class Apply(unittest.TestCase):
         )
         self.assertEqual(self.global_config.read_text(), OLD)
 
+    def archive(self, name, version):
+        folder = name.replace(":", "-").replace("/", "-")
+        binary = name.split("/")[-1]
+        slot = self.data / "installs" / folder / version
+        script(slot / "bin" / binary, "#!/bin/sh\ntouch executed\n")
+        receipt = slot / ".miseblood.toml"
+        receipt.write_text(
+            f'short="{name}"\nfull="{name}"\nversion="{version}"\nsha256="{"f" * 64}"\n'
+        )
+        return receipt
+
+    def test_verified_local_archives_and_unverified_replacements(self):
+        for name in ("github:acme/example", "aqua:tamasfe/taplo"):
+            with self.subTest(name=name):
+                text = f'[tools]\n"{name}"="1" # keep\n'
+                self.config.write_text(text)
+                self.archive(name, "1.0.0")
+                proof = self.archive(name, "2.1.0")
+                self.upgrade("-b", name)
+                self.assertEqual(self.config.read_text(), text.replace('"1"', '"2"'))
+                self.assertEqual(self.invoke("current", name).stdout, "2.1.0\n")
+                self.config.write_text(text)
+                proof.unlink()
+                self.upgrade("-b", name, status=None)
+                self.assertEqual(self.config.read_text(), text)
+
+    def test_digest_conflict_with_proposed_lock_prevents_either_edit(self):
+        text = '[tools]\npython="3.13"\n'
+        self.config.write_text(text)
+        self.lock.write_text(LOCK)
+        receipt = self.data / "installs/python/3.14.11/.miseblood.toml"
+        receipt.write_text(
+            'short="python"\nfull="core:python"\nversion="3.14.11"\n'
+            f'sha256="{"f" * 64}"\n'
+        )
+        result = self.upgrade("-b", "python", MISE_LOCKED="1", status=None)
+        self.assertIn("checksum", result.stderr)
+        self.assertEqual(self.config.read_text(), text)
+        self.assertEqual(self.lock.read_text(), LOCK)
+
     def test_risky_batches_never_edit_either_file(self):
         original = OLD + 'python="3.13"\n'
         self.config.write_text(original)

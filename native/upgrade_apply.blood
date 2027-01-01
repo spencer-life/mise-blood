@@ -7,7 +7,7 @@ priv fn upgrade_version(row: Change, global: bool) -> mbl.tools.Version
     let name = row.info.name
     let version = row.info.latest
     let id = "$name@$version"
-    if !mbl.tools.selection_tool(name) || !mbl.tools.stable_triple(version) || row.backend != "core:$name" {
+    if !mbl.tools.upgrade_backend(name, version, row.backend) {
         fail invalid("cannot safely upgrade $id with ${row.backend}")
     }
     let requested = mbl.tools.Catalog { installing: true }
@@ -17,14 +17,17 @@ priv fn upgrade_version(row: Change, global: bool) -> mbl.tools.Version
     if v.name != name || v.version != version || v.linked || v.backend != row.backend || v.graph_pin {
         fail invalid("unexpected installation for $id")
     }
-    if v.installed && !mbl.tools.exact_install(name, version, global)? {
-        fail invalid("incomplete, linked or unsafe installation for $id")
-    }
+    if v.installed { mbl.tools.upgrade_ready(v, version, global)? }
     v.clone()
 }
 
+priv struct UpgradeArtifact {
+    release: mbl.tools.Release,
+    unchanged: bool = false,
+}
+
 priv fn upgrade_release(p: Project, input: UpgradeInput, row: Change, v: mbl.tools.Version,
-    lock: toml.Value) -> mbl.tools.Release
+    lock: toml.Value) -> UpgradeArtifact
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
     let pins = lock_records(lock, v.name)?
     let selected = lock_slot(pins, upgrade_prior(row))?
@@ -37,21 +40,26 @@ priv fn upgrade_release(p: Project, input: UpgradeInput, row: Change, v: mbl.too
         // Reinstalling the same release must honor the original URL and
         // digest. A broken or foreign pin never triggers a new lookup.
         if old.version == v.version {
-            if !old.release.reason.is_empty() || mbl.tools.plan_asset(v, old.release).is_none() {
+            let prior = upgrade_prior(row)
+            if !old.versioned || old.backend != v.backend || (!old.specs.contains(prior) && prior != old.version) ||
+                !old.release.reason.is_empty() || mbl.tools.plan_asset(v, old.release).is_none() {
                 fail invalid("missing or unsupported pinned release for ${v.name}@${v.version}")
             }
-            return old.release.clone()
+            return UpgradeArtifact { release: old.release.clone(), unchanged: upgrade_request(row) == prior }
         }
     }
+    if !mbl.tools.direct_tool(v.name) { fail invalid("${v.name}@${v.version} needs an existing reviewed release lock") }
     if v.name == "python" {
-        return mbl.tools.python_build(v.version) ?? fail invalid("no reviewed CPython build for ${v.version}")
+        let release = mbl.tools.python_build(v.version) ?? fail invalid("no reviewed CPython build for ${v.version}")
+        return UpgradeArtifact { release }
     }
     let policy = release_policy(p, v.name, input.install.offline)?
     if !policy.mirror || policy.offline { fail invalid("cannot verify a new locked release while offline or redirected") }
-    mbl.tools.official_release(v.name, v.version)?
+    UpgradeArtifact { release: mbl.tools.official_release(v.name, v.version)? }
 }
 
-priv fn recheck_upgrade(p: Project, cli: Cli, o: UpdateOptions, input: UpgradeInput, rows: Vec<Change>)
+priv fn recheck_upgrade(p: Project, cli: Cli, o: UpdateOptions, input: UpgradeInput, rows: Vec<Change>,
+    candidates: Vec<mbl.tools.Version>)
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let current = discover(cli)?
     check_policy(current)?
@@ -68,15 +76,11 @@ priv fn recheck_upgrade(p: Project, cli: Cli, o: UpdateOptions, input: UpgradeIn
     }
     let checked = upgrade_input(current, cli, o, update_catalog(current, o)?)?
     if checked.pair != input.pair { fail invalid("configuration or lockfile changed during upgrade") }
-    for row in rows {
-        let name = row.info.name
-        let version = row.info.latest
-        if !mbl.tools.exact_install(name, version, o.global)? { fail invalid("missing install for $name@$version") }
-        if input.write_lock || row.source.is_empty() || row.source == "unknown" { continue }
-        let next = upgrade_request(row)
-        if mbl.tools.local_choice(name, next, o.global)? != .Some(version.clone()) {
-            fail invalid("$name@$next would select another release. Retry with --bump --pin")
-        }
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let bound = input.write_lock || row.source.is_empty() || row.source == "unknown"
+        let next = if bound { row.info.latest.clone() } else { upgrade_request(row) }
+        mbl.tools.upgrade_ready(candidates[i], next, o.global)?
     }
 }
 
@@ -98,7 +102,9 @@ priv fn apply_upgrade(p: Project, cli: Cli, o: UpdateOptions, input: UpgradeInpu
     for row in report.rows {
         let v = upgrade_version(row, o.global)?
         if !v.installed && input.install.offline { fail invalid("offline: missing ${v.name}@${v.version}") }
-        if !v.installed && !mbl.tools.direct_tool(v.name) { fail invalid("cannot install ${v.name} directly") }
+        if !v.installed && !mbl.tools.direct_tool(v.name) && (!input.write_lock || !std.path.is_abs(row.source)) {
+            fail invalid("${v.name}@${v.version} needs an existing reviewed release lock")
+        }
         candidates.push(v)
     }
     let proposed = candidates.filter { v => !v.installed }
@@ -109,12 +115,16 @@ priv fn apply_upgrade(p: Project, cli: Cli, o: UpdateOptions, input: UpgradeInpu
         let row = report.rows[i]
         let v = candidates[i].clone()
         if input.write_lock && std.path.is_abs(row.source) {
-            let release = upgrade_release(p, input, row, v, lock)?
-            updates.push(LockUpdate {
-                name: v.name.clone(), requested: upgrade_request(row), previous: upgrade_prior(row),
-                version: v.version.clone(), backend: v.backend.clone(), release: release.clone(),
-            })
-            v.release = .Some(release)
+            let artifact = upgrade_release(p, input, row, v, lock)?
+            if !artifact.unchanged {
+                updates.push(LockUpdate {
+                    name: v.name.clone(), requested: upgrade_request(row), previous: upgrade_prior(row),
+                    version: v.version.clone(), backend: v.backend.clone(), release: artifact.release.clone(),
+                })
+            }
+            v.release = .Some(artifact.release)
+            if v.installed { mbl.tools.upgrade_ready(v, v.version, o.global)? }
+            candidates[i] = v.clone()
         } else if input.strict { fail invalid("upgrade would bypass a required lockfile") }
         if !v.installed { missing.push(v) }
     }
@@ -123,7 +133,7 @@ priv fn apply_upgrade(p: Project, cli: Cli, o: UpdateOptions, input: UpgradeInpu
     // can leave a verified new slot for reuse but cannot change selections.
     let planned = upgrade_pruning(p, o, input, report)?
     if !missing.is_empty() { let _ = install_missing(p, input.install, missing, project)? }
-    recheck_upgrade(p, cli, o, input, report.rows)?
+    recheck_upgrade(p, cli, o, input, report.rows, candidates)?
     if input.pair is .Some(pair) { mbl.editor.write_lock_pair(pair, lock_text, config_text)? }
     if !o.quiet {
         for row in report.rows {

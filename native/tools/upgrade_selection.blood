@@ -1,0 +1,51 @@
+namespace mbl.tools
+
+// Keep automatic selection narrower than inspection. A standalone archive
+// needs its matching native receipt, stable path and expected executable.
+pub fn upgrade_backend(name: str, version: str, backend: str) -> bool {
+    if !stable_triple(version) { return false }
+    if selection_tool(name) { return backend == "core:$name" }
+    let .Some(request) = removal_request(["$name@$version"]) else { return false }
+    request.backend == backend
+}
+
+pub fn upgrade_ready(expected: Version, request: str, global: bool)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let name = expected.name
+    let version = expected.version
+    let id = "$name@$version"
+    let catalog = Catalog {}
+    if !upgrade_backend(name, version, expected.backend) || !set_request(mut catalog, "$name@$request") {
+        fail std.sys.io(.Invalid, "invalid proposed selector for $id")
+    }
+    let selected = resolve(catalog, false)?
+    if !selected.unsupported.is_empty() || selected.selected.len() != 1 {
+        fail std.sys.io(.Invalid, "cannot activate $id")
+    }
+    let current = selected.selected[0]
+    if !current.installed || current.linked || current.graph_pin || current.version != version ||
+        current.backend != expected.backend || current.install_path != expected.install_path {
+        fail std.sys.io(.Invalid, "$name@$request would not select $id. Retry with --bump --pin")
+    }
+    // Resolve above is intentionally independent of the on-disk lock. Check
+    // the receipt again using the proposed lock's digest before publication.
+    verify_record(expected, selected.roots)?
+    if selection_tool(name) {
+        if !exact_install(name, version, global)? { fail std.sys.io(.Denied, "unsafe core installation for $id") }
+        return
+    }
+    let removal = removal_request([id.clone()]) ?? fail std.sys.io(.Invalid, "unsupported archive for $id")
+    let root = current.install_path
+    let bin = "$root/bin"
+    if root != "${selected.roots.installs}/${removal.folder}/$version" || !canonical(root) ||
+        !clean_slot(selected.roots, removal.folder, version) || !absent("$root/.mise-bins") ||
+        current.bins != [bin.clone()] || !canonical(bin) {
+        fail std.sys.io(.Denied, "unexpected archive layout for $id")
+    }
+    let slot = pinned_root(root) ?? fail std.sys.io(.Denied, "cannot open $id")
+    defer std.os.DirFd.close_quiet(move slot)
+    if (try owned_dir(slot)).is_err() || (try removal_receipt(slot, removal)).is_err() ||
+        (global && !mbl.global_bin(bin, "$bin/${removal.program}")) {
+        fail std.sys.io(.Denied, "unsafe or unverified native archive for $id")
+    }
+}
