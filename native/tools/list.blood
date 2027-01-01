@@ -69,6 +69,10 @@ priv fn list_options(args: Vec<str>) -> Option<ListOptions> {
     .Some(o)
 }
 
+priv fn source_version(v: Version) -> str {
+    if v.original.is_empty() { v.requested.clone() } else { v.original.clone() }
+}
+
 priv fn source_of(source: str, requested: str) -> Map<str, str> {
     let m: Map<str, str> = Map.new()
     if requested.is_empty() { return m }
@@ -91,7 +95,7 @@ priv fn listing(v: Version) -> Listing {
         version: v.version.clone(),
         requested_version: v.requested.clone(),
         install_path: v.install_path.clone(),
-        source: source_of(v.source, v.requested),
+        source: source_of(v.source, source_version(v)),
         symlinked_to: if v.linked { v.install_path.clone() } else { "" },
         broken: if v.linked && !v.installed { .Some(true) } else { .None },
         installed: v.installed,
@@ -176,7 +180,7 @@ priv fn text_rows(list: Vec<Version>) -> Vec<str> needs { std.sys.Env } {
         let ver = if v.installed { v.version.clone() }
             else if v.linked { "${v.version} (broken symlink)" }
             else { "${v.version} (missing)" }
-        let source = display_source(v.source, v.requested)
+        let source = display_source(v.source, source_version(v))
         left = std.num.max(left, v.name.len())
         middle = std.num.max(middle, ver.len())
         right = std.num.max(right, source.len())

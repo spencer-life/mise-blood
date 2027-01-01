@@ -241,8 +241,8 @@ priv fn tool_info(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys
         active.push(v.version.clone())
         requested.push(v.requested.clone())
         if source.is_none() {
-            source = .Some(source_of(v.source, v.requested))
-            location = display_source(v.source, v.requested)
+            source = .Some(source_of(v.source, source_version(v)))
+            location = display_source(v.source, source_version(v))
             backend = v.backend.clone()
         }
     }

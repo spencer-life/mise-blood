@@ -12,6 +12,8 @@ Usage: mise-blood [-C DIR] [-E ENV] <command> [arguments]
   run [-qnf] [-j N] TASK [-- ARGS]       Run tasks and their dependencies
   env [--json]                            Print the configured environment
   exec [TOOL@VERSION ...] -- CMD [ARGS]  Run inside that environment
+  activate bash|zsh --shims               Print static user shim setup
+  deactivate bash|zsh                     Undo this session's shim setup
   current | ls | bin-paths | which | where
                                          Inspect installed tools
   use [--pin] TOOL@X.Y.Z                 Pin an installed core version
@@ -141,6 +143,7 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
             "--skip-tools" if c.verb == "run" => c.skip_tools = true
             "-o" | "--output" if c.verb == "run" => c.output_mode = option_value(a, mut i)?
             "-d" | "--dir" if c.verb == "run" => c.task_dir = option_value(a, mut i)?
+            _ if c.verb == "run" && s.starts_with("--tool=") => c.tools.push(s[7..].clone())
             "-t" | "--tool" if c.verb == "run" => c.tools.push(option_value(a, mut i)?)
             _ => {
                 if !c.verb.is_empty() {

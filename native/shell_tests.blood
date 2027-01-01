@@ -1,0 +1,79 @@
+namespace mbl.shell
+
+test "static shim roots respect environment precedence without filesystem access" {
+    provide { std.sys.Env.Test } {
+        assert user_shims().is_none()
+        std.sys.Env.Test.set("HOME", "/fixture/home")
+        assert user_shims() == .Some("/fixture/home/.local/share/mise/shims")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/fixture/xdg")
+        assert user_shims() == .Some("/fixture/xdg/mise/shims")
+        std.sys.Env.Test.set("MISE_DATA_DIR", "/fixture/data")
+        assert user_shims() == .Some("/fixture/data/shims")
+        std.sys.Env.Test.set("MISE_SHIMS_DIR", "/fixture/user's shims")
+        assert user_shims() == .Some("/fixture/user's shims")
+        std.sys.Env.Test.set_bytes("MISE_SHIMS_DIR", [47u8, 255u8])?
+        assert user_shims().is_none()
+    }
+}
+
+test "unknown shells and dynamic hook arguments never emit code" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("PATH", "/usr/bin:/bin")
+        std.sys.Env.Test.set("HOME", "/fixture/home")
+        let cases: Vec<Vec<str>> = [
+            [], ["activate"], ["activate", "bash"], ["activate", "--shims"],
+            ["activate", "fish", "--shims"], ["activate", "bash", "--shims", "--status"],
+            ["activate", "zsh", "--shims", "--no-hook-env"], ["deactivate"],
+            ["deactivate", "fish"], ["deactivate", "bash", "--shims"], ["hook-env"],
+        ]
+        for args in cases { assert run(args)? == 2 }
+        assert std.sys.Stdio.Capture.stdout_bytes().is_empty()
+    }
+}
+
+test "reject ambiguous paths, invalid encoding and restrictive settings without leaking input" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let args: Vec<str> = ["activate", "bash", "--shims"]
+        std.sys.Env.Test.set("PATH", "/usr/bin:/bin")
+        std.sys.Env.Test.set("HOME", "/fixture")
+        for bad in ["", "/", "relative", "/top/../other", "/unsafe:directory", "/unsafe\nline", "/nix/store/test"] {
+            std.sys.Env.Test.set("MISE_SHIMS_DIR", bad)
+            assert run(args)? == 1
+        }
+        std.sys.Env.Test.unset("MISE_SHIMS_DIR")
+        for key in ["MISE_SAFE", "MISE_PARANOID", "MISE_SANDBOX_DENY_ALL", "MISE_SYSTEM_SHIMS_DIR", "MISE_SHIMS_EXCLUDE"] {
+            std.sys.Env.Test.set(key, "secret")
+            assert run(args)? == 1
+            std.sys.Env.Test.unset(key)
+        }
+        for bad in ["", ":/bin", "/bin:", "/bin::/lib", "/bin:.", "/secret\nname", "/bin:/a/../b"] {
+            std.sys.Env.Test.set("PATH", bad)
+            assert run(args)? == 1
+        }
+        std.sys.Env.Test.set_bytes("PATH", [47u8, 255u8])?
+        assert run(args)? == 1
+        assert std.sys.Stdio.Capture.stdout_bytes().is_empty()
+        assert !std.sys.Stdio.Capture.stderr_text()?.contains("secret")
+    }
+}
+
+test "only the quoted user directory is embedded and a leading shim is a no-op" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let dir = "/path/with space/it's here"
+        std.sys.Env.Test.set("MISE_SHIMS_DIR", dir)
+        std.sys.Env.Test.set("PATH", "/private/original:/usr/bin")
+        for shell in ["bash", "zsh"] {
+            assert run(["activate", "--shims", shell.clone()])? == 0
+            let code = std.sys.Stdio.Capture.stdout_text()?
+            assert code.contains(std.os.shell_quote(dir))
+            assert !code.contains("/private/original") && !code.contains("hook-env")
+            std.sys.Stdio.Capture.clear_stdout()
+            assert run(["deactivate", shell.clone()])? == 0
+            assert std.sys.Stdio.Capture.stdout_text()? == DEACTIVATE
+            std.sys.Stdio.Capture.clear_stdout()
+        }
+        std.sys.Env.Test.set("PATH", "$dir:/usr/bin")
+        assert run(["activate", "zsh", "--shims"])? == 0
+        assert std.sys.Stdio.Capture.stdout_bytes().is_empty()
+    }
+}

@@ -56,7 +56,7 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
     if t.spec.get("env") is .Some(values) { apply_env(mut env, values, p, t.root)? }
     if t.spec.get("tools").is_some() {
         let scoped = catalog.clone()
-        mbl.tools.load(mut scoped, t.spec, t.source)
+        mbl.tools.load(mut scoped, t.spec, t.source, t.root)
         request_tools(mut scoped, cli.tools)?
         let local = mbl.tools.resolve(scoped)?
         if cli.skip_tools { local.missing.clear() }

@@ -17,6 +17,7 @@ priv fn roots() -> Roots needs { std.sys.Env } {
     let state = std.sys.state_dir() ?? "$home/.local/state"
     let cache = std.sys.cache_dir() ?? "$home/.cache"
     Roots {
+        tilde_home: std.sys.Env.var_non_empty("MISE_TILDE_HOME") ?? home.clone(),
         installs: std.sys.Env.var_non_empty("MISE_INSTALLS_DIR") ?? "$data/installs",
         state: std.sys.Env.var_non_empty("MISE_STATE_DIR") ?? "$state/mise",
         cache: std.sys.Env.var_non_empty("MISE_CACHE_DIR") ?? "$cache/mise",
@@ -363,21 +364,13 @@ priv fn select_pin(pins_for_tool: Vec<Pin>, spec: str, source: str) -> Option<Pi
 }
 
 priv fn resolve_version(
-    dirs: Roots, name: str, request: str, source: str, pinned: Option<Pin>, python: str = "",
+    dirs: Roots, name: str, request: str, source: str, pinned: Option<Pin>, python: str = "", config_root: str = "",
 ) -> Option<Version> needs { std.sys.Fs } fails { std.sys.IoError } {
     let backend = if pinned.is_none() { installed_backend(dirs, name) } else { guess_backend(name) }
     let spec = request.clone()
     if spec.starts_with("path:") {
-        let path = std.text.strip_prefix(spec, "path:") ?? ""
-        if path.is_empty() || (!std.path.is_abs(path) && !std.path.is_abs(source)) { return .None }
-        let absolute = std.path.normalize(std.path.join(std.path.parent(source) ?? "", path))
-        if absolute.contains(":") || absolute.contains("{{") { return .None }
-        let installed = installed_dir(absolute)
-        return .Some(Version {
-            name: name.clone(), version: "path:$absolute", requested: "path:$absolute",
-            source: source.clone(), backend: backend.clone(), install_path: absolute.clone(),
-            installed, bins: if installed { bin_dirs(absolute, backend) } else { [] },
-        })
+        let origin = PathOrigin { source: source.clone(), root: config_root.clone() }
+        return .Some(local_path_version(dirs, name, spec, backend, origin)?)
     }
     let dir = folder(name)
     let root = "${dirs.installs}/$dir"
@@ -429,6 +422,7 @@ priv fn effective_requests(c: Catalog) -> Map<str, Request> needs { std.sys.Env 
 
 pub fn resolve(c: Catalog) -> Resolved needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let dirs = roots()
+    dirs.trusted = c.trusted_lock_roots.clone()
     let r = Resolved { roots: dirs.clone(), unsupported: c.unsupported.clone() }
     let identity = if std.sys.Env.var("MISE_INSTALL_LAYOUT") is .Some(layout) {
         layout == "identity"
@@ -484,7 +478,7 @@ pub fn resolve(c: Catalog) -> Resolved needs { std.sys.Fs, std.sys.Env } fails {
                 spec != "system" && !spec.starts_with("path:") {
                 fail std.sys.io(.Denied, "$key request is not in the lockfile (${lock_path(source)})")
             }
-            let .Some(v) = resolve_version(dirs, key, spec, req.source, pinned, python)? else {
+            let .Some(v) = resolve_version(dirs, key, spec, req.source, pinned, python, req.root)? else {
                 r.unsupported.push("unsupported version request for $key")
                 continue
             }

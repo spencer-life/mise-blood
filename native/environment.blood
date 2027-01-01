@@ -177,7 +177,7 @@ priv fn tool_catalog(p: Project) -> mbl.tools.Catalog needs { std.sys.Fs } fails
             require_trust(p, f.source)?
         }
         if !f.asdf.is_empty() { mbl.tools.asdf(mut c, f.asdf, f.source) }
-        else { mbl.tools.load(mut c, f.doc, f.source) }
+        else { mbl.tools.load(mut c, f.doc, f.source, f.root) }
     }
     c
 }

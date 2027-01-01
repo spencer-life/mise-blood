@@ -4,6 +4,7 @@ namespace mbl.tools
 // entire version list. CLI requests take precedence over environment overrides.
 pub struct Request {
     pub source: str,
+    pub root: str = "",
     pub lock_owner: str = "",
     pub versions: Vec<str>,
     pub cli: bool = false,
@@ -24,6 +25,7 @@ pub struct Catalog {
 pub struct Version {
     pub name: str,
     pub version: str,
+    pub original: str = "",
     pub requested: str = "",
     pub source: str = "",
     pub backend: str = "",
@@ -35,6 +37,8 @@ pub struct Version {
 }
 
 pub struct Roots {
+    pub trusted: Vec<str> = [],
+    pub tilde_home: str = "",
     pub installs: str = "",
     pub state: str = "",
     pub cache: str = "",
@@ -124,7 +128,7 @@ priv fn include_version(v: toml.Value) -> bool {
     false
 }
 
-pub fn load(mut c: Catalog, doc: toml.Value, source: str) {
+pub fn load(mut c: Catalog, doc: toml.Value, source: str, root: str = "") {
     if !local_config(doc) { c.management_unsupported = true }
     if doc.get_table("tool_config") is .Some(config) {
         if config.get_bool("locked") ?? false { c.locked_roots.push(lock_scope(source)) }
@@ -165,7 +169,7 @@ pub fn load(mut c: Catalog, doc: toml.Value, source: str) {
         } else {
             excluded.push(spec_from(entry.value))
         }
-        layer.insert(key, Request { source: source.clone(), versions, excluded })
+        layer.insert(key, Request { source: source.clone(), root: root.clone(), versions, excluded })
     }
     merge(mut c, move layer)
 }
@@ -195,6 +199,10 @@ pub fn asdf(mut c: Catalog, text: str, source: str) {
 
 // The first @ in npm:@scope/pkg is part of the name.
 priv fn split_spec(spec: str) -> (str, str) {
+    if spec.contains("@path:") {
+        let pair = std.text.splitn(spec, "@path:", 2)
+        return (unalias(pair[0]), "path:${pair[1]}")
+    }
     let pair = std.text.rsplit_once(spec, "@") catch { NotFound => return (unalias(spec), "") }
     if pair.before.ends_with(":") { return (unalias(spec), "") }
     (unalias(pair.before), pair.after)

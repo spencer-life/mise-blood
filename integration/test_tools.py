@@ -368,6 +368,143 @@ class ToolCompatibility(unittest.TestCase):
         self.compare("install", "--dry-run-code", status=1)
         self.assertFalse((self.installs / "node/26.22.9").exists())
 
+    def local_tools(self):
+        vendor = self.project / "vendor"
+        bins = vendor / "bin"
+        bins.mkdir(parents=True)
+        shutil.copy("/usr/bin/echo", bins / "vendor-only")
+        (bins / "node").symlink_to("vendor-only")
+        system = self.project.with_name("system-bin")
+        system.mkdir()
+        shutil.copy("/usr/bin/echo", system / "system-only")
+        (system / "sh").symlink_to("/bin/sh")
+        (system / "bash").symlink_to("/bin/bash")
+        self.env["PATH"] = str(system)
+        return vendor
+
+    def test_project_path_tools_and_linked_directories(self):
+        vendor = self.local_tools()
+        (self.project / "alias").symlink_to("vendor")
+        for path in ("vendor", "alias"):
+            with self.subTest(path=path):
+                self.config.write_text(
+                    f'[tools]\nnode = "path:./{path}"\n'
+                    '[tasks.demo]\nrun = "vendor-only task"\n'
+                )
+                directory = self.project / path
+                self.assertEqual(self.compare("current", "node"), f"path:{directory}\n")
+                self.assertEqual(self.compare("where", "node"), f"{directory}\n")
+                self.assertEqual(
+                    self.compare("which", "node"), f"{directory}/bin/node\n"
+                )
+                self.compare("which", "vendor-only", "--plugin")
+                self.compare("which", "node", "--version")
+                self.compare("bin-paths", "--json")
+                self.compare("ls", "--current", "--json")
+                self.compare("env", "--json")
+                self.compare("env", "--paths")
+                self.assertEqual(self.compare("exec", "--", "node", "ok"), "ok\n")
+                self.assertEqual(self.compare("run", "-q", "demo"), "task\n")
+        self.config.unlink()
+        nested = self.project / ".mise/config.toml"
+        nested.parent.mkdir()
+        nested.write_text('[tools]\nnode = { path = "./vendor" }\n')
+        self.assertEqual(self.compare("where", "node"), f"{vendor}\n")
+        self.compare("bin-paths", "node")
+        self.env["MISE_NODE_VERSION"] = "path:./alias"
+        self.compare("ls", "--current", "--json")
+        self.compare("tool", "node", "--config-source", "--json")
+
+    def test_asdf_and_task_scoped_path_selections(self):
+        vendor = self.local_tools()
+        versions = self.project / ".tool-versions"
+        versions.write_text("nodejs path:./vendor\n")
+        self.assertEqual(self.compare("where", "node"), f"{vendor}\n")
+        self.compare("ls", "--current", "--json")
+        versions.unlink()
+        self.config.write_text(
+            '[tools]\nnode = "system"\n[tasks.demo]\nrun = "vendor-only scoped"\n'
+            'tools = { node = "path:./vendor" }\n'
+        )
+        self.assertEqual(self.compare("run", "-q", "demo"), "scoped\n")
+        self.assertEqual(self.compare("current", "node"), "system\n")
+        self.compare("which", "vendor-only", status=1)
+
+    def test_relative_path_requests_remain_distinct_from_locked_releases(self):
+        self.local_tools()
+        self.config.write_text(
+            '[tool_config]\nlocked = true\n[tools]\nnode = "26"\n'
+            '[tasks.demo]\nrun = "vendor-only task"\n'
+        )
+        (self.project / "mise.lock").write_text(
+            'lockfile_version = 3\n[[tools.node]]\nversion = "26.15.0"\n'
+            'backend = "core:node"\nspecifiers = ["26"]\n'
+        )
+        spec = "node@path:./vendor"
+        self.compare("where", spec)
+        self.compare("which", "vendor-only", "--tool", spec)
+        self.compare("bin-paths", spec)
+        self.assertEqual(self.compare("exec", spec, "--", "node", "ok"), "ok\n")
+        self.assertEqual(self.compare("run", "-q", "-t", spec, "demo"), "task\n")
+        self.compare("run", "-q", f"--tool={spec}", "demo")
+        self.assert_refused("exec", "node@26.18.1", "--", "vendor-only", "bad")
+        self.assertEqual(self.compare("current", "node"), "26.15.0\n")
+
+    def test_system_uses_inherited_path_without_advertising_managed_binaries(self):
+        self.local_tools()
+        self.config.write_text(
+            '[tools]\nnode = "system"\n[tasks.demo]\nrun = "system-only task"\n'
+        )
+        self.assertEqual(self.compare("current", "node"), "system\n")
+        self.compare("where", "node")
+        self.compare("which", "system-only", status=1)
+        self.assertEqual(self.compare("bin-paths", "--json"), [])
+        self.compare("ls", "--current", "--json")
+        self.compare("env", "--json")
+        self.assertEqual(self.compare("exec", "--", "system-only", "ok"), "ok\n")
+        self.assertEqual(self.compare("run", "-q", "demo"), "task\n")
+
+    def test_local_paths_refuse_untrusted_links_and_ambient_fallback(self):
+        vendor = self.local_tools()
+        outside = self.project.with_name("project-other")
+        (outside / "bin").mkdir(parents=True)
+        shutil.copy("/usr/bin/echo", outside / "bin/node")
+        (self.project / "redirect").symlink_to(outside)
+        (self.project / "hop").symlink_to(outside / "bin")
+        (outside / "vendor/bin").mkdir(parents=True)
+        shutil.copy("/usr/bin/echo", outside / "vendor/bin/node")
+        (self.project / "linked").mkdir()
+        (self.project / "linked/bin").symlink_to(outside / "bin")
+        (vendor / "bin/untrusted").symlink_to(outside / "bin/node")
+        self.env["MISE_BLOOD_FALLBACK"] = self.rust.as_posix()
+        for path in (
+            "./redirect",
+            "./hop/../vendor",
+            "./linked",
+            "./vendor",
+            "./vendor/bin/node",
+            "./missing",
+            "../project-other",
+        ):
+            with self.subTest(path=path):
+                self.config.write_text(
+                    f'[tools]\nnode = "path:{path}"\n'
+                    '[tasks.demo]\nrun = "system-only bad"\n'
+                )
+                self.assert_refused("which", "node")
+                self.assert_refused("bin-paths")
+                self.assert_refused("exec", "--", "system-only", "bad")
+                self.assert_refused("run", "--skip-tools", "-q", "demo")
+        self.config.write_text('[tools]\nnode = "system"\n')
+        self.assert_refused("where", "node@path:./redirect")
+        self.assert_refused("which", "node", "--tool=node@path:./linked")
+        self.assert_refused("exec", "node@path:./vendor", "--", "node", "bad")
+        self.env["MISE_TRUSTED_CONFIG_PATHS"] += os.pathsep + str(outside)
+        self.assertEqual(
+            self.compare("exec", "node@path:./vendor", "--", "untrusted", "ok"),
+            "ok\n",
+        )
+
     def vendor(self):
         path = self.project / "vendor"
         (path / "bin").mkdir(parents=True)
