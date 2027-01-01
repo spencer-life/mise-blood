@@ -23,7 +23,7 @@ rejects unexpected task history writes in execution fixtures.
 
 ## First use and reused projects
 
-Every sample launches a new process. Ordinary cases reuse the same project and CLI directories on each side after preflight and warmup. The five `cold-` cases repeat listing 500 tasks, a shell task, a pinned environment, an install dry run and a CI task graph. Each invocation gets a new project and home, empty CLI cache and state, and its own copy of any required mock installations. This applies even to preflight, warmups and separate memory runs. Fixture construction and cleanup happen outside the timer.
+Every sample launches a new process. Each workload gets a separate project, cache, state directory and home on each side. In particular, running a task cannot populate the history shown by the separate task listing or info benchmarks. Ordinary cases reuse the same project and CLI directories on each side after preflight and warmup. The five `cold-` cases repeat listing 500 tasks, a shell task, a pinned environment, an install dry run and a CI task graph. Each invocation gets a new project and home, empty CLI cache and state, and its own copy of any required mock installations. This applies even to preflight, warmups and separate memory runs. Fixture construction and cleanup happen outside the timer.
 
 First use measures CLI initialization with warm operating system caches. The runner never flushes the page cache, restarts the machine, downloads packages or times installation. Compare the two binaries within each row. Reused and first-use rows are measured at different times, so their difference can include scheduling and load changes.
 

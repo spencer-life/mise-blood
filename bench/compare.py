@@ -90,7 +90,7 @@ def run(binary, args, fixture, *, rss=False, expected_status=0):
 @contextlib.contextmanager
 def project_for(case, fixtures):
     if not case.first_use:
-        yield fixtures[case.fixture]
+        yield fixtures[case.label]
         return
     # No command, including preflight or --version, ran in this project or
     # its isolated home. Fixture creation and cleanup are outside the timer.
@@ -238,7 +238,8 @@ def report(data):
         f"Run on {data['started_utc']} with {data['system']} "
         f"and {data['cpu_count']} available CPUs.",
         f"Each case used {data['warmup']} warmup and {data['runs']} measured pairs.",
-        "Each sample launched a new process. Reused projects kept CLI state.",
+        "Each sample launched a new process. CLI state stayed separate for each "
+        "side and each case.",
         "Cold cases used fresh projects with empty CLI state and cache for each "
         "launch. OS caches stayed warm in both modes.",
         "Order alternated. All selected checks passed before and during timing.",
@@ -380,6 +381,16 @@ def arguments():
     return options
 
 
+def case_projects(directory, cases):
+    # A preflight that executes tasks can populate history, caches or side
+    # effects. Keep those effects within the exact command being measured.
+    projects = {"empty": Fixture(directory / "empty", "empty")}
+    for case in cases:
+        if not case.first_use and case != REPOSITORY:
+            projects[case.label] = Fixture(directory / case.label, case.fixture)
+    return projects
+
+
 def main():
     options = arguments()
     cases = [c for c in CASES if not options.case or c.label in options.case]
@@ -390,10 +401,8 @@ def main():
     binaries = {"before": options.before, "after": options.after}
     signal.signal(signal.SIGALRM, timeout)
     with tempfile.TemporaryDirectory(prefix="mise-compare-") as tmp:
-        kinds = {c.fixture for c in cases if not c.first_use} | {"empty"}
-        kinds.discard("repository")
         fixtures = {
-            side: {k: Fixture(Path(tmp) / str(i) / k, k) for k in kinds}
+            side: case_projects(Path(tmp) / str(i), cases)
             for i, side in enumerate(SIDES)
         }
         data = {
@@ -418,7 +427,7 @@ def main():
             for i, side in enumerate(SIDES):
                 fixture = Fixture(Path(tmp) / str(i) / "repository", "empty")
                 repository.prepare(fixture)
-                fixtures[side]["repository"] = fixture
+                fixtures[side][REPOSITORY.label] = fixture
                 info = {
                     "python_files": fixture.target_files,
                     "input_sha256": fixture.fingerprint,
@@ -445,7 +454,7 @@ def main():
             )
         if REPOSITORY in cases:
             for side in SIDES:
-                digests = repository.tool_identities(fixtures[side]["repository"])
+                digests = repository.tool_identities(fixtures[side][REPOSITORY.label])
                 expect(data["repository"].setdefault("formatters", digests), digests)
             data["repository"]["git_commit"] = repository.revision()
         print(
@@ -465,7 +474,7 @@ def main():
         for side in SIDES:
             if REPOSITORY in cases:
                 expect(
-                    repository.tool_identities(fixtures[side]["repository"]),
+                    repository.tool_identities(fixtures[side][REPOSITORY.label]),
                     data["repository"]["formatters"],
                 )
                 expect(repository.revision(), data["repository"]["git_commit"])

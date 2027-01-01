@@ -75,8 +75,24 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(result["summary"]["before"]["rss_mib"], 2)
         self.assertIsNone(result["summary"]["ratio_ci95"])
 
+    def test_running_one_command_cannot_populate_another_commands_history(self):
+        cases = [c for c in CASES if c.label in {"hello", "info", "tasks-json"}]
+        projects = compare.case_projects(self.root, cases)
+        with compare.project_for(cases[-1], projects) as fixture:
+            self.assertEqual(fixture.root, self.root / cases[-1].label)
+        for key in ("HOME", "MISE_STATE_DIR", "MISE_CACHE_DIR"):
+            self.assertEqual(len({projects[c.label].env[key] for c in cases}), 3)
+        state = Path(projects["hello"].env["MISE_STATE_DIR"])
+        (state / "task-history").mkdir()
+        for name in ("info", "tasks-json"):
+            self.assertEqual(
+                list(Path(projects[name].env["MISE_STATE_DIR"]).iterdir()), []
+            )
+
     def test_disable_history_applies_to_first_use_and_reused_projects(self):
-        fixtures = {k: Fixture(self.root / k, k) for k in ("empty", "small")}
+        fixtures = compare.case_projects(
+            self.root, [c for c in CASES if c.label == "hello"]
+        )
         for fixture in fixtures.values():
             fixture.env["MISE_TASK_HISTORY"] = "0"
 
@@ -119,7 +135,7 @@ class ComparisonTests(unittest.TestCase):
             patch.object(compare, "run", side_effect=touch),
             self.assertRaises(ValueError),
         ):
-            compare.measure("blood", case, {"small": fixture})
+            compare.measure("blood", case, {"fresh": fixture})
 
     def test_formatter_identity_changes_with_executable_bytes(self):
         path = self.root / "ruff"
