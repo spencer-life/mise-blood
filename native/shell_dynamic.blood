@@ -6,6 +6,7 @@ priv struct ShellOptions {
     name: str = "",
     manual: bool = false,
     quiet: bool = false,
+    status: bool = false,
 }
 
 priv fn shell_options(cli: Cli) -> ShellOptions needs { std.sys.Env } fails { Problem } {
@@ -16,6 +17,8 @@ priv fn shell_options(cli: Cli) -> ShellOptions needs { std.sys.Env } fails { Pr
         let flag = cli.rest[i]
         if flag == "-q" || flag == "--quiet" || flag == "--silent" {
             opts.quiet = true
+        } else if flag == "--status" && !cli.rest.contains("--shims") {
+            opts.status = true
         } else if activate && flag == "--no-hook-env" {
             opts.manual = true
         } else if activate && flag == "--shims" {
@@ -27,7 +30,7 @@ priv fn shell_options(cli: Cli) -> ShellOptions needs { std.sys.Env } fails { Pr
         } else if !activate && (flag == "--reason" || flag.starts_with("--reason=")) {
             let value = if flag == "--reason" { option_value(cli.rest, mut i)? } else { flag[9..].clone() }
             if value != "chpwd" && value != "precmd" { fail invalid("invalid hook reason") }
-        } else if !activate && (flag == "--_snapshot" || flag == "-f" || flag == "--force" ||
+        } else if !activate && (flag == "--_snapshot" || flag == "--_prior" || flag == "-f" || flag == "--force" ||
             flag == "--no-config" || flag == "--no-env") {
             // The ordinary CLI has already consumed the discovery flags.
         } else if opts.name.is_empty() {
@@ -69,6 +72,7 @@ priv struct ShellDelta {
     aliases: Map<str, str> = Map.new(),
     keys: Vec<str> = [],
     paths: Vec<str> = [],
+    report: str = "",
 }
 
 priv fn shell_project(cli: Cli) -> Project needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
@@ -78,7 +82,8 @@ priv fn shell_project(cli: Cli) -> Project needs { std.sys.Env, std.sys.Fs, std.
     project
 }
 
-priv fn shell_delta(cli: Cli, inherited: str, project: Project, expected: Map<str, str> = Map.new()) -> ShellDelta
+priv fn shell_delta(cli: Cli, inherited: str, project: Project, expected: Map<str, str> = Map.new(),
+    messages: ShellMessages = ShellMessages {}) -> ShellDelta
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let settings = cli.clone()
     task_settings(mut settings, project)?
@@ -116,6 +121,7 @@ priv fn shell_delta(cli: Cli, inherited: str, project: Project, expected: Map<st
         if !shell_key(key) { fail invalid("refusing a shell control or reserved environment variable") }
     }
     if delta.keys.len() > 512 || delta.paths.len() > 256 { fail invalid("hook environment too large") }
+    delta.report = shell_report(messages, changes, resolved)
     delta
 }
 
@@ -149,9 +155,11 @@ priv fn dynamic_shell(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.S
             fail invalid("shell activation requires the current directory and ordinary discovery")
         }
         if shell == "fish" { output(fish_prompt(absolute, opts))? }
-        else { output(prompt_script(shell, absolute, opts.manual, opts.quiet))? }
+        else { output(prompt_script(shell, absolute, opts.manual, opts.quiet, opts.status))? }
     } else {
-        let delta = shell_delta(cli, path, shell_project(cli)?)?
+        let project = shell_project(cli)?
+        let messages = shell_messages(project, opts)?
+        let delta = shell_delta(cli, path, project, Map.new(), messages)?
         if cli.rest.contains("--_snapshot") {
             output(std.json.encode(delta))?
             return 0
@@ -164,8 +172,9 @@ priv fn dynamic_shell(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.S
         if cli.no_config { absolute.push(" --no-config") }
         if cli.global_only { absolute.push(" --global") }
         if cli.local_only { absolute.push(" --local") }
-        if shell == "fish" { output(fish_frame(absolute, delta)?)? }
-        else { output(frame_script(shell, absolute, delta))? }
+        let code = if shell == "fish" { fish_frame(absolute, delta)? } else { frame_script(shell, absolute, delta) }
+        shell_show_status(messages, delta.report, cli.rest.contains("--_prior"), project.cwd)?
+        output(code)?
     }
     0
 }

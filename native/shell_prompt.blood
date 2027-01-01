@@ -45,7 +45,7 @@ priv const BASH_REGISTER: str = r#"    local __mb_kind __mb_entry
     PROMPT_COMMAND+=(__miseblood_hook)
 "#
 
-priv const BASH_REMOVE: str = r#"        local __mb_index __mb_prior
+priv const BASH_REMOVE: str = r#"        local __mb_index __MBL_PREVIOUS
         case "$(builtin declare -p PROMPT_COMMAND 2>/dev/null || :)" in
             'declare -a PROMPT_COMMAND='*)
                 for __mb_index in "${!PROMPT_COMMAND[@]}"; do
@@ -56,9 +56,9 @@ priv const BASH_REMOVE: str = r#"        local __mb_index __mb_prior
                 if [[ "$__MBL_PROMPT_KIND" == absent && "${#PROMPT_COMMAND[@]}" == 0 ]]; then
                     builtin unset -v PROMPT_COMMAND
                 elif [[ "$__MBL_PROMPT_KIND" == scalar && "${#PROMPT_COMMAND[@]}" == 1 && -n "${PROMPT_COMMAND[0]+x}" ]]; then
-                    __mb_prior="${PROMPT_COMMAND[0]}"
+                    __MBL_PREVIOUS="${PROMPT_COMMAND[0]}"
                     builtin unset -v PROMPT_COMMAND
-                    PROMPT_COMMAND="$__mb_prior"
+                    PROMPT_COMMAND="$__MBL_PREVIOUS"
                 fi
                 ;;
         esac
@@ -138,7 +138,7 @@ function __miseblood_init {
     function __miseblood_hook {
         local __mb_previous=$?
         @LOCAL@
-        local __mb_code
+        local __mb_code __MBL_PREVIOUS=""
         if [[ "${__MBL_FRAME-}" == 'v1-@SHELL@' ]]; then
             @RESTORE@ || return 1
             # Re-resolve every prompt. Skip the parent edits only when the
@@ -151,9 +151,14 @@ function __miseblood_init {
                     return @STATUS@
                 fi
             fi
+            __MBL_PREVIOUS="${__MBL_REPORT-}"
             \__miseblood_restore || return 1
         fi
-        if __mb_code="$(command @EXE@ hook-env -s @SHELL@)"; then
+        if [[ -n "$__MBL_PREVIOUS" ]]; then
+            if __mb_code="$(builtin printf '%s' "$__MBL_PREVIOUS" | command @EXE@ hook-env -s @SHELL@ --_prior)"; then
+                builtin eval "$__mb_code" || :
+            fi
+        elif __mb_code="$(command @EXE@ hook-env -s @SHELL@)"; then
             builtin eval "$__mb_code" || :
         fi
         return @STATUS@
@@ -194,10 +199,11 @@ fi
 fi
 "#
 
-priv fn prompt_script(shell: str, executable: str, manual: bool = false, quiet: bool = false) -> str {
+priv fn prompt_script(shell: str, executable: str, manual: bool = false, quiet: bool = false, status: bool = false) -> str {
     let bash = shell == "bash"
     let mode = if manual { "manual" } else { "auto" }
     if quiet { mode.push("-quiet") }
+    if status { mode.push("-status") }
     PROMPT.replace("@SESSION@", session_script(SESSION_REGISTER, bash))
         .replace("@SESSION_REMOVE@", session_script(SESSION_REMOVE, bash))
         .replace("@GUARD@", shell_guard(shell)).replace("@SHELL@", shell)
@@ -210,7 +216,7 @@ priv fn prompt_script(shell: str, executable: str, manual: bool = false, quiet: 
         .replace("@REMOVE@", if manual { "" } else if bash { BASH_REMOVE } else { ZSH_REMOVE })
         .replace("@REFRESH@", if manual { ":" } else { r"\__miseblood_hook" })
         .replace("@MODE@", mode)
-        .replace("hook-env -s", if quiet { "hook-env --quiet -s" } else { "hook-env -s" })
+        .replace("hook-env -s", if quiet { "hook-env --quiet -s" } else if status { "hook-env --status -s" } else { "hook-env -s" })
         .replace("@LOCAL@", shell_local(shell))
         .replace("@STATUS@", if bash { r"$__mb_previous" } else { "0" })
         .replace("@EXE@", executable)

@@ -19,7 +19,7 @@ priv const FISH_APPLY: str = r#"else if builtin contains -- __miseblood_apply (b
     builtin false
 else
     function __miseblood_apply
-        if builtin contains -- __miseblood_restore (builtin functions --all --names); or builtin set --names | builtin string match -rq '^__MBL_(FRAME|KEYS|PRIOR_PATH|CURRENT_PATH|PATHS|SAVED_|LAST_|ALIAS_|DIRECTORY|SNAPSHOT)'
+        if builtin contains -- __miseblood_restore (builtin functions --all --names); or builtin set --names | builtin string match -rq '^__MBL_(FRAME|KEYS|PRIOR_PATH|CURRENT_PATH|PATHS|SAVED_|LAST_|ALIAS_|DIRECTORY|SNAPSHOT|REPORT)'
             builtin printf '%s\n' 'miseblood: private shell state already exists' >&2
             return 1
         end
@@ -108,7 +108,7 @@ priv const FISH_RESTORE: str = r#"        builtin set -gu --unpath __MBL_CURRENT
             end
 "#
 
-priv const FISH_FINISH: str = r#"            builtin set -eg __MBL_FRAME __MBL_KEYS __MBL_PATHS __MBL_PRIOR_PATH __MBL_CURRENT_PATH __MBL_DIRECTORY __MBL_SNAPSHOT
+priv const FISH_FINISH: str = r#"            builtin set -eg __MBL_FRAME __MBL_KEYS __MBL_PATHS __MBL_PRIOR_PATH __MBL_CURRENT_PATH __MBL_DIRECTORY __MBL_SNAPSHOT __MBL_REPORT
             builtin functions --erase __miseblood_restore
         end
     end
@@ -123,13 +123,16 @@ end
 
 priv fn fish_frame(executable: str, delta: ShellDelta) -> str fails { Problem } {
     let code = FISH_FRAME.replace("@EXE@", executable)
-    if delta.keys.is_empty() && delta.paths.is_empty() && delta.aliases.is_empty() {
+    if delta.keys.is_empty() && delta.paths.is_empty() && delta.aliases.is_empty() && delta.report.is_empty() {
         code.push("end\n")
         return code
     }
     code.push(FISH_APPLY.replace("@KEYS@", std.text.join(delta.keys, " ")))
     let snapshot = mbl.shell.fish_quote(std.json.encode(delta))
     code.push("        builtin set -gu --unpath __MBL_SNAPSHOT $snapshot\n")
+    if !delta.report.is_empty() {
+        code.push("        builtin set -gu --unpath __MBL_REPORT ${mbl.shell.fish_quote(delta.report)}\n")
+    }
     for key in delta.keys {
         if key.starts_with("fish_") || key == "FISH_VERSION" || key == "version" ||
             key == "CMD_DURATION" || key == "pipestatus" || key == "umask" || key == "hostname" {

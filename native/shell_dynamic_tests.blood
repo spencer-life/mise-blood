@@ -60,3 +60,25 @@ test "Fish shell code quotes paths and variables without expanding command subst
     assert !prompt.contains("--on-variable") && !prompt.contains("--on-event")
     assert (try fish_frame(exe, ShellDelta { keys: ["fish_function_path"] })).is_err()
 }
+
+test "shell status compares fingerprints and filters ignored names without printing values" {
+    provide { std.sys.Stdio.Capture } {
+        let before = ShellReport { tools: ["node@24.0.0"], paths: ["/work/old"] }
+        let after = ShellReport { tools: ["node@26.0.0"], paths: ["/work/new"] }
+        before.variables.insert("ALPHA", "private")
+        before.variables.insert("REMOVE", "hidden")
+        after.variables.insert("ALPHA", "replaced")
+        after.variables.insert("NEW", "another value")
+        after.variables.insert("IGNORE_ME", "private")
+        let messages = ShellMessages { env: true, tools: true, ignore: ["IGNORE_*"] }
+        shell_message_diff(messages, before, after, "/work")
+        assert std.sys.Stdio.Capture.stderr_text()? ==
+            "miseblood +node@26.0.0\nmiseblood -node@24.0.0\nmiseblood ~ALPHA +NEW -REMOVE\nmiseblood +./new\nmiseblood -./old\n"
+        assert std.sys.Stdio.Capture.stdout_bytes().is_empty()
+        std.sys.Stdio.Capture.clear_stderr()
+        shell_message_diff(messages, after, after, "/work")
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        shell_message_line(["+A", "+中", "+C"], 16)
+        assert std.sys.Stdio.Capture.stderr_text()? == "miseblood +A +…\n"
+    }
+}

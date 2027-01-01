@@ -32,6 +32,7 @@ else
         builtin set -gu --unpath __MBL_MARKER_OWNED yes
     end
     function __miseblood_hook
+        builtin set -lu __prior ""
         if builtin test "$__MBL_FRAME" = v1-fish
             if builtin test "$PWD" = "$__MBL_DIRECTORY"; and __miseblood_restore unchanged
                 builtin set -l __fresh (__miseblood_restore original @EXE@ hook-env -s fish --_snapshot)
@@ -43,10 +44,16 @@ else
                     return 0
                 end
             end
+            builtin set __prior "$__MBL_REPORT"
             __miseblood_restore; or return 1
         end
-        command @EXE@ hook-env -s fish | builtin source
-        builtin test "$pipestatus" = '0 0'
+        if builtin test -n "$__prior"
+            builtin printf '%s' "$__prior" | command @EXE@ hook-env -s fish --_prior | builtin source
+            builtin test "$pipestatus" = '0 0 0'
+        else
+            command @EXE@ hook-env -s fish | builtin source
+            builtin test "$pipestatus" = '0 0'
+        end
     end
     if not builtin contains -- miseblood (builtin functions --all --names)
 @SESSION@        builtin set -gu --unpath __MBL_WRAPPER (builtin functions miseblood | builtin string collect)
@@ -81,12 +88,13 @@ end
 priv fn fish_prompt(executable: str, opts: ShellOptions) -> str {
     let mode = if opts.manual { "manual" } else { "auto" }
     if opts.quiet { mode.push("-quiet") }
+    if opts.status { mode.push("-status") }
     FISH_PROMPT.replace("@MODE@", mode)
         .replace("@SESSION@", FISH_SESSION)
         .replace("@SESSION_REMOVE@", FISH_SESSION_REMOVE)
         .replace("@REGISTER@", if opts.manual { "" } else { FISH_REGISTER })
         .replace("@UNREGISTER@", if opts.manual { "" } else { "__miseblood_prompt __miseblood_pwd " })
         .replace("@REFRESH@", if opts.manual { "builtin true" } else { "__miseblood_hook" })
-        .replace("hook-env -s", if opts.quiet { "hook-env --quiet -s" } else { "hook-env -s" })
+        .replace("hook-env -s", if opts.quiet { "hook-env --quiet -s" } else if opts.status { "hook-env --status -s" } else { "hook-env -s" })
         .replace("@EXE@", executable)
 }

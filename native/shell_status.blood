@@ -1,0 +1,169 @@
+namespace mbl
+
+priv struct ShellMessages {
+    env: bool = false,
+    tools: bool = false,
+    ignore: Vec<str> = [],
+    width: u64 = 0,
+}
+
+priv fn shell_message_toggle(doc: toml.Value, key: str, previous: bool) -> bool fails { Problem } {
+    if doc.get(key).is_none() { return previous }
+    doc.get_bool(key) ?? fail invalid("expected a boolean for settings.status.$key")
+}
+
+priv fn shell_messages(p: Project, opts: ShellOptions) -> ShellMessages
+    needs { std.sys.Env, std.sys.Stdio, std.os.Libc } fails { Problem } {
+    let messages = ShellMessages {}
+    if opts.quiet { return messages }
+    let truncate = true
+    let global_truncate = true
+    for layer in settings_layers(p) {
+        let .Some(settings) = layer.doc.get_table("settings") else { continue }
+        if (settings.get_bool("quiet") ?? false) || (settings.get_bool("silent") ?? false) { return ShellMessages {} }
+        if settings.get_bool("truncate") is .Some(value) { global_truncate = value }
+        let .Some(status) = settings.get("status") else { continue }
+        if !(status is .Table(_)) { fail invalid("expected a settings.status table") }
+        messages.env = shell_message_toggle(status, "show_env", messages.env)?
+        messages.tools = shell_message_toggle(status, "show_tools", messages.tools)?
+        truncate = shell_message_toggle(status, "truncate", truncate)?
+        if status.get("show_env_ignore") is .Some(patterns) {
+            let .Array(items) = patterns else { fail invalid("expected an array of status.show_env_ignore patterns") }
+            messages.ignore = []
+            for item in items {
+                let .Str(pattern) = item else { fail invalid("expected a status.show_env_ignore pattern") }
+                messages.ignore.push(pattern.trim().clone())
+            }
+        }
+    }
+    if std.sys.Env.var("MISE_STATUS_MESSAGE_SHOW_ENV").is_some() {
+        messages.env = flag_env("MISE_STATUS_MESSAGE_SHOW_ENV")?
+    }
+    if std.sys.Env.var("MISE_STATUS_MESSAGE_SHOW_TOOLS").is_some() {
+        messages.tools = flag_env("MISE_STATUS_MESSAGE_SHOW_TOOLS")?
+    }
+    if std.sys.Env.var("MISE_STATUS_MESSAGE_SHOW_ENV_IGNORE") is .Some(ignore) {
+        messages.ignore = ignore.split(",").map { s => s.trim().clone() }
+    }
+    messages.env = messages.env || opts.status
+    messages.tools = messages.tools || opts.status
+    if !messages.env && !messages.tools { return messages }
+    if messages.ignore.len() > 256 || (messages.ignore.any { pattern => pattern.len() > 256 }) {
+        fail invalid("too many or oversized status.show_env_ignore patterns")
+    }
+    if std.sys.Env.var("MISE_STATUS_MESSAGE_TRUNCATE").is_some() {
+        truncate = flag_env("MISE_STATUS_MESSAGE_TRUNCATE")?
+    }
+    if std.sys.Env.var("MISE_TRUNCATE").is_some() { global_truncate = flag_env("MISE_TRUNCATE")? }
+    if truncate && global_truncate && std.sys.Stdio.is_tty(2) {
+        if (try std.os.term_winsize(2)).ok() is .Some(size) {
+            messages.width = if size.cols < 60 { 60 } else { size.cols.to_u64() }
+        }
+    }
+    messages
+}
+
+// The private comparison record contains names and hashes, never variable
+// values or alias bodies. An active hook passes this record on stdin only.
+@derive(std.Json)
+priv struct ShellReport {
+    variables: Map<str, str> = Map.new(),
+    tools: Vec<str> = [],
+    paths: Vec<str> = [],
+}
+
+priv fn shell_report(messages: ShellMessages, changes: Changes, tools: mbl.tools.Resolved) -> str {
+    if !messages.env && !messages.tools { return "" }
+    let report = ShellReport {}
+    if messages.env {
+        for key in changes.set.keys_view() {
+            if (messages.ignore.any { pattern => walk.glob_at(pattern, 0, key, 0, .Sensitive) }) { continue }
+            if changes.set.get_view(key) is .Some(value) {
+                report.variables.insert(key.clone(), std.enc.hex_str(std.crypto.sha256(value)))
+            }
+        }
+        report.paths = changes.paths.clone()
+    }
+    if messages.tools {
+        for item in tools.selected {
+            if !item.installed || item.graph_pin || !release_label(item.version) || !completion_name(item.name) { continue }
+            let label = "${item.name}@${item.version}"
+            if !report.tools.contains(label) { report.tools.push(label) }
+        }
+    }
+    std.json.encode(report)
+}
+
+priv fn shell_message_line(values: Vec<str>, width: u64) needs { std.sys.Stdio } {
+    if values.is_empty() { return }
+    let line = "miseblood ${std.text.join(values, " ")}"
+    if width > 0 && std.text.str_width(line) > width {
+        let index: u64 = 0
+        let cells: u64 = 0
+        while index < line.len() {
+            let next = std.text.next_grapheme(line, index)
+            cells += std.text.grapheme_width(line[index..next])
+            if cells >= width { break }
+            index = next
+        }
+        std.sys.Stdio.eprintln("${line[0..index]}…")
+    } else { std.sys.Stdio.eprintln(line) }
+}
+
+priv fn shell_message_entries(add: Vec<str>, exclude: Vec<str>, sign: str, width: u64, cwd: str = "")
+    needs { std.sys.Stdio } {
+    let values: Vec<str> = []
+    for item in add {
+        if exclude.contains(item) || std.text.escape_term_hazards(item) != item { continue }
+        if cwd.is_empty() {
+            if completion_name(item) { values.push("$sign$item") }
+        } else if mbl.shell.safe_path(item) {
+            let label = if below(item, cwd) { "./${std.path.relative(cwd, item)}" } else { item.clone() }
+            values.push("$sign$label")
+        }
+    }
+    shell_message_line(values, width)
+}
+
+priv fn shell_message_diff(messages: ShellMessages, previous: ShellReport, next: ShellReport, cwd: str)
+    needs { std.sys.Stdio } {
+    if messages.tools {
+        shell_message_entries(next.tools, previous.tools, "+", messages.width)
+        shell_message_entries(previous.tools, next.tools, "-", messages.width)
+    }
+    if !messages.env { return }
+    let keys: Vec<str> = []
+    for key in next.variables.keys_view() { keys.push(key.clone()) }
+    keys.sort()
+    let old: Vec<str> = []
+    for key in previous.variables.keys_view() { old.push(key.clone()) }
+    old.sort()
+    for key in old { if !next.variables.contains(key) { keys.push(key.clone()) } }
+    let values: Vec<str> = []
+    for key in keys {
+        if !shell_key(key) || (messages.ignore.any { pattern => walk.glob_at(pattern, 0, key, 0, .Sensitive) }) { continue }
+        let prior = previous.variables.lookup(key)
+        let now = next.variables.lookup(key)
+        if prior.is_none() { values.push("+$key") }
+        else if now.is_none() { values.push("-$key") }
+        else if prior != now { values.push("~$key") }
+    }
+    shell_message_line(values, messages.width)
+    shell_message_entries(next.paths, previous.paths, "+", messages.width, cwd)
+    shell_message_entries(previous.paths, next.paths, "-", messages.width, cwd)
+}
+
+priv fn shell_show_status(messages: ShellMessages, current: str, prior: bool, cwd: str)
+    needs { std.sys.Stdio } fails { Problem } {
+    let previous: ShellReport = if prior {
+        if std.sys.Stdio.is_tty(0) { fail invalid("expected a private status pipe") }
+        let data = std.sys.Stdio.read_all_bytes(2 * 1024 * 1024) ?? fail invalid("oversized shell status")
+        std.json.decode_bytes(data) ?? fail invalid("invalid prior shell status")
+    } else { ShellReport {} }
+    if current.is_empty() { return }
+    if previous.variables.len() > 512 || previous.paths.len() > 256 || previous.tools.len() > 1024 {
+        fail invalid("invalid prior shell status")
+    }
+    let next: ShellReport = std.json.decode(current) ?? fail invalid("invalid current shell status")
+    shell_message_diff(messages, previous, next, cwd)
+}

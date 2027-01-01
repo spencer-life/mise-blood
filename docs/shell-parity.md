@@ -35,6 +35,30 @@ always checks the current project. It starts no background operations.
 all print the same [completion script](port.md#completion-and-prompt-behavior)
 for the selected shell.
 
+## Displaying changes at the prompt
+
+Use `miseblood activate bash --status` or `miseblood hook-env -s bash --status`
+to see tool versions, variable names and project paths on standard error.
+Fish and Zsh accept the same flag. `+` means a new entry, `~` a changed
+variable and `-` a removed entry. Only names appear for environment variables.
+The active prompt keeps the previous report in private shell state, so
+unchanged prompts stay quiet. One-shot `hook-env` reports the current selection.
+
+To enable only specific messages in a trusted project, use these settings.
+
+```toml
+[settings.status]
+show_tools = true
+show_env = true
+show_env_ignore = ["GO*", "PRIVATE_*"]
+truncate = true
+```
+
+`MISE_STATUS_MESSAGE_SHOW_TOOLS`, `MISE_STATUS_MESSAGE_SHOW_ENV`,
+`MISE_STATUS_MESSAGE_SHOW_ENV_IGNORE` and `MISE_STATUS_MESSAGE_TRUNCATE`
+override these settings. Separate ignore patterns with commas. `--quiet`
+and `--silent` suppress the messages. Static shims have no status hook.
+
 ## Installing completions
 
 Run `miseblood completion bash --install` to save the Bash script. Substitute

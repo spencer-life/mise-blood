@@ -360,14 +360,15 @@ replaced or pruned. Run activate bash --shims or activate zsh --shims
 to print the PATH setup.
 """
         "activate" => """
-activate [bash|fish|zsh] [--shims | --no-hook-env] [--quiet]
+activate [bash|fish|zsh] [--shims | --no-hook-env] [--status] [--quiet]
 Print prompt integration for a shell. Inspect the output before evaluating
 it. --shims adds an existing shims directory without a prompt hook.
 --no-hook-env loads the command wrapper but leaves refreshes to you.
 Call hook-env to print one refresh, then evaluate its output.
+--status shows changes in tool versions, environment names and project paths.
 """
         "deactivate" => "deactivate [bash|fish|zsh]\nPrint shell commands to restore the prior environment.\n"
-        "hook-env" => "hook-env --shell bash|fish|zsh\nPrint one environment refresh for the active shell.\n"
+        "hook-env" => "hook-env --shell bash|fish|zsh [--status] [--quiet]\nPrint one environment refresh for the active shell.\n"
         "generate" | "gen" | "g" => """
 generate config [PATH | --global] [--dry-run] [--force] [--tool-versions FILE]
 generate task-docs [--style simple|detailed] [-o FILE [--inject]]
