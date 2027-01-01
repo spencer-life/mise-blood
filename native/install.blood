@@ -114,6 +114,21 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
             if !layer.global && layer.source == local { owner = local.clone() }
         }
     }
+    let preview = opts.dry || opts.status
+    if catalog.management_unsupported && (preview || opts.locked) {
+        // Do not change the catalog used by link, editing or uninstall.
+        // Locked installs consume existing bindings. They never refresh
+        // the lock, run bootstrap services or start an automatic update.
+        for layer in p.files {
+            if !mbl.tools.install_layer(layer.doc, preview) {
+                fail invalid("unsupported tool configuration for install")
+            }
+        }
+        if !preview && (catalog.requests.values_view().any { req => catalog.version_files.contains(req.source) }) {
+            fail unsupported("installation from a version file")
+        }
+        catalog.management_unsupported = false
+    }
     let versions = mbl.tools.install_selection(catalog, opts.specs, owner)?
     if opts.json { return show_install_plan(versions, opts.status)? }
     let missing: Vec<mbl.tools.Version> = []

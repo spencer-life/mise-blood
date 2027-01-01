@@ -580,6 +580,14 @@ the printed directory back to the corresponding vacant slot under
 
 ## Installing releases
 
+An install preview can inspect projects with a managed lockfile, bootstrap
+services, automatic update preferences and existing Git-based Python tools.
+It never starts services, contacts a custom version feed or runs an update.
+In locked mode the installer can consume an existing release binding even when
+`settings.lockfile` is true. It leaves the lock and bootstrap configuration
+untouched. Custom download definitions, Git applications and active version
+files still have stricter limits on applying a plan than on reading it.
+
 Explicit `install` and `use` commands create versions in the
 [configured tool store](#storage-and-overrides). Use absolute paths for
 `MISEBLOOD_DATA_DIR`, `MISEBLOOD_CACHE_DIR` and `MISEBLOOD_STATE_DIR`.

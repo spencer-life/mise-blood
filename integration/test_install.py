@@ -98,6 +98,49 @@ class Install(unittest.TestCase):
     def install(self, status=0):
         return self.invoke("install", "--locked", "--archive", "release", status=status)
 
+    def test_locked_install_consumes_an_existing_managed_lock_without_bootstrap(self):
+        self.release(tar([(NODE, PROGRAM)]))
+        self.config.write_text(
+            '[tools]\nnode = { version = "1", auto_update = "7d" }\n'
+            "[settings]\nlockfile = true\n"
+            '[bootstrap.services]\ndemo = { run = "touch ran" }\n'
+        )
+        before = (self.config.read_bytes(), self.lock.read_bytes())
+        for flags in (
+            ("install", "--locked"),
+            ("--locked", "install"),
+            ("install",),
+        ):
+            plan = self.invoke(*flags, "--dry-run", "--json")
+            self.assertEqual(json.loads(plan.stdout)["missing_count"], 1)
+            self.assertFalse(self.installs.exists())
+        self.install()
+        self.assertTrue((self.version / "bin/node").is_file())
+        self.assertEqual((self.config.read_bytes(), self.lock.read_bytes()), before)
+        self.assertFalse((self.f.project / "ran").exists())
+
+    def test_inspection_never_enables_custom_downloads_or_unknown_selectors(self):
+        self.release(tar([(NODE, PROGRAM)]))
+        self.config.write_text(
+            '[tools]\nnode = { version = "1", version_list_url = '
+            '"https://example.invalid/versions", version_expr = "ignored" }\n'
+        )
+        plan = self.invoke("install", "--locked", "--dry-run", "--json")
+        self.assertEqual(json.loads(plan.stdout)["missing_count"], 1)
+        self.install(1)
+        for custom in (
+            '[hooks]\npostinstall = "touch ran"\n[tools]\nnode = "1"',
+            '[tools]\nnode = {version="1", postinstall="touch ran"}',
+            '[tools]\nnode = {version="1", auto_update=13}',
+            '[tools]\nnode = {version="1", unsupported_field=true}',
+            '[alias.node.versions]\nold="1"\n[tools]\nnode = "old"',
+        ):
+            self.config.write_text(custom)
+            self.invoke("install", "--locked", "--dry-run", "--json", status=1)
+            self.install(1)
+        self.assertFalse(self.installs.exists())
+        self.assertFalse((self.f.project / "ran").exists())
+
     def test_task_only_release_needs_exact_lock_spec_and_local_trust(self):
         self.release(tar([(NODE, PROGRAM)]))
         self.config.write_text(
