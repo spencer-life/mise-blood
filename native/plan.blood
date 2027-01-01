@@ -21,6 +21,10 @@ priv struct Plan {
     roots: Vec<u64> = [],
     order: Vec<u64> = [],
     edges: Vec<(u64, u64)> = [],
+    // Keep declared relations separate from scheduler-only barriers.
+    inspecting: bool = false,
+    declared: Vec<DefinitionEdge> = [],
+    unresolved: Map<u64, Vec<UnresolvedField>> = Map.new(),
 }
 
 priv fn requests(rest: Vec<str>) -> Vec<Call> fails { Problem } {
@@ -117,6 +121,10 @@ priv fn dependency(mut plan: Plan, b: Book, id: u64, spec: Dependency, post: boo
         if name == plan.calls[id].name && !spec.tag.is_empty() { continue }
         let phase = post || plan.calls[id].post
         let dep = add_call(mut plan, name, spec.args, spec.env, phase)
+        if plan.inspecting {
+            let kind = if post { "depends_post" } else { "depends" }
+            plan.declared.push(DefinitionEdge { from: id, to: dep, kind })
+        }
         if post {
             if !plan.calls[dep].triggers.contains(id) { plan.calls[dep].triggers.push(id) }
         } else {
@@ -168,9 +176,10 @@ priv fn sort_plan(plan: Plan) -> Vec<u64> fails { Problem } {
     out
 }
 
-priv fn build_plan(p: Project, b: Book, requested: Vec<Call>, skip_deps: bool, validating: bool) -> Plan
+priv fn build_plan(p: Project, b: Book, requested: Vec<Call>, skip_deps: bool, validating: bool,
+    inspecting: bool = false) -> Plan
     needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
-    let plan = Plan { indices: std.SecureMap.new()? }
+    let plan = Plan { indices: std.SecureMap.new()?, inspecting }
     for call in requested {
         for name in expand_names(b, call.name)? {
             let id = add_call(mut plan, name, call.args, call.overrides)
@@ -185,8 +194,14 @@ priv fn build_plan(p: Project, b: Book, requested: Vec<Call>, skip_deps: bool, v
             let i = stack.pop() ?? break
             let start = plan.calls.len()
             let .Some(t) = b.tasks.get_view(plan.calls[i].name) else { fail invalid("missing task") }
-            for spec in t.depends { dependency(mut plan, b, i, rendered_dependency(spec, t, p, mut env)?, false)? }
-            for spec in t.post { dependency(mut plan, b, i, rendered_dependency(spec, t, p, mut env)?, true)? }
+            for raw in t.depends {
+                let .Some(spec) = graph_dependency(mut plan, p, t, i, raw, "depends", mut env)? else { continue }
+                dependency(mut plan, b, i, spec, false)?
+            }
+            for raw in t.post {
+                let .Some(spec) = graph_dependency(mut plan, p, t, i, raw, "depends_post", mut env)? else { continue }
+                dependency(mut plan, b, i, spec, true)?
+            }
             if validating && !t.entries.is_empty() { validation_edges(mut plan, b, t, i)? }
             for k in start..plan.calls.len() { stack.push(k) }
         }
@@ -195,7 +210,7 @@ priv fn build_plan(p: Project, b: Book, requested: Vec<Call>, skip_deps: bool, v
         for id in 0..plan.calls.len() {
             let .Some(t) = b.tasks.get_view(plan.calls[id].name) else { continue }
             for raw in t.wait_for {
-                let spec = rendered_dependency(raw, t, p, mut env)?
+                let .Some(spec) = graph_dependency(mut plan, p, t, id, raw, "wait_for", mut env)? else { continue }
                 let names = dependency_names(b, spec)?
                 // An unqualified wait applies to every selected invocation.
                 // An explicit argument list only matches that invocation.
@@ -210,7 +225,10 @@ priv fn build_plan(p: Project, b: Book, requested: Vec<Call>, skip_deps: bool, v
                     if plan.calls[dep].post == waiting { same.push(dep) } else { other.push(dep) }
                 }
                 let matched = if same.is_empty() { other } else { same }
-                for dep in matched { edge(mut plan, id, dep) }
+                for dep in matched {
+                    if inspecting { plan.declared.push(DefinitionEdge { from: id, to: dep, kind: "wait_for" }) }
+                    edge(mut plan, id, dep)
+                }
             }
         }
     }

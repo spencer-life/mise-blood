@@ -43,7 +43,7 @@ priv fn task_cache_defaults(mut b: Book, p: Project)
             let .Some(t) = b.tasks.remove(name) else { continue }
             if layer.global || below(t.root, layer.root) {
                 if defaults is .Some(value) && t.spec.get("cache").is_none() &&
-                    !t.sources.is_empty() && t.spec.get("outputs").is_some() {
+                    !t.sources.is_empty() && t.spec.get("outputs").is_some() && task_output_kind(t) != "auto" {
                     t.cache = value.clone()
                 }
                 for key in keys { if !t.global_env.contains(key) { t.global_env.push(key.clone()) } }
@@ -148,7 +148,9 @@ priv fn task_artifact(p: Project, cli: Cli, cfg: RunSettings, t: Task, call: Cal
     if !t.cache.command_inputs.is_empty() { fail unsupported("cache command inputs") }
     if !job.stages.is_empty() { fail unsupported("artifact caching of nested task groups") }
     if job.sources.is_empty() { fail invalid("task ${t.name} cache requires at least one source") }
-    if t.spec.get("outputs").is_none() { fail invalid("task ${t.name} cache requires explicit outputs") }
+    if t.spec.get("outputs").is_none() || task_output_kind(t) == "auto" {
+        fail invalid("task ${t.name} cache requires explicit outputs")
+    }
     if std.path.resolve(job.cwd)? != job.cwd { fail invalid("expected a canonical cache task directory") }
     let root = artifact_root()?
     if below(root, job.cwd) || below(job.cwd, root) { fail invalid("keep the task cache outside the project") }

@@ -71,7 +71,13 @@ priv fn task_spec(name: str, raw: toml.Value, root: str, source: str, global: bo
         t.post = dependency_list(raw, "depends_post")?
         t.wait_for = dependency_list(raw, "wait_for")?
         t.sources = field_list(raw, "sources")?
-        t.outputs = field_list(raw, "outputs")?
+        if raw.get("outputs") is .Some(.Table(options)) {
+            for option in options {
+                if option.key != "auto" || !(option.value is .Bool(_)) {
+                    fail invalid("expected outputs.auto to be a boolean")
+                }
+            }
+        } else { t.outputs = field_list(raw, "outputs")? }
         if raw.get("run") is .Some(value) { task_run(mut t, value)? }
         t.usage = raw.get_str("usage") ?? ""
         if raw.get_str("file") is .Some(path) {

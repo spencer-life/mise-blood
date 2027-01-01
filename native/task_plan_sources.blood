@@ -1,0 +1,72 @@
+namespace mbl
+
+// Input paths are relative to the working directory, even for tasks
+// declared in another directory. Only files contribute to the listing.
+// The directory walk is unnecessary for literal paths and shallow globs.
+priv fn definition_files(cwd: str, patterns: Vec<str>) -> Vec<str>
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let candidates: Vec<str> = []
+    let excludes: Vec<str> = []
+    for source in patterns {
+        if source.is_empty() { continue }
+        if source == "!@gitignore" { fail unsupported("gitignore-aware task source inspection") }
+        if source.starts_with("!") { excludes.push(source[1..].clone()); continue }
+        let pattern = if source.starts_with("\\!") { source[1..].clone() } else { source.clone() }
+        let absolute = std.path.normalize(std.path.join(cwd, pattern))
+        if pattern.contains("*") || pattern.contains("?") || pattern.contains("[") || pattern.contains("{") {
+            let base = watch_prefix(absolute)
+            if base == "/" { fail invalid("task source would search the filesystem root") }
+            let .Some(st) = status_stat(base)? else { continue }
+            if !(st.kind is .Dir) { continue }
+            let matches = mbl.runner.artifact_matches(base, std.path.relative(base, absolute)) ??
+                fail invalid("cannot enumerate task source files")
+            for path in matches { candidates.push(path.clone()) }
+        } else if absolute != "/" { candidates.push(absolute) }
+    }
+    let files: Vec<str> = []
+    for path in candidates {
+        let .Some(st) = status_stat(path)? else { continue }
+        if !(st.kind is .File) { continue }
+        let name = std.path.relative(cwd, path)
+        let ignored = for pattern in excludes {
+            let target = if std.path.is_abs(pattern) { path } else { name }
+            if walk.glob_at(pattern, 0, target, 0, .Sensitive) { break true }
+        } else { false }
+        if !ignored { files.push(name) }
+    }
+    files.sort()
+    files.dedup()
+    files
+}
+
+priv fn plan_patterns(values: Vec<str>, field: str, p: Project, t: Task, env: Changes,
+    mut unresolved: Vec<UnresolvedField>) -> Vec<str> needs { std.sys.Env } {
+    let patterns: Vec<str> = []
+    for raw in values {
+        let pattern = render(raw, t.root, p.cwd, env) catch {
+            Problem { .. } => {
+                unresolved.push(unresolved_field(field, raw))
+                raw.clone()
+            }
+        }
+        patterns.push(pattern)
+    }
+    patterns
+}
+
+priv fn planned_definition(p: Project, t: Task, call: Call, id: u64, skip: bool, env: Changes,
+    move unresolved: Vec<UnresolvedField>) -> DefinitionTask
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let dir = if t.spec.get_str("dir") is .Some(raw) { env_path(raw, t.root, p.cwd, env)? }
+        else if t.global { p.cwd.clone() } else { t.root.clone() }
+    let patterns = plan_patterns(t.sources, "sources", p, t, env, mut unresolved)
+    let files = if (patterns.any { pat => has_template(pat) }) { [] } else { definition_files(dir, patterns)? }
+    let outputs = plan_patterns(t.outputs, "outputs", p, t, env, mut unresolved)
+    DefinitionTask {
+        id, name: call.name.clone(), phase: if call.post { "post" } else { "normal" },
+        args: call.args.clone(), env: call.overrides.clone(), skipped: skip,
+        dir, config_source: t.source.clone(), unresolved,
+        sources: DefinitionSources { patterns, files },
+        outputs: DefinitionOutputs { kind: task_output_kind(t), patterns: outputs },
+    }
+}

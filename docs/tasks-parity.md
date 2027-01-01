@@ -147,6 +147,20 @@ parents that started. A cleanup task still needs successful prerequisites. The f
 failure sets the exit code. A run-wide timeout or an interrupt stops the entire run.
 See the [cleanup tests](../integration/test_task_cleanup.py) for examples.
 
+## Inspect declared calls and inputs
+
+With `experimental = true` under `[settings]`, `miseblood tasks plan -J build`
+prints version 1 of the definition plan. The JSON includes configuration files,
+root IDs, normal and post invocations, declared dependency and run edges, resolved
+source files, output kinds and unresolved expressions. Ordered `run` edges carry
+their zero-based step index. `tasks plan build ::: test -- VALUE` applies `VALUE`
+to both roots. Planning never runs a task, a skip check or an `exec()` expression.
+
+This report includes arguments, paths and environment overrides. Keep it private
+when these fields contain secrets. Use `miseblood run -n --json build` for the
+redacted execution graph. See the [plan tests](../integration/test_task_definition_plan.py)
+for examples. `!@gitignore` source enumeration is currently unsupported in this report.
+
 ## Watch task sources
 
 ```sh

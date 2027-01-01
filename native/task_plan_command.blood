@@ -1,0 +1,69 @@
+namespace mbl
+
+priv fn definition_label(row: DefinitionTask) -> str {
+    let names = row.env.keys()
+    names.sort()
+    let prefix = ""
+    for key in names {
+        if row.env.get_view(key) is .Some(value) {
+            let quoted = stored_command([value.to_owned()])
+            prefix.push("$key=$quoted ")
+        }
+    }
+    let words: Vec<str> = [row.name.clone()]
+    for arg in row.args { words.push(arg.clone()) }
+    "$prefix${stored_command(words)}"
+}
+
+priv fn display_definition_plan(report: DefinitionPlan) -> str {
+    let labels = report.tasks.map { task => definition_label(task) }
+    let text = ""
+    for row in report.tasks {
+        text.push(labels[row.id])
+        if row.skipped { text.push(" (skipped by task.skip)") }
+        text.push("\n  dir: ${row.dir}\n")
+        for field in ["depends", "depends_post", "wait_for", "run"] {
+            let targets: Vec<str> = []
+            for item in report.edges {
+                if item.from == row.id && item.kind == field { targets.push(labels[item.to].clone()) }
+            }
+            if !targets.is_empty() { text.push("  $field: ${std.text.join(targets, ", ")}\n") }
+        }
+        if !row.sources.patterns.is_empty() {
+            text.push("  sources: ${std.text.join(row.sources.patterns, ", ")}\n")
+            for file in row.sources.files { text.push("    $file\n") }
+        }
+        if row.outputs.kind != "files" { text.push("  outputs: ${row.outputs.kind}\n") }
+        else if !row.outputs.patterns.is_empty() {
+            text.push("  outputs: ${std.text.join(row.outputs.patterns, ", ")}\n")
+        }
+        for note in row.unresolved {
+            text.push("  unresolved ${note.field}: ${note.value} (${note.reason})\n")
+        }
+    }
+    terminal_block(text)
+}
+
+priv fn task_definition_plan(p: Project, b: Book, cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.os.Libc, std.sys.Stdio }
+    fails { Problem, std.sys.IoError } {
+    task_experimental(p, "tasks plan")?
+    let json = false
+    let args: Vec<str> = []
+    let trailing = false
+    let shared: Vec<str> = []
+    for i in 1..cli.rest.len() {
+        let word = cli.rest[i]
+        if trailing { shared.push(word.clone()); continue }
+        if word == "--" { trailing = true; continue }
+        if word == "-J" || word == "--json" { json = true; continue }
+        args.push(word.clone())
+    }
+    if args.is_empty() { fail invalid("tasks plan requires a task") }
+    let targets = requests(args)?
+    for task in mut targets { for value in shared { task.args.push(value.clone()) } }
+    let report = inspect_definitions(p, b, cli, targets)?
+    if json { output(std.json.encode_pretty(report))?; output("\n")? }
+    else { output(display_definition_plan(report))? }
+    0
+}

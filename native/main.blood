@@ -211,6 +211,7 @@ priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 nee
         return run_tasks(p, cli, b, rest)?
     }
     if sub == "edit" { return edit_task(p, b, cli)? }
+    if sub == "plan" { return task_definition_plan(p, b, cli)? }
     if sub == "validate" { return validate_tasks(p, b, cli.rest)? }
     if sub == "deps" {
         show_dependencies(p, b, cli.rest)?
