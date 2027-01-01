@@ -5,7 +5,7 @@ namespace mbl
 @derive(std.Json)
 priv struct DoctorReport {
     schema_version: u64 = 1,
-    version: str = "miseblood 0.1.0",
+    version: str = cli_identity(),
     shell: str = "unavailable",
     activated: bool = false,
     shims_on_path: bool = false,

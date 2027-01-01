@@ -36,7 +36,7 @@ class StandalonePackage(unittest.TestCase):
             stem = out.name.removesuffix(".tar.gz")
             with tarfile.open(out) as packed:
                 members = packed.getmembers()
-                self.assertEqual(len(members), 8)
+                self.assertEqual(len(members), 10)
                 for item in members:
                     self.assertTrue(item.isfile())
                     self.assertTrue(item.name.startswith(f"{stem}/"))
@@ -50,6 +50,14 @@ class StandalonePackage(unittest.TestCase):
             folder = root / stem
             self.assertEqual((folder / "miseblood").read_bytes(), BINARY.read_bytes())
             self.assertTrue((folder / "LICENSE").is_file())
+            skill = Path("skills/miseblood")
+            for resource in ("SKILL.md", "agents/openai.yaml"):
+                self.assertEqual(
+                    (folder / skill / resource).read_bytes(),
+                    (
+                        Path(__file__).resolve().parents[1] / skill / resource
+                    ).read_bytes(),
+                )
             self.assertTrue((folder / "licenses/aqua-registry-LICENSE").is_file())
             self.assertEqual(
                 (folder / "licenses/blood/LICENSE").read_text(),

@@ -17,6 +17,7 @@ The subshell keeps the environment changes local. State stays under `demo/`.
   export MISEBLOOD_CONFIG_DIR="$PWD/demo/config" MISEBLOOD_STATE_DIR="$PWD/demo/state"
   export MISEBLOOD_DATA_DIR="$PWD/demo/data" MISEBLOOD_CACHE_DIR="$PWD/demo/cache"
   ./miseblood --local -C example tasks
+  ./miseblood --local -C example run --dry-run --json greet -- 'Blood CLI'
   ./miseblood --local -C example run -q greet -- 'Blood CLI'
 )
 ```
@@ -24,6 +25,13 @@ The subshell keeps the environment changes local. State stays under `demo/`.
 The last command prints `Ready` and `Hello, Blood CLI`. To make the command
 available in the current shell, run `export PATH="$PWD:$PATH"` in the extracted
 directory. This leaves your existing `mise` command in place.
+
+## Use with Codex
+
+The optional skill is in `skills/miseblood/`. To install it, copy this directory
+into `$CODEX_HOME/skills/` (default `~/.codex/skills/`) and start a new session
+with `miseblood` on `PATH`. Inspect `miseblood capabilities --json` for command
+examples and their effects.
 
 ## Use a project
 

@@ -120,7 +120,7 @@ def build_env(linker_dir: Path) -> dict[str, str]:
 
 
 def package(exe: Path, compiler_dir: Path, destination: Path) -> Path:
-    """Bundle only the release binary, quickstart, example and required notices."""
+    """Bundle the CLI, quickstart, example, Codex skill and required notices."""
     if exe.is_symlink() or not exe.is_file() or compiler_dir.is_symlink():
         raise ValueError("Expected regular build inputs")
     line = subprocess.check_output(
@@ -134,6 +134,9 @@ def package(exe: Path, compiler_dir: Path, destination: Path) -> Path:
         "miseblood": exe,
         "README.md": ROOT / "docs/binary.md",
         "example/mise.toml": ROOT / "examples/hello/mise.toml",
+        "skills/miseblood/SKILL.md": ROOT / "skills/miseblood/SKILL.md",
+        "skills/miseblood/agents/openai.yaml": ROOT
+        / "skills/miseblood/agents/openai.yaml",
         "LICENSE": ROOT / "LICENSE",
         "licenses/aqua-registry-LICENSE": ROOT / "licenses/aqua-registry-LICENSE",
     }

@@ -11,7 +11,7 @@ Native commands run without Rust mise. The compatibility target is [mise 2026.12
 experimental Linux x86-64 port. See [coverage and limits](docs/port.md) before
 using it in a project that depends on plugins, hooks or sandboxing.
 
-[Build the CLI](#build) · [Try a project](#try-an-existing-mise-project) · [Supported commands](#what-you-can-do)
+[Build the CLI](#build) · [Try a project](#try-an-existing-mise-project) · [Supported commands](#what-you-can-do) · [Codex skill](#use-with-codex)
 
 ## Performance against regular mise
 
@@ -118,6 +118,27 @@ The last command runs the prerequisite first, printing `Ready` and then
 `Hello, Blood CLI`. Only trust directories you have reviewed. Programs in
 a project run with your account's permissions.
 
+## Use with Codex
+
+The [miseblood skill](skills/miseblood/SKILL.md) teaches Codex how to inspect
+a project, review trust, plan tasks and check tool selections. The standalone
+archive includes the same skill. Copy `skills/miseblood/` into `$CODEX_HOME/skills/`
+(default `~/.codex/skills/`) and start a new session with `miseblood` on `PATH`.
+
+```sh
+miseblood capabilities --json
+miseblood dirs --json
+miseblood doctor --json
+miseblood tasks --name-only
+miseblood run --dry-run --json build
+```
+
+Replace `build` with a task in a reviewed project. The preview shows the
+dependencies and runtime checks. It omits commands, argument values and
+environment values. The CLI can list [command effects and task plans](docs/port.md#automation)
+without executing any project code. Ordinary task listings and environment
+reports can contain private values.
+
 ## Use miseblood alongside mise
 
 Run `miseblood dirs --json` to check where the CLI will read and write.
@@ -164,6 +185,7 @@ state under `build/`, separate from your usual tools.
 | Select installed tools | `current`, `ls --current --json`, `tool node --json`, `which python`, `bin-paths` |
 | Update a project | `use node@26`, `use --pin node@26`, `unuse --no-prune node`, `config set env.MODE dev` |
 | Review project trust | `trust --show`, `trust DIR`, `untrust DIR` |
+| Inspect commands and dependencies | `capabilities --json`, `run --dry-run --json build` |
 | Diagnose a project | `dirs --json`, `doctor`, `doctor --json` |
 | Edit [local settings](docs/settings.md) | `settings get jobs`, `settings set --local pin true`, `settings unset --local pin` |
 | Inspect configuration | `config ls --json`, `vars --json`, `settings ls --local --json`, `fmt --check` |

@@ -1,5 +1,9 @@
 namespace mbl
 
+priv const CLI_VERSION: str = "0.1.0"
+
+priv fn cli_identity() -> str { "miseblood $CLI_VERSION" }
+
 pub struct Problem {
     pub message: str,
 }
@@ -45,15 +49,17 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
     if (args.get_cloned(0) ?? "") == "--complete-line" { return complete_line(args)? }
     let cli = options(args) catch { problem => return doctor_option_error(args, move problem)? }
     if cli.verb == "version" {
-        output("miseblood 0.1.0 (mise 2026.12.19 compatibility target)\n")?
+        output("${cli_identity()} (mise 2026.12.19 compatibility target)\n")?
         return 0
     }
+    if cli.verb == "capabilities" { print_capabilities(cli.rest)?; return 0 }
     if cli.verb == "dirs" { print_dirs(cli.rest)?; return 0 }
     if cli.verb == "doctor" || cli.verb == "dr" { return doctor(cli)? }
     if cli.verb == "help" {
         output(help_text(cli.help_topic))?
         return 0
     }
+    if cli.plan_json { return show_task_plan(mut cli)? }
     if cli.verb == "trust" || cli.verb == "untrust" { return grant_command(cli)? }
     if cli.verb == "completion" || cli.verb == "completions" { return completion_script(cli)? }
     if cli.verb == "deactivate" {

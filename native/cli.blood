@@ -23,6 +23,7 @@ priv struct Cli {
     jobs_set: bool = false,
     force: bool = false,
     dry: bool = false,
+    plan_json: bool = false,
     skip_deps: bool = false,
     skip_tools: bool = false,
     keep_going: bool = false,
@@ -161,6 +162,7 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
             "--no-global" if c.verb == "run" => c.no_global_tasks = true
             "-l" | "--local" if c.verb.is_empty() => c.local_only = true
             "-n" | "--dry-run" if c.verb == "run" => c.dry = true
+            "--json" if c.verb == "run" => c.plan_json = true
             "-f" | "--force" if c.verb == "run" => c.force = true
             "-c" | "--continue-on-error" if c.verb == "run" => c.keep_going = true
             "--timings" | "--timing" | "--no-timing" | "--no-timings" if c.verb == "run" => {
@@ -194,6 +196,11 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
                 }
             }
         }
+        // A missing option value must not consume the inspection flag and
+        // turn a request for a plan into a normal run.
+        if c.verb == "run" && s != "--json" && a[i] == "--json" {
+            fail invalid("missing value for $s before --json")
+        }
         i += 1
     }
     let selected: Vec<str> = []
@@ -208,6 +215,7 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
     }
     c.profile = std.text.join(selected, ",")
     c.rest = a.slice(i, a.len())
+    if c.plan_json && !c.dry { fail invalid("run --json requires --dry-run (-n)") }
     if c.verb.is_empty() { c.verb = "help" }
     // Once a task name is present the task's usage schema owns its flags.
     // A child's arguments after -- are always literal, including --help.
@@ -233,11 +241,22 @@ test "run options end at the task name" {
     }
 }
 
+test "the read-only task plan requires dry-run and preserves positional JSON flags" {
+    provide { std.sys.Env.Test } {
+        assert (try options(["run", "--json", "work"])).is_err()
+        assert (try options(["run", "-E", "--json", "work"])).is_err()
+        let c = options(["r", "--json", "-n", "work", "--", "--json"])?
+        assert c.plan_json && c.dry && c.rest == ["work", "--", "--json"]
+        let normal = options(["run", "work", "--json"])?
+        assert !normal.plan_json && normal.rest == ["work", "--json"]
+    }
+}
+
 // Upstream built-ins own their names. A colliding task needs explicit "run".
 priv fn reserved(verb: str) -> bool {
     match verb {
         "activate" | "audit" | "backends" | "b" | "backend" | "backend-list" | "bootstrap" | "bs" |
-        "cache" | "completion" | "complete" | "completions" | "daemons" | "daemon" | "deactivate" |
+        "cache" | "capabilities" | "completion" | "complete" | "completions" | "daemons" | "daemon" | "deactivate" |
         "dep" | "deps" | "dirs" | "prepare" | "doctor" | "dr" | "dotfiles" | "dot" | "edit" | "en" | "fmt" |
         "generate" | "gen" | "g" | "implode" | "install" | "i" | "install-into" | "installs" |
         "latest" | "link" | "ln" | "lock" | "ls-remote" | "list-all" | "list-remote" | "lsp" |

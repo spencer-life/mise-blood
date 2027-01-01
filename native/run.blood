@@ -164,23 +164,25 @@ priv fn active_scope(layers: Project, cli: Cli) -> TaskScope needs { std.sys.Env
     TaskScope { base, catalog, resolved }
 }
 
-priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
-    std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.ProcSys,
-    std.sys.Signals, std.os.EpollSys, std.os.Libc, std.sys.Clock
-} fails { std.sys.IoError, Problem } {
+priv struct PreparedTasks {
+    plan: Plan,
+    positions: Vec<u64>,
+    jobs: Vec<mbl.runner.Job>,
+    cfg: RunSettings,
+    budget: u64,
+}
+
+priv fn task_requests(cli: Cli, rest: Vec<str>) -> Vec<Call> fails { Problem } {
     if cli.output_mode != "" && cli.output_mode != "interleave" && cli.output_mode != "silent" {
         fail unsupported("task output mode ${cli.output_mode}")
     }
-    let requested = requests(rest)?
-    for req in requested {
-        if !req.help { continue }
-        let .Some(t) = b.tasks.get_view(canonical_name(b, req.name)) else { fail invalid("unknown task: ${req.name}") }
-        if t.spec.get_bool("raw_args") ?? false { continue }
-        output("Usage: miseblood run ${std.text.escape_term_hazards(task_label(t))} [-- ARGS]\n")?
-        if !t.description.is_empty() { output("${terminal_block(t.description)}\n")? }
-        if !t.usage.is_empty() { output("${terminal_block(t.usage)}\n")? }
-        return 0
-    }
+    requests(rest)?
+}
+
+// Both execution and JSON inspection validate the entire graph here. This
+// phase has no process, terminal or scheduler capabilities.
+priv fn prepare_tasks(p: Project, cli: Cli, b: Book, requested: Vec<Call>) -> PreparedTasks
+    needs { std.sys.Random, std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, Problem } {
     let cfg = run_settings(p, cli)?
     if cli.timeout is .Some(limit) && limit.is_empty() { fail invalid("missing timeout") }
     let budget = timeout_ns(cfg.timeout)?
@@ -219,6 +221,24 @@ priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
         positions[index] = jobs.len()
         jobs.push(job)
     }
+    PreparedTasks { plan, positions, jobs, cfg, budget }
+}
+
+priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
+    std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.ProcSys,
+    std.sys.Signals, std.os.EpollSys, std.os.Libc, std.sys.Clock
+} fails { std.sys.IoError, Problem } {
+    let requested = task_requests(cli, rest)?
+    for req in requested {
+        if !req.help { continue }
+        let .Some(t) = b.tasks.get_view(canonical_name(b, req.name)) else { fail invalid("unknown task: ${req.name}") }
+        if t.spec.get_bool("raw_args") ?? false { continue }
+        output("Usage: miseblood run ${std.text.escape_term_hazards(task_label(t))} [-- ARGS]\n")?
+        if !t.description.is_empty() { output("${terminal_block(t.description)}\n")? }
+        if !t.usage.is_empty() { output("${terminal_block(t.usage)}\n")? }
+        return 0
+    }
+    let PreparedTasks { jobs, cfg, budget, .. } = prepare_tasks(p, cli, b, requested)?
     let opts = mbl.runner.Options {
         jobs: cli.jobs, quiet: cfg.quiet, silent: cli.silent || cli.output_mode == "silent",
         timings: cli.timings ?? false, equal_mtime_is_fresh: cfg.equal_mtime, timeout_ns: budget,

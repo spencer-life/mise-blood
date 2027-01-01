@@ -460,8 +460,10 @@ class ComparisonTests(unittest.TestCase):
         fixture = Fixture(self.root / "pinned", "pinned")
         msg = "mise all tools are installed\n"
         validate("pinned-check", fixture, "", msg)
-        with self.assertRaises(ValueError):
-            validate("pinned-check", fixture, "", "")
+        validate("pinned-check", fixture, "", "miseblood all tools are installed\n")
+        for invalid in ("", "other all tools are installed\n", msg + "warning\n"):
+            with self.assertRaises(ValueError):
+                validate("pinned-check", fixture, "", invalid)
         (fixture.project / "mise.lock").write_text("lockfile_version = 3\n")
         with self.assertRaises(ValueError):
             validate("pinned-check", fixture, "", msg)

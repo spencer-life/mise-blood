@@ -3,7 +3,7 @@ namespace mbl
 // Keep command names and their aliases together. No registry queries, remote
 // versions, command execution, environment expansion or argument completers.
 priv const COMPLETE_COMMANDS: str = """
-activate backends backend backend-list b bin-paths completion completions config cfg toml
+activate backends backend backend-list b bin-paths capabilities completion completions config cfg toml
 current deactivate dirs doctor dr env e exec x fmt help hook-env install i latest link ln
 list ls list-all list-remote ls-remote outdated registry run r search set settings shell sh tasks task
 tool trust untrust upgrade up unuse unset use vars version where which
@@ -16,7 +16,7 @@ priv const COMPLETE_GLOBALS: str = """
 
 priv const COMPLETE_RUN: str = """
 -C --cd -E --env -P --profile -j --jobs -g --global --no-global --no-config --no-env
---offline --verbose --quiet -q --silent -S --dry-run -n --force -f --continue-on-error -c
+--offline --verbose --quiet -q --silent -S --dry-run -n --json --force -f --continue-on-error -c
 --timings --no-timings --skip-deps --skip-tools --timeout --output -o --shell -s
 --dir -d --tool -t --help -h
 """
@@ -60,7 +60,7 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         "outdated" => "--json -J --bump -b --installed --offline --global -g --no-global --local"
         "upgrade" | "up" => "--dry-run -n --dry-run-code --bump --pin --prune --no-prune --exclude -x --installed --global --local --no-global --offline"
         "fmt" => "--check -c --stdin -s"
-        "dirs" => "--json"
+        "capabilities" | "dirs" => "--json"
         "doctor" | "dr" => "--json -J"
         _ => ""
     }

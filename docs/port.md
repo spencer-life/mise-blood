@@ -6,6 +6,39 @@ and [tool resolver](../native/tools/resolve.blood) run in Blood. The repository
 uses Python for setup, integration tests and benchmark measurement. The built
 CLI can execute a supported workflow with no Rust mise on `PATH`.
 
+## Automation
+
+`miseblood capabilities --json` lists the version, commands, aliases, supported
+shells and examples. It reads no project configuration. An example has an
+`argv` array without the executable, a `json` flag and an `effects` list.
+Replace placeholders such as `TASK` and `TOOL@VERSION` directly in the array.
+Use a process API that preserves argument boundaries.
+
+An empty list means the example only inspects local data. `network` may
+contact remote services. `execute` can run arbitrary project or user code.
+Other labels describe shell code output (`shell_code`) or possible writes
+to the project, tool store, trust records or history (`write_project`,
+`write_store`, `write_trust` and `write_state`). These labels apply only
+to the example as shown. They cannot predict what a child process does.
+
+`miseblood run --dry-run --json TASK` validates a task graph without running
+scripts, evaluating `skip_if`, probing freshness or recording history. Put
+both flags before the first task name. A later `--json` is a task argument.
+The report identifies tasks by full name and zero-based index in `tasks`.
+`roots` and `depends_on` contain these indices. `order` gives one valid
+execution order. Parallel runs can finish in a different order.
+
+The report distinguishes configured skips from conditional runtime `checks`.
+It gives argument counts, omitting argument values, paths, scripts and the
+environment. Names can still identify private work. Invalid graphs return
+a nonzero status, a diagnostic on standard error and no partial plan.
+Trust, supported settings and local tool availability still matter.
+`--skip-tools` can preview a graph before installing tools, without
+verifying that they are ready for execution.
+
+These reports and `dirs --json` use `schema_version` 1. See the
+[Codex skill](../skills/miseblood/SKILL.md) for a project workflow.
+
 ## Tasks
 
 | Command | Native behavior |

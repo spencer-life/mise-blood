@@ -35,7 +35,7 @@ test "use edits exact local requests without running an installer or tool" {
         assert !std.sys.Fs.exists(file)?
         assert run(cwd, ["use", "--pin", "node@26.15.0", "python@3.13.7"], [cwd.clone()])? == 0
         assert std.sys.Fs.read_text(file)? == "[tools]\nnode = \"26.15.0\"\npython = \"3.13.7\"\n"
-        assert std.sys.Stdio.Capture.stdout_text()? == "mise $file tools: node@26.15.0, python@3.13.7\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == "miseblood $file tools: node@26.15.0, python@3.13.7\n"
         std.sys.Stdio.Capture.clear_stdout()
         let before = std.sys.Fs.stat(file)?
         assert run(cwd, ["use", "node@26.15.0", "--quiet"], [cwd.clone()])? == 0
@@ -163,7 +163,7 @@ test "use keeps selectors, pins installed stable versions and previews without m
         std.sys.Fs.symlink("./26.15.1", "$root/data/installs/node/26")?
         assert run(cwd, ["use", "-n", "node@26", "go@1.23"], [cwd.clone()])? == 0
         assert !std.sys.Fs.exists(file)?
-        assert std.sys.Stdio.Capture.stdout_text()? == "mise would update $file (add: node@26.15.1, go@1.23)\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == "miseblood would update $file (add: node@26.15.1, go@1.23)\n"
         assert run(cwd, ["use", "node@26"], [cwd.clone()])? == 0
         assert std.sys.Fs.read_text(file)? == "[tools]\nnode = \"26\"\n"
         let before = std.sys.Fs.stat(file)?

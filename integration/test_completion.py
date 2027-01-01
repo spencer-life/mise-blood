@@ -272,8 +272,9 @@ class ShellCompletion(unittest.TestCase):
 
     def test_static_commands_subcommands_and_flag_choices(self):
         expected = set(
-            "activate backends backend backend-list b bin-paths completion completions "
-            "config cfg toml current deactivate doctor dr env e exec x fmt help "
+            "activate backends backend backend-list b bin-paths capabilities "
+            "completion completions config cfg toml current deactivate dirs doctor "
+            "dr env e exec x fmt help "
             "hook-env install i latest link ln list ls list-all list-remote ls-remote "
             "outdated up upgrade registry run r search set settings shell sh "
             "tasks task tool unuse unset use vars version where which x".split()
@@ -282,6 +283,9 @@ class ShellCompletion(unittest.TestCase):
         self.config.write_text("[malformed")
         for typed, complete in (
             ("run --ti", "--timings"),
+            ("run --j", "--json"),
+            ("capabilities --j", "--json"),
+            ("dirs --j", "--json"),
             ("tasks va", "validate"),
             ("task info --", "--json"),
             ("tasks history --su", "--summary"),

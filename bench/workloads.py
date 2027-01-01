@@ -698,6 +698,9 @@ def check_dot(stdout):
 
 
 def check_pinned(name, fixture, stdout, stderr):
+    # Both clients name themselves in this diagnostic. Match the entire line.
+    if name == "pinned-check" and stderr == "miseblood all tools are installed\n":
+        stderr = "mise all tools are installed\n"
     expect(stderr, "mise all tools are installed\n" if name == "pinned-check" else "")
     if name == "pinned-check":
         expect(stdout, "")

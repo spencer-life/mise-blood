@@ -1,0 +1,115 @@
+namespace mbl
+
+// Machine-readable argv templates for common operations. Each row describes
+// one exact invocation, not all possible flags on the command.
+@derive(std.Json)
+priv struct Invocation {
+    argv: Vec<str>,
+    json: bool,
+    effects: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct Capabilities {
+    schema_version: u64 = 1,
+    name: str = "miseblood",
+    version: str = CLI_VERSION,
+    platform: str = "linux-x86_64",
+    commands: Vec<str>,
+    shells: Vec<str> = ["bash", "zsh"],
+    examples: Vec<Invocation>,
+}
+
+priv fn example(syntax: str, effects: Vec<str> = []) -> Invocation {
+    let argv = std.text.split_whitespace(syntax)
+    let json = argv.contains("--json")
+    Invocation { argv, json, effects: effects.clone() }
+}
+
+priv fn capabilities() -> Capabilities {
+    let commands = std.text.split_whitespace(COMPLETE_COMMANDS)
+    commands.sort()
+    Capabilities {
+        commands,
+        examples: [
+            example("capabilities --json"),
+            example("dirs --json"),
+            example("doctor --json"),
+            example("trust --show"),
+            example("config ls --json"),
+            example("config get KEY"),
+            example("settings ls --local --json"),
+            example("vars --json"),
+            example("env --json"),
+            example("tasks --name-only"),
+            example("tasks --json"),
+            example("tasks info TASK --json"),
+            example("tasks deps TASK --dot"),
+            example("tasks history --summary --json"),
+            example("tasks validate"),
+            example("run --dry-run --json TASK"),
+            example("run TASK", ["execute", "write_state"]),
+            example("exec -- PROGRAM", ["execute"]),
+            example("ls --current --json"),
+            example("tool TOOL --json"),
+            example("which PROGRAM"),
+            example("bin-paths --json"),
+            example("where TOOL"),
+            example("current TOOL"),
+            example("registry --json"),
+            example("search QUERY"),
+            example("backends"),
+            example("latest --installed TOOL"),
+            example("ls-remote TOOL --json", ["network"]),
+            example("outdated --json", ["network"]),
+            example("upgrade --dry-run", ["network"]),
+            example("install --locked --dry-run"),
+            example("install --locked", ["network", "write_store"]),
+            example("install TOOL@VERSION", ["network", "write_store"]),
+            example("link TOOL@VERSION DIR", ["write_store"]),
+            example("use --dry-run --pin TOOL@VERSION"),
+            example("use --pin TOOL@VERSION", ["network", "write_store", "write_project"]),
+            example("unuse --no-prune TOOL", ["write_project"]),
+            example("set NAME=VALUE", ["write_project"]),
+            example("unset NAME", ["write_project"]),
+            example("config set KEY VALUE", ["write_project"]),
+            example("config unset KEY", ["write_project"]),
+            example("settings set --local KEY VALUE", ["write_project"]),
+            example("settings unset --local KEY", ["write_project"]),
+            example("fmt --check"),
+            example("fmt", ["write_project"]),
+            example("trust DIR", ["write_trust"]),
+            example("untrust DIR", ["write_trust"]),
+            example("activate bash", ["shell_code"]),
+            example("deactivate", ["shell_code"]),
+            example("hook-env -s bash", ["shell_code"]),
+            example("completion bash", ["shell_code"]),
+            example("shell TOOL@VERSION", ["shell_code"]),
+        ],
+    }
+}
+
+priv fn print_capabilities(args: Vec<str>) needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    if !args.is_empty() && args != ["--json"] { fail invalid("expected capabilities [--json]") }
+    let info = capabilities()
+    if !args.is_empty() {
+        output(std.json.encode(info))?
+        output("\n")?
+        return
+    }
+    let text = "miseblood ${info.version} on ${info.platform}\n"
+    for form in info.examples {
+        let effects = if form.effects.is_empty() { "inspect" } else { std.text.join(form.effects, ", ") }
+        text.push("  ${std.text.join(form.argv, " ")}\t$effects\n")
+    }
+    output(text)?
+}
+
+test "command examples are unique and use actual command names" {
+    let info = capabilities()
+    let seen: Set<str> = Set.new()
+    for form in info.examples {
+        assert !form.argv.is_empty() && info.commands.contains(form.argv[0])
+        assert seen.insert(std.text.join(form.argv, " "))
+    }
+}

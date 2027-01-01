@@ -89,7 +89,13 @@ class EditorCompatibility(unittest.TestCase):
             # Every command starts from identical bytes, including after a mutation.
             self.config.write_text(source)
             result = self.invoke(binary, *args, status=status, stdin=stdin)
-            outcomes.append((result.stdout, self.config.read_bytes()))
+            stdout = result.stdout
+            if args[0] == "use" and stdout:
+                # Require each CLI to name itself, then compare all remaining text.
+                prefix = "mise " if binary == self.rust else "miseblood "
+                self.assertTrue(stdout.startswith(prefix), stdout)
+                stdout = stdout.removeprefix(prefix)
+            outcomes.append((stdout, self.config.read_bytes()))
         self.assertEqual(*outcomes, msg=str(args))
         return outcomes[1][0]
 
@@ -183,8 +189,9 @@ class EditorCompatibility(unittest.TestCase):
     def test_missing_selectors_never_write_in_dry_run_or_offline_mode(self):
         for args in (("node",), ("--pin", "node@26"), ("go@1.25", "node@26.15.0")):
             result = self.invoke(self.blood, "use", "-n", *args)
+            self.assertTrue(result.stderr.startswith("miseblood "))
             self.assertIn("would install", result.stderr)
-            self.assertIn("would update", result.stdout)
+            self.assertTrue(result.stdout.startswith("miseblood would update "))
             self.invoke(self.blood, "use", "--dry-run-code", *args, status=1)
             result = self.invoke(self.blood, "use", *args, status=1)
             self.assertIn("offline", result.stderr)

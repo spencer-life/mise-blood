@@ -202,7 +202,7 @@ priv fn selected_text(mut r: Request, text: str, source: str, pinned: str, mut p
 priv fn report_selection(r: Request, source: str, changed: bool) needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     if r.quiet { return }
     if r.mode == .Unuse && !changed {
-        std.sys.Stdio.eprintln("mise WARN  no matching tool request found in $source; nothing was removed")
+        std.sys.Stdio.eprintln("miseblood WARN  no matching tool request found in $source. Nothing was removed")
     }
     if r.mode != .Use { return }
     let names: Vec<str> = []
@@ -213,7 +213,7 @@ priv fn report_selection(r: Request, source: str, changed: bool) needs { std.sys
         let id = "${c.key}@$version"
         if r.dry {
             let action = if c.resolved.is_empty() { "would install" } else { "already installed" }
-            std.sys.Stdio.eprintln("mise $id  ⇢ $action")
+            std.sys.Stdio.eprintln("miseblood $id  ⇢ $action")
         }
         names.push(id)
     }
@@ -222,8 +222,8 @@ priv fn report_selection(r: Request, source: str, changed: bool) needs { std.sys
         if source.starts_with("$home/") { file = "~${source[home.len()..]}" }
     }
     if r.dry {
-        std.sys.Stdio.write_out("mise would update $file (add: ${std.text.join(names, ", ")})\n")?
+        std.sys.Stdio.write_out("miseblood would update $file (add: ${std.text.join(names, ", ")})\n")?
     } else {
-        std.sys.Stdio.write_out("mise $file tools: ${std.text.join(names, ", ")}\n")?
+        std.sys.Stdio.write_out("miseblood $file tools: ${std.text.join(names, ", ")}\n")?
     }
 }

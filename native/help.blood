@@ -22,6 +22,7 @@ Projects and shells
   activate, hook-env, deactivate  Refresh a Bash or Zsh environment
   shell, sh                      Select installed tools for this session
   completion                      Print Bash or Zsh completion code
+  capabilities                    List CLI operations and possible effects
   dirs                            Show configuration and storage directories
   doctor                          Diagnose shell, trust and tool problems
 
@@ -49,6 +50,8 @@ arguments such as --help. Use 'run TASK --help' for a task's own usage.
 
   -j, --jobs N            Maximum parallel jobs
   -n, --dry-run           Print the plan without running it
+  --json                  With --dry-run before TASK, inspect dependencies
+                          without scripts, argument values or runtime probes
   -f, --force             Bypass skip_if and freshness checks
   -q, --quiet             Hide task announcements
   -S, --silent            Suppress command output
@@ -224,6 +227,12 @@ Example: miseblood config set env.MODE development
         "set" => "set NAME=VALUE ...\nWrite environment entries in the local mise.toml.\n"
         "unset" => "unset NAME ...\nRemove environment entries from the local mise.toml.\n"
         "fmt" => "fmt [--check | --stdin]\nFormat local TOML. --check tests formatting without writing.\n"
+        "capabilities" => """
+capabilities [--json]
+List built-in commands and example argument lists with their possible
+effects. Reads no project files. Replace uppercase placeholders with
+individual arguments. An empty effects list describes an inspection.
+"""
         "dirs" => "dirs [--json]\nShow storage roots without reading project configuration or creating files.\n"
         "doctor" | "dr" => "doctor [--json]\nCheck the shell, configuration and installed tools without running them.\n"
         "version" => "version\nPrint the Blood CLI version and Rust compatibility target.\n"

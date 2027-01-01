@@ -106,13 +106,13 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
         if !v.installed { missing.push(v.clone()) }
         if opts.quiet { continue }
         if !v.installed && (opts.dry || opts.status) {
-            std.sys.Stdio.eprintln("mise ${v.name}@${v.version}  ⇢ would install")
+            std.sys.Stdio.eprintln("miseblood ${v.name}@${v.version}  ⇢ would install")
         } else if v.installed && !opts.specs.is_empty() {
-            std.sys.Stdio.eprintln("mise ${v.name}@${v.version}  ⇢ already installed")
+            std.sys.Stdio.eprintln("miseblood ${v.name}@${v.version}  ⇢ already installed")
         }
     }
     if missing.is_empty() {
-        if !opts.quiet && opts.specs.is_empty() { std.sys.Stdio.eprintln("mise all tools are installed") }
+        if !opts.quiet && opts.specs.is_empty() { std.sys.Stdio.eprintln("miseblood all tools are installed") }
         return 0
     }
     if opts.status { return 1 }
