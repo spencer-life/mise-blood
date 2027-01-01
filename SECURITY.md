@@ -1,14 +1,15 @@
 # Security
 
-Do not put credentials or exploit details in a public issue. For this private
-template, report a concern directly to the repository owner through an existing
-private communication channel. Contributors with access can open a private issue
-for concerns that do not contain secrets.
+This private experimental project supports the current development branch on
+Linux x86-64. Blood is pre-alpha. Use reviewed fixtures and keep production
+secrets and sensitive build environments out of experiments.
 
-Generated projects must replace this policy with their actual supported versions
-and reporting route. Public projects can enable GitHub private vulnerability
-reporting, verify it is enabled, and then link their **Report a vulnerability**
-page here. Do not advertise an inbox or reporting feature that does not exist.
+Treat task files, TOML commands, executable search paths and environment files
+as code. Only authorize trusted project directories. Do not replace a machine's
+mise installation, run downloaded code, or execute real maintenance jobs to
+test a change. Keep the original CLI available.
 
-The baseline scans Git history with Gitleaks and audits Actions with actionlint
-and zizmor. Add stack-specific security checks when the application warrants them.
+Report concerns privately to the repository owner through an existing private
+channel. A private repository issue may describe a problem without credentials,
+sensitive paths or exploit details. Gitleaks, actionlint and zizmor are part of
+repository validation. Report their findings without secret material.
