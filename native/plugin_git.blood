@@ -141,8 +141,6 @@ priv fn plugin_checkout(generation: str, source: PluginSource) -> str
         }
     }
     let _ = plugin_git(cwd, local, ["checkout", "--quiet", "--detach", "--no-recurse-submodules", sha.clone(), "--"])?
-    let _ = shim_executable("$cwd/bin/list-all") ?? fail invalid("expected an executable asdf bin/list-all")
-    let _ = shim_executable("$cwd/bin/install") ?? fail invalid("expected an executable asdf bin/install")
     sha
 }
 

@@ -4,6 +4,26 @@ priv struct PluginChange {
     name: str,
     source: PluginSource,
     previous: Option<PluginSlot>,
+    required: str = "",
+}
+
+priv fn plugin_identifier(value: str) -> (str, str) {
+    for prefix in ["asdf", "vfox"] {
+        if value.starts_with("$prefix:") { return (value[prefix.len() + 1..].clone(), prefix.clone()) }
+    }
+    (value.clone(), "")
+}
+
+priv fn declared_plugin_kind(p: Project, name: str) -> str {
+    let kind = ""
+    for layer in p.files {
+        let .Some(.Table(entries)) = layer.doc.get("plugins") else { continue }
+        for entry in entries {
+            let (label, requested) = plugin_identifier(entry.key)
+            if label == name { kind = requested }
+        }
+    }
+    kind
 }
 
 priv fn plugin_declarations(p: Project) -> Map<str, str> fails { Problem } {
@@ -13,7 +33,7 @@ priv fn plugin_declarations(p: Project) -> Map<str, str> fails { Problem } {
         let .Table(entries) = value else { fail invalid("expected a [plugins] table") }
         let seen: Set<str> = Set.new()
         for entry in entries {
-            let name = std.text.strip_prefix(entry.key, "asdf:") ?? entry.key.clone()
+            let (name, _) = plugin_identifier(entry.key)
             if !plugin_name(name) || !seen.insert(name.clone()) {
                 fail invalid("unsupported or duplicate plugin declaration")
             }
@@ -32,14 +52,14 @@ priv fn plugin_url(source: str) -> str fails { Problem } {
     url
 }
 
-priv fn plugin_default(p: Project, declarations: Map<str, str>, name: str) -> PluginSource
+priv fn plugin_default(p: Project, declarations: Map<str, str>, name: str, required: str) -> PluginSource
     needs { std.sys.Env } fails { Problem } {
     if declarations.lookup(name) is .Some(source) { return plugin_source(source)? }
     let backends = plugin_registry(p)?.lookup(name) ?? []
     for backend in backends {
-        if backend.starts_with("asdf:") { return plugin_source(plugin_url(backend)?)? }
+        if required.is_empty() || backend.starts_with("$required:") { return plugin_source(plugin_url(backend)?)? }
     }
-    fail invalid("no configured asdf source for $name. Supply an explicit repository URL")
+    fail invalid("no configured plugin source for $name. Supply an explicit repository URL")
 }
 
 priv fn change_plugin(data: str, change: PluginChange, quiet: bool, update: bool)
@@ -56,7 +76,9 @@ priv fn change_plugin(data: str, change: PluginChange, quiet: bool, update: bool
     let name = change.name
     let path = "${stage.path()}/checkout"
     let identity = grant_identity(path) ?? fail invalid("invalid plugin checkout")
-    let record = PluginRecord { name: name.clone(), identity, origin: change.source.origin.clone(),
+    let kind = plugin_kind(path)?
+    if !change.required.is_empty() && kind != change.required { fail invalid("unexpected plugin type for $name") }
+    let record = PluginRecord { name: name.clone(), kind, identity, origin: change.source.origin.clone(),
         reference: change.source.reference.clone(), revision: sha.clone() }
     publish_plugin(data, stage.path(), record, change.previous)?
     let _ = std.r#test.TempDir.keep(move stage)
@@ -108,9 +130,17 @@ priv fn plugin_install(p: Project, cli: Cli, args: Vec<str>, update: bool) -> u8
     let seen: Set<str> = Set.new()
     for arg in names {
         let fields: Vec<str> = if update { std.text.splitn(arg, "#", 2) } else { [arg.clone()] }
-        let name = plugin_label(std.text.strip_prefix(fields[0], "asdf:") ?? fields[0].clone())?
+        let (label, required) = plugin_identifier(fields[0])
+        let name = plugin_label(label)?
+        let declared = declared_plugin_kind(p, name)
+        if required.is_empty() { required = declared.clone() }
+        if !declared.is_empty() && declared != required { fail invalid("plugin type differs from its declaration") }
         if !seen.insert(name.clone()) { fail invalid("duplicate plugin request") }
         let previous = plugin_slot(data, name)?
+        if previous is .Some(prior) && (update || !force) {
+            if !required.is_empty() && required != prior.record.kind { fail invalid("installed plugin type differs") }
+            required = prior.record.kind.clone()
+        }
         let source: PluginSource = if update {
             let .Some(slot) = previous else { fail invalid("plugin $name is not installed") }
             if slot.record.origin.is_empty() { continue }
@@ -119,10 +149,10 @@ priv fn plugin_install(p: Project, cli: Cli, args: Vec<str>, update: bool) -> u8
             plugin_source("${slot.record.origin}#$reference")?
         } else {
             if previous.is_some() && !force { continue }
-            explicit.clone() ?? plugin_default(p, declarations, name)?
+            explicit.clone() ?? plugin_default(p, declarations, name, required)?
         }
         check_plugin_source(p, cli, data, source)?
-        changes.push(PluginChange { name, source, previous })
+        changes.push(PluginChange { name, source, previous, required })
     }
     for change in changes { change_plugin(data, change, cli.quiet || cli.silent, update)? }
     0

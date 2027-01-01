@@ -11,7 +11,7 @@ Use `--only-names` to omit the marker. A registry entry can have several
 backends, and a plugin may be a secondary option. Listing plugins does not
 invoke their scripts or install anything.
 
-## Local asdf plugins
+## Local plugins
 
 After reviewing a local plugin and approving its directory, link it by
 name or infer the name from its directory. For example, with the approved
@@ -23,7 +23,7 @@ miseblood plugins ls
 miseblood plugins uninstall demo
 ```
 
-A plugin needs executable files at `bin/list-all` and `bin/install`. They
+An asdf plugin needs executable files at `bin/list-all` and `bin/install`. They
 must be regular files in the reviewed directory. Linking does not run them.
 The name `demo` comes from stripping the `asdf-` prefix. Use
 `miseblood plugins link demo ./other-dir` to supply a name. An existing
@@ -68,7 +68,9 @@ checkout and keeps the previous one. If the ref and commit are unchanged,
 the old checkout stays active.
 
 `plugins install NAME` checks trusted `[plugins]` declarations and then the
-bundled asdf shorthands. `plugins install --all` installs missing entries
+bundled asdf and Vfox shorthands. A prefix such as `vfox:demo` on the
+requested plugin name or a quoted key in `[plugins]` requires the checkout
+to use that plugin type. `plugins install --all` installs missing entries
 declared in both `[tools]` and `[plugins]`. It does not download optional
 alternative backends. Updates default to the original ref, including a tag
 or a pinned commit. Specify a new ref explicitly to change it. A bare
@@ -79,8 +81,8 @@ leaves its previous revision active.
 `plugins ls --urls` reads recorded origins and abbreviated commit IDs without
 contacting Git. `plugins ls --outdated` contacts the recorded repositories
 and compares their refs. Local Git works offline. Remote repositories require
-network access. Archive sources, SSH, private repositories, system plugins
-and running vfox or Lua backends are outside this implementation.
+network access. Archive sources, SSH, private repositories and system plugins
+are unsupported.
 
 ## Looking up tool versions
 
@@ -91,7 +93,8 @@ An environment using `MISEBLOOD_TRUSTED_CONFIG_PATHS` must include the exact
 physical checkout directory. A parent grant or the moving plugin link does
 not authorize a new revision.
 
-The following commands can run the approved plugin's `bin/list-all` script.
+The following commands can run the approved asdf plugin's `bin/list-all`
+script or the Vfox `Available` hook.
 
 ```sh
 miseblood ls-remote demo --json
@@ -105,11 +108,28 @@ marks them in JSON. Explicit minimum age and date filters require publication
 dates, which `bin/list-all` cannot supply. Offline queries return an empty list
 without running the plugin. `latest --installed` reads the local tool store.
 
-Approving a plugin means trusting it to run programs as your user and
+Approving an asdf plugin means trusting it to run programs as your user and
 potentially access the network. The CLI starts each script with an isolated
 working directory, temporary home, system PATH and the plugin variables.
 It omits inherited credentials, project environment overrides and raw plugin
 diagnostics. This setup does not sandbox filesystem or network access.
+
+## Vfox version lookups
+
+Review a Vfox directory containing `metadata.lua` and optionally
+`hooks/available.lua`. A name like `vfox-demo` yields the short name `demo`.
+Use the same link, Git and approval commands as for asdf. A revision cannot
+mix asdf scripts and Vfox metadata. Switching types requires an explicit
+replacement.
+
+The built-in Blood Lua interpreter calls `PLUGIN:Available({})`. A hook can
+compute versions from local Lua data and the Linux amd64 runtime values.
+It returns a newest-first array of records with string `version` fields.
+The CLI reverses that list for display and preserves leading `v` characters.
+Each call gets a fresh interpreter with memory, recursion and instruction
+limits. It has no filesystem, network, process, module loading or inherited
+environment access. Hooks that require these features return an error.
+Linking, updating, listing plugins and offline queries never evaluate Lua.
 
 ## Installing tools with asdf plugins
 

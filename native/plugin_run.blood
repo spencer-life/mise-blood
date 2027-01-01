@@ -36,7 +36,10 @@ priv fn approved_plugin(p: Project, cli: Cli, name: str) -> PluginSlot
     if !plugin_granted(p, slot)? {
         fail invalid("untrusted plugin $name. Review and trust this directory before running scripts: ${identity.path}")
     }
+    if plugin_kind(identity.path)? != slot.record.kind { fail invalid("plugin type changed. Review and relink $name") }
     if plugin_declarations(p)?.lookup(name) is .Some(url) {
+        let required = declared_plugin_kind(p, name)
+        if !required.is_empty() && required != slot.record.kind { fail invalid("plugin type differs from its declaration") }
         let source = plugin_source(url)?
         if source.origin != slot.record.origin || source.reference != slot.record.reference {
             fail invalid("plugin $name differs from its configured source")
@@ -44,7 +47,7 @@ priv fn approved_plugin(p: Project, cli: Cli, name: str) -> PluginSlot
     }
     let catalog = tool_catalog(p)?
     let disabled = mbl.tools.disabled_names(catalog.disabled)
-    if disabled.contains(name) || disabled.contains("asdf:$name") || !catalog.unsupported.is_empty() {
+    if disabled.contains(name) || disabled.contains("${slot.record.kind}:$name") || !catalog.unsupported.is_empty() {
         fail invalid("plugin $name is disabled or has unsupported tool settings")
     }
     for layer in p.files {
@@ -62,6 +65,7 @@ priv fn approved_plugin(p: Project, cli: Cli, name: str) -> PluginSlot
 // project variables, inherited PATH entries and fallback commands out of it.
 priv fn run_plugin(p: Project, cli: Cli, slot: PluginSlot, script: str, work: str, version: str = "") -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if slot.record.kind != "asdf" { fail invalid("only asdf plugins can run scripts") }
     let name = slot.record.name
     if approved_plugin(p, cli, name)? != slot { fail invalid("active plugin $name changed") }
     let path = slot.record.identity.path

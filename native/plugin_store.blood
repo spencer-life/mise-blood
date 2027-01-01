@@ -9,6 +9,7 @@ priv const PLUGIN_RECORD: str = "record.json"
 priv struct PluginRecord {
     version: u64 = 1,
     name: str,
+    kind: str = "asdf",
     identity: Grant,
     origin: str = "",
     reference: str = "",
@@ -62,7 +63,8 @@ priv fn plugin_slot(data: str, name: str) -> Option<PluginSlot>
     let raw = state_bytes(dir, PLUGIN_RECORD, true, 32768) ?? fail invalid("invalid plugin receipt")
     let record: PluginRecord = std.json.decode_bytes(raw ?? fail invalid("missing plugin receipt")) ??
         fail invalid("unreadable plugin receipt")
-    if record.version != 1 || record.name != name || !mbl.shell.safe_path(record.identity.path) ||
+    if record.version != 1 || record.name != name || (record.kind != "asdf" && record.kind != "vfox") ||
+        !mbl.shell.safe_path(record.identity.path) ||
         !std.path.is_normalized(record.identity.path) { fail invalid("invalid plugin receipt for $name") }
     .Some(PluginSlot { generation, record })
 }

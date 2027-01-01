@@ -55,19 +55,19 @@ priv fn plugin_newest(items: Vec<PluginRelease>, prefix: str) -> Option<str> {
 
 priv fn plugin_version_policy(p: Project, cli: Cli, name: str, age: str) -> Listing
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
-    // The public versions host supplies release dates. asdf bin/list-all
-    // does not, so an explicit age requirement cannot be verified.
+    // The public versions host supplies dates. The supported plugin hooks
+    // only return labels, so an explicit age requirement cannot be verified.
     let policy = release_policy(p, name, cli.offline, "0s")?
     if plugin_offline(p, cli)? { policy.offline = true }
     if !policy.offline {
         for value in [policy.age.clone(), age.clone()] {
             if !value.is_empty() && release_cutoff(value, 0)? != std.i64.MAX {
-                fail invalid("asdf plugins cannot verify release dates")
+                fail invalid("plugin versions lack verified release dates")
             }
         }
         if std.sys.Env.var_bytes("MISE_BEFORE").is_some() ||
             (p.files.any { f => f.doc.get_table("settings") is .Some(s) && s.get("before").is_some() }) {
-            fail invalid("asdf plugins cannot verify release dates")
+            fail invalid("plugin versions lack verified release dates")
         }
     }
     policy
@@ -75,6 +75,10 @@ priv fn plugin_version_policy(p: Project, cli: Cli, name: str, age: str) -> List
 
 priv fn list_plugin_versions(p: Project, cli: Cli, slot: PluginSlot, prerelease: bool) -> Vec<PluginRelease>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if slot.record.kind == "vfox" {
+        if approved_plugin(p, cli, slot.record.name)? != slot { fail invalid("Vfox plugin changed") }
+        return vfox_versions(slot, prerelease)?
+    }
     let temp = std.r#test.TempDir.new_in(slot.generation, "list")?
     defer std.r#test.TempDir.close_quiet(move temp)
     plugin_releases(run_plugin(p, cli, slot, "list-all", temp.path())?, prerelease)?

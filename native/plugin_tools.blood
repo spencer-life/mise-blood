@@ -54,6 +54,7 @@ priv fn refresh_plugin_tool(p: Project, cli: Cli, opts: Installation, v: mbl.too
 priv fn plugin_tool(p: Project, cli: Cli, v: mbl.tools.Version) -> PluginTool
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let slot = approved_plugin(p, cli, v.name)?
+    if slot.record.kind != "asdf" { fail unsupported("Vfox tool installation") }
     let policy = plugin_version_policy(p, cli, v.name, "")?
     if policy.offline { fail invalid("offline: cannot run asdf installation scripts") }
     let target = if v.installed { v.clone() } else { mbl.tools.asdf_request(v, v.version)? }

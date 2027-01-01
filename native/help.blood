@@ -123,12 +123,12 @@ Show installed plugins or the built-in tools. --all includes registry names.
   plugins ls [--urls | --outdated]
       Inspect recorded sources or compare revisions with their remotes.
   plugins install [--force] [NAME] URL[#REF] | NAME... | --all
-      Fetch an asdf plugin from trusted local Git or public GitHub HTTPS.
+      Fetch an asdf or Vfox plugin from trusted local Git or public GitHub HTTPS.
       Review and trust each new checkout before running plugin code.
   plugins update [NAME[#REF] ...]
       Refresh Git checkouts. Keep pinned refs and skip development links.
   plugins link [--force] [NAME] DIR
-      Link a trusted asdf plugin. Keep any displaced revision.
+      Link a trusted asdf or Vfox plugin. Keep any displaced revision.
   plugins uninstall NAME... | --all
       Retire managed plugins without removing tools or sources.
 """
@@ -257,13 +257,13 @@ Search bundled tool names. Registry coverage exceeds installer coverage.
         "backends" | "backend" | "backend-list" | "b" => "backends [ls]\nList known backend identifiers.\n"
         "latest" => """
 latest TOOL[@PREFIX] [--installed] [--before DATE]
-Find a release. Approved asdf plugins can run bin/list-all.
+Find a release. Approved plugins can run bin/list-all or Vfox Available.
 Restrict the search to local installations with -i.
 Example: miseblood latest -i node
 """
         "ls-remote" | "list-remote" | "list-all" => """
 ls-remote TOOL[@PREFIX] [--json] [--prerelease] [--before DATE]
-List releases. Approved asdf plugins can run bin/list-all.
+List releases. Approved plugins can run bin/list-all or Vfox Available.
 Use --offline to avoid remote access and plugin execution.
 """
         "outdated" => """

@@ -35,8 +35,7 @@ priv fn link_plugin(p: Project, cli: Cli, args: Vec<str>) -> u8
         below(source, data) || below(data, source) ||
         !authorized(p, source)? { fail invalid("link requires a trusted plugin directory outside the store") }
     let identity = grant_identity(source) ?? fail invalid("expected a user-owned plugin directory without shared write access")
-    let _ = shim_executable("$source/bin/list-all") ?? fail invalid("expected an executable asdf bin/list-all")
-    let _ = shim_executable("$source/bin/install") ?? fail invalid("expected an executable asdf bin/install")
+    let kind = plugin_kind(source)?
     let previous = plugin_slot(data, name)?
     if previous.is_some() && !force { fail invalid("plugin $name already exists. Use --force to replace it") }
     let stage = plugin_stage(data)?
@@ -44,7 +43,7 @@ priv fn link_plugin(p: Project, cli: Cli, args: Vec<str>) -> u8
     let dir = store_directory(stage.path(), true) ?? fail invalid("cannot open private plugin directory")
     defer std.os.DirFd.close_quiet(move dir)
     std.os.symlinkat(source, dir, "checkout") ?? fail invalid("cannot create plugin link")
-    publish_plugin(data, stage.path(), PluginRecord { name, identity }, previous)?
+    publish_plugin(data, stage.path(), PluginRecord { name, kind, identity }, previous)?
     let _ = std.r#test.TempDir.keep(move stage)
     0
 }
