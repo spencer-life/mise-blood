@@ -62,6 +62,31 @@ class Capabilities(unittest.TestCase):
         self.assertFalse(bad.stdout)
         self.assertNotIn("private-content", bad.stderr)
 
+    def test_command_and_alias_discovery_is_filtered_and_read_only(self):
+        full = json.loads(self.call("capabilities", "--json").stdout)
+        self.assertEqual(full["aliases"]["r"], "run")
+        self.assertNotIn("untrust", full["aliases"])
+        self.config.write_text("[broken")
+        for alias, command in full["aliases"].items():
+            with self.subTest(alias=alias):
+                selected = self.call("capabilities", "--json", alias)
+                self.assertEqual(
+                    selected.stdout, self.call("capabilities", command, "--json").stdout
+                )
+                info = json.loads(selected.stdout)
+                self.assertIn(command, info["commands"])
+                self.assertIn(alias, info["commands"])
+                self.assertEqual(
+                    set(info["commands"]), set(info["aliases"]) | {command}
+                )
+                self.assertTrue(info["examples"])
+                self.assertEqual(
+                    info["examples"],
+                    [row for row in full["examples"] if row["argv"][0] == command],
+                )
+        for args in (("foo",), ("--json", "--json"), ("run", "tasks"), ("run", "-n")):
+            self.assertEqual(self.call("capabilities", *args, code=1).stdout, "")
+
     def test_versioned_examples_and_possible_effects(self):
         info = json.loads(self.call("capabilities", "--json").stdout)
         self.assertEqual(info["schema_version"], 1)
@@ -106,7 +131,7 @@ class Capabilities(unittest.TestCase):
 
     def test_every_json_inspection_example_produces_json_without_writes(self):
         info = json.loads(self.call("capabilities", "--json").stdout)
-        values = {"TASK": "work", "TOOL": "node"}
+        values = {"TASK": "work", "TOOL": "node", "COMMAND": "run"}
         for row in info["examples"]:
             if not row["json"] or row["effects"]:
                 continue

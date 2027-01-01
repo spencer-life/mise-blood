@@ -69,7 +69,7 @@ priv fn completion_flags(verb: str, sub: str) -> str {
 
 priv fn completion_words(verb: str) -> str {
     match verb {
-        "help" => COMPLETE_COMMANDS
+        "help" | "capabilities" => COMPLETE_COMMANDS
         "tasks" => "ls list info deps history validate"
         "config" => "ls list get set unset"
         "settings" => "ls list get set unset"

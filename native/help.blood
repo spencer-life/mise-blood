@@ -238,9 +238,10 @@ Example: miseblood config set env.MODE development
         "unset" => "unset NAME ...\nRemove environment entries from the local mise.toml.\n"
         "fmt" => "fmt [--check | --stdin]\nFormat local TOML. --check tests formatting without writing.\n"
         "capabilities" => """
-capabilities [--json]
-List built-in commands and example argument lists with their possible
-effects. Reads no project files. Replace uppercase placeholders with
+capabilities [COMMAND] [--json]
+List built-in commands, aliases and argument lists with their possible
+effects. Select one command or alias to narrow the report.
+Reads no project files. Replace uppercase placeholders with
 individual arguments. An empty effects list describes an inspection.
 """
         "dirs" => "dirs [--json]\nShow storage roots without reading project configuration or creating files.\n"

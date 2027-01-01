@@ -286,6 +286,7 @@ class ShellCompletion(unittest.TestCase):
             ("run --ti", "--timings"),
             ("run --j", "--json"),
             ("capabilities --j", "--json"),
+            ("capabilities inst", "install"),
             ("dirs --j", "--json"),
             ("install --j", "--json"),
             ("tasks va", "validate"),

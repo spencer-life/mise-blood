@@ -126,7 +126,7 @@ archive includes the same skill. Copy `skills/miseblood/` into `$CODEX_HOME/skil
 (default `~/.codex/skills/`) and start a new session with `miseblood` on `PATH`.
 
 ```sh
-miseblood capabilities --json
+miseblood capabilities run --json
 miseblood status --json
 miseblood trust --show --json
 miseblood dirs --json
@@ -135,6 +135,7 @@ miseblood tasks --name-only
 miseblood run --dry-run --json build
 ```
 
+Omit `run` from the first command to see every supported command and alias.
 Check `status` for skipped configuration files and `trust --show` for the
 `trusted` boolean. The overview reads trusted declarations offline and lists
 environment names without evaluating their values. Paths and task descriptions

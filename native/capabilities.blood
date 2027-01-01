@@ -16,6 +16,7 @@ priv struct Capabilities {
     version: str = CLI_VERSION,
     platform: str = "linux-x86_64",
     commands: Vec<str>,
+    aliases: Map<str, str> = Map.new(),
     shells: Vec<str> = ["bash", "zsh"],
     examples: Vec<Invocation>,
 }
@@ -26,13 +27,43 @@ priv fn example(syntax: str, effects: Vec<str> = []) -> Invocation {
     Invocation { argv, json, effects: effects.clone() }
 }
 
-priv fn capabilities() -> Capabilities {
+priv fn command_name(word: str) -> str {
+    match word {
+        "backend" | "backend-list" | "b" => "backends"
+        "cfg" | "toml" => "config"
+        "completions" => "completion"
+        "dr" => "doctor"
+        "e" => "env"
+        "i" => "install"
+        "list" => "ls"
+        "list-all" | "list-remote" => "ls-remote"
+        "ln" => "link"
+        "r" => "run"
+        "sh" => "shell"
+        "task" => "tasks"
+        "up" => "upgrade"
+        "x" => "exec"
+        _ => word.clone()
+    }
+}
+
+priv fn capabilities(command: str = "") -> Capabilities {
+    let name = command_name(command)
     let commands = std.text.split_whitespace(COMPLETE_COMMANDS)
     commands.sort()
-    Capabilities {
-        commands,
+    let aliases: Map<str, str> = Map.new()
+    if !name.is_empty() { commands = commands.filter { word => command_name(word) == name } }
+    for word in commands {
+        let expanded = command_name(word)
+        if expanded != word { aliases.insert(word.clone(), expanded) }
+    }
+    let info = Capabilities {
+        commands, aliases,
         examples: [
+            example("version"),
+            example("help COMMAND"),
             example("capabilities --json"),
+            example("capabilities COMMAND --json"),
             example("dirs --json"),
             example("status --json"),
             example("doctor --json"),
@@ -92,12 +123,21 @@ priv fn capabilities() -> Capabilities {
             example("shell TOOL@VERSION", ["shell_code"]),
         ],
     }
+    if !name.is_empty() { info.examples = info.examples.filter { item => item.argv[0] == name } }
+    info
 }
 
 priv fn print_capabilities(args: Vec<str>) needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
-    if !args.is_empty() && args != ["--json"] { fail invalid("expected capabilities [--json]") }
-    let info = capabilities()
-    if !args.is_empty() {
+    let command = ""
+    let json = false
+    for arg in args {
+        if arg == "--json" && !json { json = true }
+        else if command.is_empty() && !arg.is_empty() && !arg.starts_with("-") { command = arg.clone() }
+        else { fail invalid("expected capabilities [COMMAND] [--json]") }
+    }
+    let info = capabilities(command)
+    if info.commands.is_empty() { fail invalid("unknown built-in command. See miseblood capabilities") }
+    if json {
         output(std.json.encode(info))?
         output("\n")?
         return
@@ -113,6 +153,11 @@ priv fn print_capabilities(args: Vec<str>) needs { std.sys.Stdio } fails { Probl
 test "command examples are unique and use actual command names" {
     let info = capabilities()
     let seen: Set<str> = Set.new()
+    for word in info.commands {
+        let expanded = command_name(word)
+        assert info.commands.contains(expanded) && help_text(word) == help_text(expanded)
+        assert info.examples.any { item => item.argv[0] == expanded }
+    }
     for form in info.examples {
         assert !form.argv.is_empty() && info.commands.contains(form.argv[0])
         assert seen.insert(std.text.join(form.argv, " "))

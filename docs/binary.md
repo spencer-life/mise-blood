@@ -31,7 +31,10 @@ directory. This leaves your existing `mise` command in place.
 The optional skill is in `skills/miseblood/`. To install it, copy this directory
 into `$CODEX_HOME/skills/` (default `~/.codex/skills/`) and start a new session
 with `miseblood` on `PATH`. Inspect `miseblood capabilities --json` for command
-examples and their effects.
+examples and their effects. Use `miseblood capabilities run --json` to see
+only the examples for one command. Start with `miseblood status --json`
+to see skipped configuration files, tools and task descriptions without
+evaluating environment values or running commands.
 
 ## Use a project
 

@@ -13,7 +13,8 @@ configuration and supplies temporary trust.
 
 ## Discover the active setup
 
-- Check `miseblood capabilities --json` for support in the running build.
+- Check `miseblood capabilities --json` for supported commands and aliases.
+  Use `miseblood capabilities run --json` for only the runner's examples.
   Look at `effects` for each example, pass `argv` as separate arguments and
   replace placeholders with literal values. Use `miseblood help COMMAND`
   for exact syntax.

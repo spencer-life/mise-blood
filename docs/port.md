@@ -9,7 +9,10 @@ CLI can execute a supported workflow with no Rust mise on `PATH`.
 ## Automation
 
 `miseblood capabilities --json` lists the version, commands, aliases, supported
-shells and examples. It reads no project configuration. An example has an
+shells and examples. It reads no project configuration. The `aliases` object
+maps short and alternate names to the primary commands. Select a single
+command with `miseblood capabilities run --json` or use its alias `r` for
+the same report. Unknown names fail without querying tasks. An example has an
 `argv` array without the executable, a `json` flag and an `effects` list.
 Replace placeholders such as `TASK` and `TOOL@VERSION` directly in the array.
 Use a process API that preserves argument boundaries.
