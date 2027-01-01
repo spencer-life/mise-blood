@@ -134,11 +134,10 @@ rust_mise="$(python3 -c 'import shutil; print(shutil.which("mise"))')"
 MISE_BLOOD_FALLBACK="$rust_mise" ./build/mise-blood --upstream --version
 ```
 
-Setting the same variable on ordinary invocations also opts into automatic
-delegation of eligible unsupported requests in trusted projects. Do that only
-when you want Rust to carry out the full command. Invalid input, refused paths
-and failed jobs are never retried as another implementation. Benchmark
-fixtures omit the fallback variable and exclude Rust mise from the task PATH.
+Only `--upstream` hands control to Rust. Setting the executable path alone has
+no effect. Unsupported commands, errors and failed jobs never trigger an
+automatic retry. Benchmark fixtures omit the fallback variable and exclude
+Rust mise from the task PATH.
 
 ## Setup record
 

@@ -486,6 +486,21 @@ run = "echo work"
         self.compare("env", "--json", MISE_NO_ENV="true")
         self.compare("exec", "--", "sh", "-c", "echo $CHOICE", MISE_NO_ENV="1")
 
+    def test_legacy_system_directory_cannot_bypass_restrictions(self):
+        legacy = self.root / "legacy"
+        legacy.mkdir()
+        (legacy / "config.toml").write_text("[settings.sandbox]\ndeny_env=true\n")
+        self.call(
+            "run",
+            "-q",
+            "probe",
+            MISE_SYSTEM_CONFIG_DIR=None,
+            MISE_SYSTEM_DIR=str(legacy),
+            status=1,
+        )
+        self.assertFalse(self.marker.exists())
+        self.compare("run", "-q", "probe", MISE_SYSTEM_DIR=str(legacy))
+
     def test_default_task_metadata_cannot_trigger_automatic_fallback(self):
         directory = Path(self.env["MISE_CONFIG_DIR"]) / "tasks"
         directory.mkdir()
@@ -624,7 +639,7 @@ env.B = "child"
         self.config.write_text("")
         self.call("-C", "sub", "tasks", "validate", status=None)
 
-    def test_unsupported_work_is_delegated_once_before_start_only(self):
+    def test_upstream_execution_requires_an_explicit_flag_and_absolute_path(self):
         self.env["MISE_BLOOD_FALLBACK"] = "/bin/echo"
         self.config.write_text(
             PROBE
@@ -636,13 +651,40 @@ run = "touch marker"
 run = "echo once >> marker; exit 8"
 """
         )
-        self.assertEqual(self.call("run", "unsupported").stdout, "run unsupported\n")
+        self.assertEqual(self.call("run", "unsupported", status=1).stdout, "")
+        self.assertEqual(
+            self.call("--upstream", "run", "unsupported").stdout, "run unsupported\n"
+        )
         self.assertFalse(self.marker.exists())
         self.assertEqual(self.call("run", "fail", status=8).stdout, "")
         self.assertEqual(self.marker.read_text(), "once\n")
         self.call("--upstream", "test", MISE_BLOOD_FALLBACK="echo", status=2)
         self.call("--upstream", "test", MISE_BLOOD_FALLBACK=str(self.blood), status=2)
         self.assertEqual(self.call("--upstream", "a b", "c").stdout, "a b c\n")
+
+    def test_unsupported_features_never_redirect_unresolved_paths(self):
+        self.env["MISE_BLOOD_FALLBACK"] = "/bin/echo"
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "script").write_text("#!/bin/sh\necho other\n")
+        (outside / "script").chmod(0o700)
+        (self.p / "linked").symlink_to(outside / "script")
+        for field in (
+            'file = "../outside/script"',
+            'file = "linked"',
+            'tools = {node="path:../outside"}\nrun = "echo tool"',
+            'env = {_.file="../outside/env"}\nrun = "echo env"',
+        ):
+            with self.subTest(field=field):
+                self.config.write_text(
+                    PROBE
+                    + '[tasks.bad]\nconfirm = "Confirm?"\ndepends = ["probe"]\n'
+                    + field
+                    + "\n"
+                )
+                result = self.call("run", "bad", status=1)
+                self.assertEqual(result.stdout, "")
+                self.assertFalse(self.marker.exists())
 
     def test_no_untrusted_execution_through_includes_or_fallback(self):
         other = self.root / "elsewhere"

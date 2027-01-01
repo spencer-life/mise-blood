@@ -152,7 +152,8 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env } fails { 
         if name.contains("/") || name == ".." { fail invalid("invalid environment name") }
     }
     // Filtering task sources must never disable system or user restrictions.
-    let sys_dir = std.sys.Env.var_non_empty("MISE_SYSTEM_CONFIG_DIR") ?? "/etc/mise"
+    let sys_dir = std.sys.Env.var_non_empty("MISE_SYSTEM_CONFIG_DIR") ??
+        std.sys.Env.var_non_empty("MISE_SYSTEM_DIR") ?? "/etc/mise"
     for path in ["$sys_dir/miserc.toml", "$config_dir_abs/miserc.toml"] {
         reject_rc(path)?
     }

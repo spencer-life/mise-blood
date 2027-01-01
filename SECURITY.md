@@ -16,8 +16,8 @@ data. Keep sensitive details out of issues and pull requests.
 Treat project TOML, task files, environment files, tool directories and shell
 output as code. Review everything under a directory before adding it to
 `MISE_TRUSTED_CONFIG_PATHS`. The port does not sandbox child processes.
-Use an isolated temporary project for testing. Keep Rust mise available
-and leave automatic delegation disabled when evaluating new projects.
+Use an isolated temporary project for testing. Using `--upstream` explicitly
+hands control to Rust mise, including its own trust and installation rules.
 
 Gitleaks, actionlint and zizmor are part of repository validation. Never
 include secrets in logs, benchmark output or test fixtures.

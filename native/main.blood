@@ -2,7 +2,6 @@ namespace mbl
 
 pub struct Problem {
     pub message: str,
-    pub unsupported: bool = false,
 }
 
 priv fn invalid(message: str) -> Problem {
@@ -10,7 +9,7 @@ priv fn invalid(message: str) -> Problem {
 }
 
 priv fn unsupported(feature: str) -> Problem {
-    Problem { message: "requires upstream mise: $feature", unsupported: true }
+    Problem { message: "requires upstream mise: $feature" }
 }
 
 priv fn output(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -154,16 +153,12 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
 pub fn main() -> u8 {
     provide { std.sys.Host, std.sys.ProcSys, ExecDir, std.os.EpollSys, std.os.Libc } {
         let args = std.os.args()
-        let fallback = std.sys.Env.var_non_empty("MISE_BLOOD_FALLBACK") ?? ""
         if (args.get_cloned(0) ?? "") == "--upstream" {
+            let fallback = std.sys.Env.var_non_empty("MISE_BLOOD_FALLBACK") ?? ""
             return upstream(args.slice(1, args.len()), fallback)
         }
         dispatch(args) catch {
-            Problem { message, unsupported: can_delegate } => {
-                if can_delegate && !fallback.is_empty() && safe_to_delegate(args) {
-                    std.sys.Stdio.eprintln("mise-blood: $message")
-                    return upstream(args, fallback)
-                }
+            Problem { message } => {
                 std.sys.Stdio.eprintln("mise-blood: $message")
                 1
             }
