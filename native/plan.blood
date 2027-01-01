@@ -135,7 +135,7 @@ priv fn sort_plan(plan: Plan) -> Vec<u64> fails { Problem } {
     out
 }
 
-priv fn plan_tasks(p: Project, b: Book, requested: Vec<Call>, skip_deps: bool) -> Plan
+priv fn build_plan(p: Project, b: Book, requested: Vec<Call>, skip_deps: bool, validating: bool) -> Plan
     needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let plan = Plan { indices: std.SecureMap.new()? }
     for call in requested {
@@ -152,6 +152,7 @@ priv fn plan_tasks(p: Project, b: Book, requested: Vec<Call>, skip_deps: bool) -
             let .Some(t) = b.tasks.get_view(plan.calls[i].name) else { fail invalid("missing task") }
             for spec in t.depends { dependency(mut plan, b, i, rendered_dependency(spec, t, p, mut env)?, false)? }
             for spec in t.post { dependency(mut plan, b, i, rendered_dependency(spec, t, p, mut env)?, true)? }
+            if validating && !t.entries.is_empty() { validation_edges(mut plan, b, t, i)? }
             i += 1
         }
         // A wait_for only orders jobs already selected by another edge.
@@ -172,6 +173,12 @@ priv fn plan_tasks(p: Project, b: Book, requested: Vec<Call>, skip_deps: bool) -
             }
         }
     }
+    plan
+}
+
+priv fn plan_tasks(p: Project, b: Book, requested: Vec<Call>, skip_deps: bool) -> Plan
+    needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let plan = build_plan(p, b, requested, skip_deps, false)?
     let order = sort_plan(plan)?
     plan.order = order
     plan
@@ -211,11 +218,10 @@ priv fn graph_output(plan: Plan, dot: bool) -> str {
 }
 
 priv fn show_dependencies(p: Project, b: Book, args: Vec<str>) needs { std.sys.Stdio, std.sys.Random, std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
-    let all = args[0] == "validate"
     let roots: Vec<Call> = []
     for i in 1..args.len() {
-        if args[i] == "--dot" && !all { continue }
-        if args[i].starts_with("-") || all { fail unsupported("tasks ${args[0]} ${args[i]}") }
+        if args[i] == "--dot" { continue }
+        if args[i].starts_with("-") { fail unsupported("tasks ${args[0]} ${args[i]}") }
         // Inspect one named root. Dependencies still expand to all siblings.
         roots.push(Call { name: canonical_name(b, args[i]) })
     }
@@ -225,22 +231,11 @@ priv fn show_dependencies(p: Project, b: Book, args: Vec<str>) needs { std.sys.S
         for name in names { roots.push(Call { name: name.clone() }) }
     }
     let plan = plan_tasks(p, b, roots, false)?
-    if all {
-        validate_entries(b, mut plan)?
-        for t in b.tasks.values_view() {
-            if !t.blocked.is_empty() { fail unsupported(t.blocked) }
-            if !t.usage.is_empty() && !(t.spec.get_bool("raw_args") ?? false) {
-                let _ = usage_fields(t.usage)?
-            }
-        }
-        output("✓ All ${b.tasks.len()} task(s) validated successfully\n")?
-    } else {
-        for i in 0..plan.calls.len() {
-            let .Some(t) = b.tasks.get_view(plan.calls[i].name) else { continue }
-            plan.calls[i].name = task_label(t)
-        }
-        output(graph_output(plan, args.contains("--dot")))?
+    for i in 0..plan.calls.len() {
+        let .Some(t) = b.tasks.get_view(plan.calls[i].name) else { continue }
+        plan.calls[i].name = task_label(t)
     }
+    output(graph_output(plan, args.contains("--dot")))?
 }
 
 test "multiple roots retain their own arguments" {

@@ -129,27 +129,3 @@ priv fn prepare_groups(
         }
     }
 }
-
-// Validation checks static targets without reading environment files or
-// rendering scripts. Every named task is already present as a plan root.
-priv fn validate_entries(b: Book, mut plan: Plan) fails { Problem } {
-    let added = false
-    let roots = plan.roots.clone()
-    for id in roots {
-        let .Some(t) = b.tasks.get_view(plan.calls[id].name) else { continue }
-        if t.entries.is_empty() { continue }
-        for index in 0..t.run.len() {
-            let .Some(entry) = t.entries.get_view(index) else { continue }
-            for spec in entry_specs(entry)? {
-                let words = std.text.split_whitespace(spec)
-                if words.is_empty() { fail invalid("empty task in run entry") }
-                for name in expand_names(b, words[0])? {
-                    let target = plan.indices.get_cloned(name) ?? fail invalid("unknown task: $name")
-                    edge(mut plan, id, target)
-                    added = true
-                }
-            }
-        }
-    }
-    if added { let _ = sort_plan(plan)? }
-}

@@ -196,7 +196,8 @@ priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 nee
         rest.insert(0, cli.verb.clone()) ?? return 2
         return run_tasks(p, cli, b, rest)?
     }
-    if sub == "deps" || sub == "validate" {
+    if sub == "validate" { return validate_tasks(p, b, cli.rest)? }
+    if sub == "deps" {
         show_dependencies(p, b, cli.rest)?
     } else if sub == "info" {
         print_info(b, cli.rest, p)?

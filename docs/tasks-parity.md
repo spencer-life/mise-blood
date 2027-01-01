@@ -96,3 +96,19 @@ All three support string commands, argument arrays and tables.
 Use `run --dry-run --json NAME` for a plan that omits those values.
 The [dependency tests](../integration/test_task_dependencies.py) cover matching, scheduling
 and call identity.
+
+## Validate a project
+
+Use `miseblood tasks validate` for all definitions or pass task names and aliases after
+`validate` to narrow the checks. `--json` reports counts and issues grouped by task.
+`--errors-only` removes warnings and leaves errors intact. Errors produce exit code 1.
+
+Checks cover dependency cycles and missing references, conflicting aliases, timeouts,
+argument declarations, local files and directories, glob syntax and empty commands.
+Warnings flag missing directories, non-executable task files and common commands that
+need a different shell on Windows. Validation checks cycles in nested run entries
+even when those entries do not appear under `tasks deps`.
+
+Use `run -n --json NAME` as a separate execution preview. Validation reports may contain
+paths, task names and configuration values. The [validation tests](../integration/test_task_validation.py)
+compare human-readable and JSON output in isolated projects.
