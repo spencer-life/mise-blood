@@ -175,6 +175,7 @@ priv struct PreparedTasks {
     jobs: Vec<mbl.runner.Job>,
     cfg: RunSettings,
     budget: u64,
+    multiple: bool,
 }
 
 priv fn task_requests(b: Book, cli: Cli, rest: Vec<str>) -> Vec<Call> fails { Problem } {
@@ -211,6 +212,7 @@ priv fn prepare_tasks(p: Project, cli: Cli, b: Book, requested: Vec<Call>) -> Pr
     let retry_enabled = false
     let plan = plan_tasks(p, b, requested, cfg.skip_deps)?
     let prefix = cli.jobs > 1 && !linear_tasks(plan)
+    let multiple = plan.order.len() > 1
     let scopes: Map<str, TaskScope> = Map.new()
     let positions: Vec<u64> = Vec.filled(plan.calls.len(), 0)
     let jobs: Vec<mbl.runner.Job> = []
@@ -249,6 +251,7 @@ priv fn prepare_tasks(p: Project, cli: Cli, b: Book, requested: Vec<Call>) -> Pr
             }
         }
         task_streams(mut job, t, p, cli, cfg, prefix)?
+        job.rank = index
         if !retry_enabled && (cli.retry.is_some() || (t.retry ?? 0) > 0) {
             task_experimental(p, "task retries")?
             retry_enabled = true
@@ -276,7 +279,7 @@ priv fn prepare_tasks(p: Project, cli: Cli, b: Book, requested: Vec<Call>) -> Pr
             prepare_groups(p, b, mut plan, mut positions, mut jobs, index, nested.groups, cfg.skip_deps)?
         }
     }
-    PreparedTasks { plan, positions, jobs, cfg, budget }
+    PreparedTasks { plan, positions, jobs, cfg, budget, multiple }
 }
 
 priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
@@ -293,10 +296,11 @@ priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
         if !t.usage.is_empty() { output("${terminal_block(t.usage)}\n")? }
         return 0
     }
-    let PreparedTasks { jobs, cfg, budget, .. } = prepare_tasks(p, cli, b, requested)?
+    let PreparedTasks { jobs, cfg, budget, multiple, .. } = prepare_tasks(p, cli, b, requested)?
     let opts = mbl.runner.Options {
         jobs: cli.jobs, quiet: cfg.quiet, silent: cli.silent || cli.output_mode == "silent",
-        timings: cli.timings ?? false, equal_mtime_is_fresh: cfg.equal_mtime, timeout_ns: budget,
+        timings: cli.timings ?? false, total_timing: multiple && cli.timings != .Some(false),
+        equal_mtime_is_fresh: cfg.equal_mtime, timeout_ns: budget,
         force: cli.force, dry_run: cli.dry, continue_on_error: cli.keep_going,
     }
     if cli.dry || !cfg.history || cfg.history_limit <= 0 { return mbl.runner.run(jobs, opts) }

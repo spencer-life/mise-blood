@@ -29,6 +29,7 @@ pub struct Job {
     pub retry: u64 = 0,
     pub style: OutputStyle = .Interleave,
     pub timing: bool = false,
+    pub rank: u64 = 0,
     pub log_key: str = "",
     pub mute_stdout: bool = false,
     pub mute_stderr: bool = false,
@@ -52,6 +53,7 @@ pub struct Options {
     pub silent: bool = false,
     pub dry_run: bool = false,
     pub timings: bool = false,
+    pub total_timing: bool = false,
     pub force: bool = false,
     pub continue_on_error: bool = false,
     pub equal_mtime_is_fresh: bool = false,
@@ -68,6 +70,7 @@ priv struct Schedule {
     priv waiting: Vec<u64>,
     priv started: Vec<bool>,
     priv succeeded: Vec<bool>,
+    priv complete: Vec<bool>,
     priv cleanup: Vec<bool>,
     priv failed_child: Vec<bool>,
     priv changed: Vec<bool>,
@@ -86,6 +89,7 @@ priv fn schedule(jobs: Vec<Job>) -> Option<Schedule> {
         waiting: Vec.filled(n, 0),
         started: Vec.filled(n, false),
         succeeded: Vec.filled(n, false),
+        complete: if (jobs.any { job => job.style is .KeepOrder }) { Vec.filled(n, false) } else { [] },
         cleanup: Vec.filled(n, false),
         failed_child: Vec.filled(n, false),
         changed: Vec.filled(n, false),
@@ -120,6 +124,7 @@ priv fn schedule(jobs: Vec<Job>) -> Option<Schedule> {
 
 priv fn finish(mut plan: Schedule, id: u64, ran: bool, success: bool = true) {
     plan.succeeded[id] = success
+    if !plan.complete.is_empty() { plan.complete[id] = true }
     if plan.owner[id] is .Some(parent) {
         if !success { plan.failed_child[parent] = true }
         plan.waiting[parent] -= 1
@@ -286,6 +291,8 @@ priv fn execute(
     let sampled: Vec<mbl.FreshnessRun> = if tracking { Vec.filled(jobs.len(), mbl.FreshnessRun {}) } else { [] }
     let capture = caching || jobs.any { job => !job.log_key.is_empty() || reads_output(job) }
     let logs: Vec<Transcript> = if capture { Vec.filled(jobs.len(), Transcript {}) } else { [] }
+    let ordered = output_queue(jobs)
+    defer advance_output(mut ordered, mut logs, jobs, plan, true)
     let artifacts: Vec<mbl.ArtifactRun> = if caching { Vec.filled(jobs.len(), mbl.ArtifactRun {}) } else { [] }
     let retried: Vec<u64> = Vec.filled(jobs.len(), 0)
     let code: u8 = 0
@@ -302,6 +309,7 @@ priv fn execute(
     // terminal. Inherit files and pipes, including redirected interactive input.
     let stdin: std.sys.StdinMode = if std.sys.Stdio.is_tty(0) { .Null } else { .Inherit }
     loop {
+        advance_output(mut ordered, mut logs, jobs, plan, false)
         while active.len_linear() < opts.jobs {
             let .Some(slot) = plan.ready.pop() else { break }
             let interrupted = std.sys.Signals.try_recv(watch) catch { e => { return failure("signals", e) } }
@@ -353,18 +361,21 @@ priv fn execute(
                     if !artifacts[dep].key.is_empty() { keys.push(artifacts[dep].key.clone()) }
                 } else { true }
                 if eligible {
-                    let state = mbl.start_artifact(jobs[id], config, keys, opts) catch {
+                    let state = mbl.start_artifact(jobs[id], config, keys, opts, mut logs[id]) catch {
                         e => { return failure(jobs[id].name, e) }
                     }
                     artifacts[id] = state
                     if artifacts[id].hit {
-                        if verbose { std.sys.Stdio.eprintln("[${jobs[id].name}] cache hit") }
+                        if verbose {
+                            if jobs[id].style is .Summary { std.sys.Stdio.eprintln("[${jobs[id].name}] passed (cached)") }
+                            else { std.sys.Stdio.eprintln("[${jobs[id].name}] cache hit") }
+                        }
                         observe_end(mut records, id, .Cached, .Some(0))
                         finish(mut plan, id, artifacts[id].restored)
                         continue
                     }
                 }
-                if verbose { std.sys.Stdio.eprintln("[${jobs[id].name}] cache miss: running task") }
+                if verbose && !(jobs[id].style is .Summary) { std.sys.Stdio.eprintln("[${jobs[id].name}] cache miss: running task") }
             }
             plan.started[id] = true
             if timing && first { starts[id] = std.sys.Clock.now() }
@@ -387,11 +398,9 @@ priv fn execute(
                     mbl.finish_freshness(jobs[id], cfg, sampled[id])
                 }
                 observe_end(mut records, id, .Ok, .Some(0))
-                if capture {
-                    persist_log(jobs[id], logs[id])
-                    logs[id] = Transcript {}
-                }
-                if opts.timings || jobs[id].timing { std.sys.Stdio.eprintln("[${jobs[id].name}] Finished in ${elapsed(starts[id])}") }
+                let start = if timing { starts[id] } else { 0 }
+                if capture { finish_output(jobs[id], opts, mut logs[id], start, 0, retried[id]) }
+                if regular_timing(jobs[id], opts) { std.sys.Stdio.eprintln("[${jobs[id].name}] Finished in ${elapsed(start)}") }
                 finish(mut plan, id, true)
                 continue
             }
@@ -401,7 +410,8 @@ priv fn execute(
                 plan.ready.push(std.Reverse.new(id))
                 continue
             }
-            if verbose && !(jobs[id].condition && step == 0) { report(jobs[id], step) }
+            if verbose && !(jobs[id].condition && step == 0) &&
+                !(jobs[id].style is .Summary) && !(jobs[id].style is .KeepOrder) { report(jobs[id], step) }
             let budget = jobs[id].commands[step].timeout_ns
             let now = if budget == 0 && limit == std.u64.MAX { 0 } else { std.sys.Clock.now() }
             if now >= limit {
@@ -422,7 +432,7 @@ priv fn execute(
                 }
             }
             if capture && !(jobs[id].condition && step == 0) {
-                start_stream(mut logs[id], jobs[id], step, task.capture)
+                start_stream(mut logs[id], jobs[id], step, task.capture, !verbose)
             }
             active.push_linear(move task)
         }
@@ -498,7 +508,6 @@ priv fn execute(
         }
         if rc != 0 {
             observe_end(mut records, id, .Failed, .Some(rc))
-            std.sys.Stdio.eprintln("[${jobs[id].name}] ERROR task failed")
             if !opts.continue_on_error { stop_ordinary(mut plan, mut active, mut records) }
             if code == 0 { code = rc }
         }
@@ -517,17 +526,16 @@ priv fn execute(
                     }
                 }
             }
-            if capture {
-                persist_log(jobs[id], logs[id])
-                logs[id] = Transcript {}
-            }
+            let start = if timing { starts[id] } else { 0 }
+            if capture { finish_output(jobs[id], opts, mut logs[id], start, rc, retried[id]) }
+            if rc != 0 { std.sys.Stdio.eprintln("[${jobs[id].name}] ERROR task failed") }
             if rc == 0 {
-                if retried[id] != 0 && !opts.silent && !jobs[id].silent {
+                if retried[id] != 0 && !opts.silent && !jobs[id].silent && !(jobs[id].style is .Summary) {
                     std.sys.Stdio.eprintln("[${jobs[id].name}] passed on attempt ${retried[id] + 1} (flaky)")
                 }
                 observe_end(mut records, id, .Ok, .Some(0))
             }
-            if (opts.timings || jobs[id].timing) && rc == 0 {
+            if regular_timing(jobs[id], opts) && rc == 0 {
                 std.sys.Stdio.eprintln("[${jobs[id].name}] Finished in ${elapsed(starts[id])}")
             }
             finish(mut plan, id, true, rc == 0)
@@ -562,7 +570,7 @@ priv fn run_graph(jobs: Vec<Job>, opts: Options, mut records: Vec<Observation>) 
     // signal dispositions. The second descriptor above includes SIGCHLD.
     let watch = std.sys.Signals.open(signals) catch { e => { return failure("signals", e) } }
     let active = Vec.new_linear<Active>()
-    let start = if opts.timings { std.sys.Clock.now() } else { 0 }
+    let start = if opts.total_timing { std.sys.Clock.now() } else { 0 }
     let rc = execute(jobs, opts, mut plan, mut active, watch, fd, mut records)
     // Any task still between its first and last step is being stopped.
     // Deferred work that never started remains absent from history.
@@ -575,7 +583,7 @@ priv fn run_graph(jobs: Vec<Job>, opts: Options, mut records: Vec<Observation>) 
         remove_script(script_dir)
     }
     std.sys.Signals.close(move watch) catch { e => { return failure("signals", e) } }
-    if rc == 0 && opts.timings && !opts.quiet && !opts.silent && jobs.len() > 1 {
+    if rc == 0 && opts.total_timing && !opts.quiet && !opts.silent {
         std.sys.Stdio.eprintln("Finished in ${elapsed(start)}")
     }
     rc

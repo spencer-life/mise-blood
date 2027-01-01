@@ -14,12 +14,13 @@ pub struct Transcript {
     priv mute_err: bool = false,
     priv log_lines: bool = false,
     priv tail: LogTail = LogTail {},
+    priv held: DeferredOutput = DeferredOutput {},
     priv out_line: PartialLine = PartialLine {},
     priv err_line: PartialLine = PartialLine {},
 }
 
 priv fn relay(mut record: Transcript, bytes: std.bytes.Bytes, stderr: bool, silent: bool)
-    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
     display_chunk(mut record, bytes.view_of(), stderr, silent, false)?
     if !record.caching || record.overflow { return }
     if record.out.len() + record.err.len() + bytes.len() > 4 * 1024 * 1024 {
@@ -33,7 +34,8 @@ priv fn relay(mut record: Transcript, bytes: std.bytes.Bytes, stderr: bool, sile
 // Poll each stream without waiting and bound work per visit. The event loop
 // can then re-check cancellations, deadlines, and every other active child.
 priv fn pump(mut active: Active, mut record: Transcript) -> bool
-    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    tick_line(mut record.held, record.label)
     let chunk = std.bytes.Bytes.new()
     for _ in 0..16 {
         let n = active.child.read_stdout_within(mut chunk, 0) catch {

@@ -278,7 +278,19 @@ streams through directly. `--quiet` hides runner messages and keeps the task's
 output style. Set `silent = "stdout"` or `silent = "stderr"` to suppress just one
 stream. Use `silent = true` or `--output silent` for both streams.
 
-Set `[settings.task] logs = true` in a trusted configuration or use
+Other `--output` styles can also be selected through `MISE_TASK_OUTPUT`, a
+task's `output` field or `[settings.task]` with `output = "summary"`.
+
+- `keep-order` groups lines in task creation order while tasks run concurrently.
+  If one task buffers over 8 MiB or 65,536 lines, it warns and begins streaming.
+- `summary` reports each success in one line and shows the output for failures.
+  It retains a short first line and the last 64 KiB of output.
+- `timed` forwards stderr and displays the latest stdout line after one second
+  without a new line.
+- `replacing` updates a single status line on a terminal and writes progress
+  to stderr when redirected.
+
+In a trusted configuration, set `logs = true` under `[settings.task]` or use
 `MISE_TASK_LOGS=1` to retain the last captured run. This is off by default.
 A direct terminal run clears a previous log. A dry run or skipped task leaves
 it unchanged. Both successful and failed runs can produce logs.

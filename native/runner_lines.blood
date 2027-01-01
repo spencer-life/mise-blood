@@ -4,6 +4,10 @@ namespace mbl.runner
 pub enum OutputStyle {
     Interleave,
     Prefix,
+    Summary,
+    KeepOrder,
+    Timed,
+    Replacing,
     Silent,
 }
 
@@ -13,24 +17,33 @@ priv struct PartialLine {
 }
 
 priv fn reads_output(job: Job) -> bool {
-    job.artifact.is_some() || (job.style is .Prefix) || ((job.style is .Silent) && !job.log_key.is_empty())
+    job.artifact.is_some() || match job.style {
+        .Interleave => false,
+        .Silent => !job.log_key.is_empty(),
+        _ => true,
+    }
 }
 
 priv fn configure_stream(mut record: Transcript, job: Job) {
     record.style = job.style
+    record.held.style = job.style
     record.label = job.name.clone()
     record.mute_out = job.mute_stdout || job.silent
     record.mute_err = job.mute_stderr || job.silent
     record.caching = job.artifact.is_some()
 }
 
-priv fn start_stream(mut record: Transcript, job: Job, step: u64, capture: bool) {
+priv fn start_stream(mut record: Transcript, job: Job, step: u64, capture: bool, quiet: bool)
+    needs { std.sys.Clock, std.sys.Stdio } {
     if !record.spawned { configure_stream(mut record, job) }
     record.spawned = true
     record.log_lines = !job.log_key.is_empty() && capture
-    if record.log_lines {
+    record.held.quiet = quiet
+    let buffered = (job.style is .KeepOrder) || (job.style is .Summary)
+    if record.log_lines || (buffered && !quiet) {
         let label = job.display.get(step) ?? job.commands[step].program.clone()
-        keep_line(mut record.tail, "$$ $label")
+        if record.log_lines { keep_line(mut record.tail, "$$ $label") }
+        if buffered && !quiet { output_line(mut record.held, job.name, true, "$$ $label") }
     }
 }
 
@@ -39,13 +52,16 @@ priv fn forward(bytes: [u8], stderr: bool) needs { std.sys.Stdio } fails { std.s
     else { std.sys.Stdio.write_out(bytes)? }
 }
 
-priv fn print_line(mut stream: PartialLine, mut tail: LogTail, name: str,
+priv fn print_line(mut stream: PartialLine, mut tail: LogTail, mut held: DeferredOutput, name: str,
     stderr: bool, show: bool, logging: bool, full: bool)
-    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
     if full && !stream.data.is_empty() && stream.data.byte(stream.data.len() - 1) == '\r' {
         stream.data.truncate(stream.data.len() - 1)
     }
-    if show {
+    if show && !(held.style is .Prefix) {
+        let text = stream.data.to_str() ?? stream.data.clone().into_str_lossy()
+        output_line(mut held, name, stderr, text)
+    } else if show {
         let line = std.bytes.Bytes.with_capacity(stream.data.len() + name.len() + 4)
         if !stream.oversized { line.push_str("[$name] ") }
         line.push_bytes(stream.data.view_of())
@@ -69,9 +85,9 @@ priv fn print_line(mut stream: PartialLine, mut tail: LogTail, name: str,
 // The two pipes may yield different fragments in a single poll. Preserve a
 // partial UTF-8 character or CRLF independently on each channel until the
 // newline, the end of this command or the hard bound on one pending line.
-priv fn push_lines(mut stream: PartialLine, mut tail: LogTail, name: str, bytes: [u8],
+priv fn push_lines(mut stream: PartialLine, mut tail: LogTail, mut held: DeferredOutput, name: str, bytes: [u8],
     stderr: bool, show: bool, logging: bool, finish: bool)
-    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
     let from: u64 = 0
     while from < bytes.len() {
         let end = from
@@ -80,36 +96,35 @@ priv fn push_lines(mut stream: PartialLine, mut tail: LogTail, name: str, bytes:
         stream.data.push_bytes(bytes[from..end])
         let full = end < bytes.len() && bytes[end] == '\n'
         if full || stream.data.len() == LOG_BUDGET {
-            print_line(mut stream, mut tail, name, stderr, show, logging, full)?
+            print_line(mut stream, mut tail, mut held, name, stderr, show, logging, full)?
         }
         from = if full { end + 1 } else { end }
     }
     if finish && (!stream.data.is_empty() || stream.oversized) {
-        print_line(mut stream, mut tail, name, stderr, show, logging, true)?
+        print_line(mut stream, mut tail, mut held, name, stderr, show, logging, true)?
     }
 }
 
 priv fn display_chunk(mut record: Transcript, bytes: [u8], stderr: bool, silent: bool, finish: bool)
-    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
     let show = !silent && !(if stderr { record.mute_err } else { record.mute_out })
     if show && (record.style is .Interleave) && !bytes.is_empty() { forward(bytes, stderr)? }
-    let prefix = show && (record.style is .Prefix)
+    let prefix = show && !(record.style is .Interleave) && !(record.style is .Silent)
     if !prefix && !record.log_lines { return }
     if stderr {
-        push_lines(mut record.err_line, mut record.tail, record.label, bytes, true, prefix, record.log_lines, finish)?
+        push_lines(mut record.err_line, mut record.tail, mut record.held, record.label, bytes, true, prefix, record.log_lines, finish)?
     } else {
-        push_lines(mut record.out_line, mut record.tail, record.label, bytes, false, prefix, record.log_lines, finish)?
+        push_lines(mut record.out_line, mut record.tail, mut record.held, record.label, bytes, false, prefix, record.log_lines, finish)?
     }
 }
 
-priv fn close_stream(mut record: Transcript) needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn close_stream(mut record: Transcript) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
     let empty: Vec<u8> = []
     display_chunk(mut record, empty, false, false, true)?
     display_chunk(mut record, empty, true, false, true)?
 }
 
-pub fn replay_output(job: Job, stdout: Vec<u8>, stderr: Vec<u8>) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let record = Transcript {}
+pub fn replay_output(mut record: Transcript, job: Job, stdout: Vec<u8>, stderr: Vec<u8>) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
     configure_stream(mut record, job)
     display_chunk(mut record, stdout, false, false, true)?
     display_chunk(mut record, stderr, true, false, true)?

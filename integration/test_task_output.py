@@ -58,6 +58,8 @@ out = {run="echo out; echo err >&2", silent="stdout"}
 err = {run="echo out; echo err >&2", silent="stderr"}
 both = {run="echo out; echo err >&2", silent=true}
 """)
+        self.compare("tasks", "--json")
+        self.compare("tasks", "info", "out", "-J")
         for task in ("quiet", "out", "err", "both"):
             self.streams(task)
             self.streams("-o", "interleave", task)
@@ -151,3 +153,69 @@ run="echo ran >> count; echo out; echo err >&2; touch out"
                 result.stderr, "" if mode == "silent" else f"{prefix}err\n"
             )
         self.assertEqual((self.p / "count").read_text(), "ran\n")
+
+
+class DeferredOutput(TaskCase):
+    def setUp(self):
+        super().setUp()
+        self.config.write_text("""\
+[tasks]
+a = "echo a0; sleep .03; echo a1"
+b = "echo b0; echo diagnostic >&2; echo b1"
+c = {run="echo c",depends=["a","b"]}
+fail = "echo start; echo reason >&2; exit 4"
+nested = {run=["echo parent1",{task="a"},"echo parent2"]}
+""")
+
+    def paired(self, *args, **kw):
+        before = self.call("run", *args, binary=self.reference, **kw)
+        after = self.call("run", *args, **kw)
+        self.assertEqual((after.stdout, after.stderr), (before.stdout, before.stderr))
+        return after
+
+    def test_keep_order_uses_creation_order_for_roots_dependencies_and_stages(self):
+        self.paired("-q", "-o", "keep-order", "a", ":::", "b")
+        out = self.paired("--no-timings", "-o", "keep-order", "c")
+        self.assertTrue(out.stdout.startswith("[c] c\n[a] a0\n"))
+        self.paired("-q", "-o", "keep-order", "nested")
+        self.paired("-q", "-o", "keep-order", "fail", status=4)
+
+    def test_keep_order_does_not_serialize_parallel_jobs(self):
+        self.config.write_text("""\
+[tasks]
+a = "echo first; while test ! -f joined; do sleep .01; done; echo last"
+b = "echo peer; touch joined"
+""")
+        out = self.call(
+            "run", "-q", "-j2", "--timeout", "2s", "-o", "keep-order", "a", ":::", "b"
+        )
+        self.assertEqual(out.stdout, "[a] first\n[a] last\n[b] peer\n")
+
+    def test_summary_suppresses_success_and_preserves_the_error_channels(self):
+        self.paired("-q", "-o", "summary", "c")
+        self.paired("--no-timings", "-o", "summary", "b")
+        self.paired("-o", "summary", "fail", status=4)
+        self.paired("-q", "-o", "summary", "fail", status=4)
+        self.assertIn("[a] passed in", self.call("run", "-o", "summary", "a").stderr)
+        self.assertIn("diagnostic", self.call("run", "-n", "-o", "summary", "b").stderr)
+
+    def test_summary_preserves_the_first_line_and_a_bounded_tail(self):
+        (self.p / "data").write_text("initial\n" + "α" * 60000 + "\nend\n")
+        self.config.write_text('[tasks.x]\nrun="cat data; exit 1"\n')
+        out = self.paired("-q", "-o", "summary", "x", status=1)
+        self.assertTrue(out.stdout.startswith("[x] initial\n"))
+        self.assertTrue(out.stdout.endswith("[x] end\n"))
+        self.assertIn("last 64 KiB", out.stderr)
+
+    def test_timed_and_replacing_modes(self):
+        self.paired("-q", "-o", "timed", "b")
+        self.paired("-q", "-o", "replacing", "b")
+        output = self.call("run", "-o", "replacing", "b")
+        self.assertEqual(output.stdout, "")
+        self.assertIn("[b] b0", output.stderr)
+        self.assertIn("diagnostic", output.stderr)
+        self.config.write_text(
+            '[tasks.progress]\nrun="echo old; echo latest; sleep 1.12; echo end"\n'
+        )
+        output = self.call("run", "-q", "-o", "timed", "progress")
+        self.assertEqual(output.stdout, "[progress] latest\n")

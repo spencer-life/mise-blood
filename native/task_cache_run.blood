@@ -10,7 +10,7 @@ pub struct ArtifactRun {
     pub restored: bool = false,
 }
 
-priv fn replay_artifact(job: mbl.runner.Job, config: ArtifactConfig, key: str, opts: mbl.runner.Options) -> Option<bool>
+priv fn replay_artifact(job: mbl.runner.Job, config: ArtifactConfig, key: str, opts: mbl.runner.Options, mut output: mbl.runner.Transcript) -> Option<bool>
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let dir = artifact_bucket(config.root, config.identity, false, true) ?? return .None
     defer std.os.DirFd.close_quiet(move dir)
@@ -41,13 +41,14 @@ priv fn replay_artifact(job: mbl.runner.Job, config: ArtifactConfig, key: str, o
         }
     }
     if !opts.silent && !job.silent {
-        mbl.runner.replay_output(job, stdout, stderr)?
+        mbl.runner.replay_output(mut output, job, stdout, stderr)?
     }
     .Some(!todo.is_empty())
 }
 
 pub fn start_artifact(
     job: mbl.runner.Job, config: ArtifactConfig, dependencies: Vec<str>, opts: mbl.runner.Options,
+    mut output: mbl.runner.Transcript,
 ) -> ArtifactRun needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     for path in job.outputs {
         let full = std.path.join(job.cwd, path)
@@ -59,7 +60,7 @@ pub fn start_artifact(
     let .Some(key) = artifact_input_key(job, seed) else { return ArtifactRun {} }
     let state = ArtifactRun { key: key.clone(), seed, start_ns: std.sys.Clock.now() }
     if config.read && !opts.force {
-        if replay_artifact(job, config, key, opts)? is .Some(changed) {
+        if replay_artifact(job, config, key, opts, mut output)? is .Some(changed) {
             state.hit = true
             state.restored = changed
         }

@@ -16,6 +16,10 @@ priv fn task_style(value: str) -> mbl.runner.OutputStyle fails { Problem } {
         "" | "quiet" | "interleave" => .Interleave,
         "silent" => .Silent,
         "prefix" => .Prefix,
+        "keep-order" => .KeepOrder,
+        "summary" => .Summary,
+        "timed" => .Timed,
+        "replacing" => .Replacing,
         _ => fail unsupported("task output mode $value"),
     }
 }
@@ -35,5 +39,7 @@ priv fn task_streams(mut job: mbl.runner.Job, t: Task, p: Project, cli: Cli, cfg
     job.quiet = job.quiet || local == "quiet" || job.mute_stdout || job.mute_stderr
     if cfg.logs && !job.skip { job.log_key = task_log_key(t, p) }
     if job.silent { job.style = .Silent }
-    job.timing = cli.timings ?? ((job.style is .Prefix) && !cfg.quiet && !job.quiet)
+    let timed = (job.style is .Prefix) || (job.style is .KeepOrder) ||
+        (job.style is .Summary) || (job.style is .Timed)
+    job.timing = cli.timings ?? (timed && !cfg.quiet && !job.quiet)
 }

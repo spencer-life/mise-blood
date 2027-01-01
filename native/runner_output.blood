@@ -1,0 +1,153 @@
+namespace mbl.runner
+
+priv struct HeldLine {
+    stderr: bool,
+    text: str,
+}
+
+priv struct DeferredOutput {
+    style: OutputStyle = .Interleave,
+    lines: std.VecDeque<HeldLine> = std.VecDeque.new(),
+    bytes: u64 = 0,
+    first: Option<HeldLine> = .None,
+    truncated: bool = false,
+    live: bool = false,
+    timed: str = "",
+    due: u64 = 0,
+    quiet: bool = false,
+    progress: bool = false,
+}
+
+priv fn emit_line(name: str, stderr: bool, line: str) needs { std.sys.Stdio } {
+    if stderr { std.sys.Stdio.eprintln("[$name] $line") }
+    else { std.sys.Stdio.write_out("[$name] $line\n") catch { std.sys.IoError { .. } => return } }
+}
+
+priv fn flush_lines(mut held: DeferredOutput, name: str) needs { std.sys.Stdio } {
+    if held.first is .Some(line) { emit_line(name, line.stderr, line.text) }
+    held.first = .None
+    if held.truncated { std.sys.Stdio.eprintln("[$name] [output truncated; showing last 64 KiB]") }
+    held.truncated = false
+    while held.lines.pop_front() is .Some(line) { emit_line(name, line.stderr, line.text) }
+    held.bytes = 0
+}
+
+priv fn trim_summary(mut held: DeferredOutput) {
+    while held.bytes > 65536 {
+        let .Some(line) = held.lines.pop_front() else { break }
+        let excess = held.bytes - 65536
+        held.truncated = true
+        if line.text.len() <= excess { held.bytes -= line.text.len() + 1 }
+        else {
+            let start = excess
+            while start < line.text.len() && (line.text.byte(start) & 0xc0u8) == 0x80u8 { start += 1 }
+            held.bytes -= start
+            held.lines.push_front(HeldLine { stderr: line.stderr, text: line.text[start..].clone() })
+        }
+    }
+}
+
+priv fn tick_line(mut held: DeferredOutput, name: str) needs { std.sys.Clock, std.sys.Stdio } {
+    if held.due != 0 && std.sys.Clock.now() >= held.due {
+        emit_line(name, false, held.timed)
+        held.timed = ""
+        held.due = 0
+    }
+}
+
+priv fn progress_line(mut held: DeferredOutput, name: str, stderr: bool, text: str) needs { std.sys.Stdio } {
+    if held.quiet { return }
+    if stderr { std.sys.Stdio.eprintln(text); return }
+    if std.sys.Stdio.is_tty(2) {
+        // Redraw one status line only on a real terminal.
+        std.sys.Stdio.write_err_bytes("\r\x1b[2K[$name] $text") catch { std.sys.IoError { .. } => return }
+        held.progress = true
+    } else { std.sys.Stdio.eprintln("miseblood [$name] $text") }
+}
+
+priv fn output_line(mut held: DeferredOutput, name: str, stderr: bool, text: str)
+    needs { std.sys.Clock, std.sys.Stdio } {
+    if held.style is .Timed {
+        if stderr { emit_line(name, true, text) }
+        else {
+            held.timed = text.clone()
+            held.due = std.sys.Clock.now() + 1_000_000_000
+        }
+        return
+    }
+    if held.style is .Replacing { progress_line(mut held, name, stderr, text); return }
+    if held.live { emit_line(name, stderr, text); return }
+    if held.style is .Summary && held.first.is_none() && held.lines.is_empty() && text.len() <= 4096 {
+        held.first = .Some(HeldLine { stderr, text: text.clone() })
+        return
+    }
+    held.bytes += text.len() + 1
+    held.lines.push_back(HeldLine { stderr, text: text.clone() })
+    if held.style is .Summary { trim_summary(mut held) }
+    else if held.bytes > 8 * 1024 * 1024 || held.lines.len() > 65536 {
+        // Do not buffer unlimited work behind a long-lived earlier task.
+        // Keep forwarding all bytes and make the change explicit.
+        std.sys.Stdio.eprintln("[$name] keep-order buffer full, streaming this task")
+        flush_lines(mut held, name)
+        held.live = true
+    }
+}
+
+// Jobs execute in dependency order but keep-order slots follow declaration
+// order. A dependent can therefore hold the first slot while its prerequisites
+// run concurrently. Nothing in this queue consumes a scheduler permit.
+priv struct OutputQueue {
+    slots: Vec<u64> = [],
+    next: u64 = 0,
+}
+
+priv fn output_queue(jobs: Vec<Job>) -> OutputQueue {
+    let queue = OutputQueue {}
+    if !(jobs.any { job => job.style is .KeepOrder }) { return queue }
+    let order: Vec<u64> = Vec.filled(jobs.len(), jobs.len())
+    for id in 0..jobs.len() {
+        if jobs[id].style is .KeepOrder { order[jobs[id].rank] = id }
+    }
+    for id in order { if id < jobs.len() { queue.slots.push(id) } }
+    queue
+}
+
+priv fn advance_output(mut queue: OutputQueue, mut logs: Vec<Transcript>, jobs: Vec<Job>, plan: Schedule, all: bool)
+    needs { std.sys.Stdio } {
+    while queue.next < queue.slots.len() {
+        let id = queue.slots[queue.next]
+        if !logs[id].held.live {
+            flush_lines(mut logs[id].held, jobs[id].name)
+            logs[id].held.live = true
+        }
+        if !all && !plan.complete[id] { break }
+        queue.next += 1
+    }
+}
+
+priv fn finish_output(job: Job, opts: Options, mut record: Transcript, start: u64, rc: u8, attempts: u64)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.os.Libc } {
+    persist_log(job, record)
+    let quiet = job.quiet || job.silent || opts.quiet || opts.silent
+    if job.style is .Summary {
+        if rc != 0 || attempts != 0 { flush_lines(mut record.held, job.name) }
+        if rc == 0 && !quiet {
+            let status = if attempts == 0 { "passed" } else { "flaky: passed on attempt ${attempts + 1}" }
+            let timing = if job.timing { " in ${elapsed(start)}" } else { "" }
+            std.sys.Stdio.eprintln("[${job.name}] $status$timing")
+        }
+    } else if job.style is .KeepOrder {
+        if (opts.timings || job.timing) && rc == 0 {
+            output_line(mut record.held, job.name, true, "Finished in ${elapsed(start)}")
+        }
+        // An earlier slot may still be running. Keep only delayed lines.
+        let held = move record.held
+        record = Transcript { held }
+        return
+    } else if record.held.progress { std.sys.Stdio.eprintln("") }
+    record = Transcript {}
+}
+
+priv fn regular_timing(job: Job, opts: Options) -> bool {
+    (opts.timings || job.timing) && !(job.style is .Summary) && !(job.style is .KeepOrder)
+}

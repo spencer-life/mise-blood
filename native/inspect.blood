@@ -37,7 +37,7 @@ priv struct TaskInfo {
     lock: Option<str>,
     retry: Option<u64> = .None,
     quiet: bool,
-    silent: bool,
+    silent: std.json.Value,
     tools: Map<str, str>,
     usage: str,
     timeout: Option<str>,
@@ -91,7 +91,9 @@ priv fn info(t: Task, cwd: str, home: str = "") -> TaskInfo fails { Problem } {
         interactive: doc.get_bool("interactive") ?? false, sources: t.sources.clone(),
         cache: t.cache.clone(), outputs: output_metadata(t)?, shell: doc.get_str("shell"), skip_if: doc.get_str("skip_if"),
         mise_env: doc.get_str("mise_env"), lock: doc.get_str("lock"),
-        quiet: doc.get_bool("quiet") ?? false, silent: doc.get_bool("silent") ?? false,
+        quiet: doc.get_bool("quiet") ?? false,
+        silent: if doc.get_str("silent") is .Some(value) { .Str(value.clone()) }
+            else { .Bool(doc.get_bool("silent") ?? false) },
         tools: requested, usage: t.usage.clone(), timeout: doc.get_str("timeout"), retry: t.retry,
         run: run_json(t)?, file: if t.file.is_empty() { .None } else { .Some(t.file.clone()) },
     }
