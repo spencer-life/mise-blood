@@ -64,6 +64,46 @@ class NativeTasks(unittest.TestCase):
             self.assertEqual(before, after, args)
         return after
 
+    def test_inherited_grants_are_hidden_from_tasks_but_not_explicit_exec(self):
+        shell = (
+            'printf "%s" "${COVERED-none}|${__MISE_FISH_SECRET_1-none}|'
+            '${__MISE_SECRET_KEYS-none}|${PUBLIC-none}"'
+        )
+        self.config.write_text(
+            f"[tasks.probe]\nrun = '{shell}'\n"
+            """skip_if = 'test -n "$COVERED$__MISE_FISH_SECRET_1"'\n"""
+        )
+        env = {
+            "__MISE_SECRET_KEYS": "COVERED",
+            "COVERED": "sample",
+            "__MISE_FISH_SECRET_1": "copy",
+            "PUBLIC": "visible",
+        }
+        self.assertEqual(
+            self.compare("run", "-q", "probe", **env), "none|none|none|visible"
+        )
+        self.assertEqual(
+            self.compare("exec", "--", "/bin/sh", "-c", shell, **env),
+            "sample|copy|COVERED|visible",
+        )
+        self.config.write_text('[env]\nLABEL="{{ env.COVERED }}"\n')
+        for args in (("env", "--json"), ("exec", "--", "/bin/true")):
+            result = self.call(*args, status=None, **env)
+            self.assertNotIn("sample", result.stderr + result.stdout)
+
+    def test_markers_cannot_hide_safety_configuration(self):
+        self.config.write_text(PROBE)
+        result = self.call(
+            "run",
+            "-q",
+            "probe",
+            status=None,
+            __MISE_SECRET_KEYS="MISE_SANDBOX",
+            MISE_SANDBOX="1",
+        )
+        self.assertIn("conflicts", result.stderr)
+        self.assertFalse(self.marker.exists())
+
     def test_history_escapes_control_characters_in_table_output(self):
         self.call("run", "-q", "probe", binary=self.rust)
         (record,) = (Path(self.env["MISE_STATE_DIR"]) / "task-history").rglob("*.json")

@@ -1,0 +1,50 @@
+namespace mbl
+
+// Match the pinned mise-util environment contract at the process boundary.
+// The original map is only restored for a user-requested exec child.
+// Nested tasks, their skip commands and template expressions see no grants.
+priv fn grant_filter() -> std.sys.EnvPatch needs { std.sys.Env } fails { Problem } {
+    let patch = std.sys.EnvPatch.new()
+    let preserve: Vec<str> = ["PATH", "HOME", "USER", "SHELL", "TERM", "COLORTERM", "LANG"]
+    for entry in std.sys.Env.vars_bytes() {
+        let key = entry.key.to_str() ?? continue
+        if key.starts_with("__MISE_FISH_SECRET_") {
+            patch = std.sys.EnvPatch.unset(move patch, key)
+            continue
+        }
+        if key != "__MISE_SECRET_KEYS" { continue }
+        patch = std.sys.EnvPatch.unset(move patch, key)
+        let value = entry.value.to_str() ?? fail invalid("invalid inherited secret marker")
+        for raw in value.split(",") {
+            let name = raw.trim()
+            if !variable_name(name) || name.starts_with("__MISE_") || preserve.contains(name) { continue }
+            // A marker cannot switch off a safety setting or select another
+            // trust store by hiding a control variable from discovery.
+            if (name.starts_with("MISE_") || name.starts_with("__MBL_") || name.starts_with("XDG_")) &&
+                std.sys.Env.var_bytes(name).is_some() {
+                fail invalid("a secret grant conflicts with project controls. Use upstream mise")
+            }
+            patch = std.sys.EnvPatch.unset(move patch, name)
+        }
+    }
+    patch
+}
+
+test "inherited grants hide only named values and temporary Fish copies" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("__MISE_SECRET_KEYS", " COVERED, PATH, HOME, __MISE_STATE, bad-key ")
+        std.sys.Env.Test.set("__MISE_FISH_SECRET_2", "example")
+        std.sys.Env.Test.set("COVERED", "example")
+        std.sys.Env.Test.set("PATH", "/bin")
+        std.sys.Env.Test.set("__MISE_STATE", "state")
+        let patch = grant_filter()?
+        provide { std.sys.Env.Overlay(move patch) } {
+            assert std.sys.Env.var("COVERED").is_none()
+            assert std.sys.Env.var("__MISE_SECRET_KEYS").is_none()
+            assert std.sys.Env.var("__MISE_FISH_SECRET_2").is_none()
+            assert std.sys.Env.var("PATH") == .Some("/bin")
+            assert std.sys.Env.var("__MISE_STATE") == .Some("state")
+        }
+        assert std.sys.Env.var("COVERED") == .Some("example")
+    }
+}

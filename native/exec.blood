@@ -14,7 +14,7 @@ priv fn executable(program: str, env: Changes, cwd: str) -> str needs { std.sys.
     fail invalid("command not found: $program")
 }
 
-priv fn selected_env(changes: Changes) -> std.sys.EnvMap needs { std.sys.Env } fails { Problem } {
+priv fn selected_env(changes: Changes, inherited: Option<std.sys.EnvMap>) -> std.sys.EnvMap needs { std.sys.Env } fails { Problem } {
     let patch = std.sys.EnvPatch.new()
     for name in changes.remove.items_view() {
         patch = std.sys.EnvPatch.unset(move patch, name)
@@ -23,7 +23,7 @@ priv fn selected_env(changes: Changes) -> std.sys.EnvMap needs { std.sys.Env } f
         let .Some(value) = changes.set.get_view(key) else { continue }
         patch = std.sys.EnvPatch.set(move patch, key, value) ?? fail invalid("invalid child environment")
     }
-    std.sys.EnvMap.apply(std.sys.Env.snapshot(), patch)
+    std.sys.EnvMap.apply(inherited.clone() ?? std.sys.Env.snapshot(), patch)
 }
 
 // std.sys.exec_replace has no directory parameter. Only the exec path
@@ -32,7 +32,7 @@ priv extern service ExecDir {
     fn enter(path: std.ffi.CStr) -> i32 = "chdir"
 }
 
-priv fn run_external(argv: Vec<str>, changes: Changes, cwd: str) -> u8 needs {
+priv fn run_external(argv: Vec<str>, changes: Changes, cwd: str, inherited: Option<std.sys.EnvMap>) -> u8 needs {
     std.sys.Env, std.sys.Fs, std.sys.ProcSys, ExecDir, std.sys.Stdio
 } fails { Problem, std.sys.IoError } {
     if argv.is_empty() { fail invalid("exec expects -- and a command") }
@@ -42,7 +42,7 @@ priv fn run_external(argv: Vec<str>, changes: Changes, cwd: str) -> u8 needs {
             return 127
         }
     }
-    let selected = selected_env(changes)?
+    let selected = selected_env(changes, inherited)?
     if cwd != std.path.resolve(".")? {
         provide { std.mem.Arena } {
             let dest = std.ffi.CStr.from_str(cwd) ?? fail invalid("invalid working directory")
@@ -58,7 +58,7 @@ priv fn run_external(argv: Vec<str>, changes: Changes, cwd: str) -> u8 needs {
     126
 }
 
-priv fn with_environment(p: Project, cli: Cli) -> u8 needs {
+priv fn with_environment(p: Project, cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 needs {
     std.sys.Env, std.sys.Fs, ExecDir, std.sys.ProcSys, std.sys.Stdio
 } fails { Problem, std.sys.IoError } {
     let catalog = tool_catalog(p)?
@@ -104,7 +104,7 @@ priv fn with_environment(p: Project, cli: Cli) -> u8 needs {
         return 0
     }
     child_profiles(mut changes, cli)?
-    run_external(argv, changes, p.cwd)?
+    run_external(argv, changes, p.cwd, inherited)?
 }
 
 /// Only explicitly opted-in invocations may enter another implementation.

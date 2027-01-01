@@ -40,7 +40,7 @@ priv fn args_for(cli: Cli) -> Vec<str> {
     result
 }
 
-priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random,
+priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random,
     std.sys.Process, std.sys.ProcSys, ExecDir, mbl.tools.Publish, std.sys.Signals, std.os.EpollSys, std.os.Libc, std.sys.Clock } fails { Problem, std.sys.IoError } {
     if (args.get_cloned(0) ?? "") == "--complete-line" { return complete_line(args)? }
     let cli = options(args) catch { problem => return doctor_option_error(args, move problem)? }
@@ -138,7 +138,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
             fail invalid("unsupported link request. Use --upstream explicitly for other forms")
         }
         "env" | "exec" | "bin-paths" | "where" | "current" | "which" | "ls" | "list" | "tool" => {
-            return with_environment(p, cli)?
+            return with_environment(p, cli, inherited)?
         }
         _ => {}
     }
@@ -170,15 +170,24 @@ pub fn main() -> u8 {
             let fallback = std.sys.Env.var_non_empty("MISE_BLOOD_FALLBACK") ?? ""
             return upstream(args.slice(1, args.len()), fallback)
         }
-        dispatch(args) catch {
+        let patch = grant_filter() catch {
             Problem { message } => {
                 std.sys.Stdio.eprintln("mise-blood: $message")
-                1
+                return 1
             }
-            std.sys.IoError { kind: .BrokenPipe, .. } => 0
-            std.sys.IoError { path, kind } => {
-                std.sys.Stdio.eprintln("mise-blood: $path: ${kind.message()}")
-                1
+        }
+        let inherited: Option<std.sys.EnvMap> = if patch.is_empty() { .None } else { .Some(std.sys.Env.snapshot()) }
+        provide { std.sys.Env.Overlay(move patch) } {
+            dispatch(args, inherited) catch {
+                Problem { message } => {
+                    std.sys.Stdio.eprintln("mise-blood: $message")
+                    1
+                }
+                std.sys.IoError { kind: .BrokenPipe, .. } => 0
+                std.sys.IoError { path, kind } => {
+                    std.sys.Stdio.eprintln("mise-blood: $path: ${kind.message()}")
+                    1
+                }
             }
         }
     }
