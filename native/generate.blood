@@ -1,0 +1,88 @@
+namespace mbl
+
+// Generators inspect local metadata. They never run the tasks, hooks or
+// installers they describe, nor do they add a project to the trust store.
+priv fn generation_project(cli: Cli) -> Project
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if cli.no_config || cli.global_only { fail invalid("generation requires project discovery") }
+    let request = cli.clone()
+    request.verb = "tasks"
+    request.rest = []
+    request.local_only = true
+    let p = discover(request)?
+    check_policy(p)?
+    require_trust(p, p.cwd)?
+    for layer in settings_layers(p) { require_trust(p, layer.source)? }
+    p
+}
+
+priv fn generation_path(base: str, destination: str) -> str fails { Problem } {
+    if destination.is_empty() || destination.split("/").contains("..") {
+        fail invalid("expected a destination inside the project")
+    }
+    let full = std.path.normalize(std.path.join(base, destination))
+    if !below(full, base) || full == base || !mbl.shell.safe_path(full) {
+        fail invalid("expected a destination inside the project")
+    }
+    let relative = std.path.relative(base, full)
+    if relative.split("/").contains(".git") { fail invalid("reserved Git directory") }
+    full
+}
+
+// Detect conflicting destinations before writing any member of a batch.
+priv fn generation_batch(files: Vec<GeneratedFile>, cwd: str, quiet: bool, preview: bool = false)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, mbl.tools.Publish } fails { Problem, std.sys.IoError } {
+    let names: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for file in files {
+        if names.contains(file.path) { fail invalid("generated files share a destination") }
+        names.insert(file.path.clone(), true)
+    }
+    for file in files {
+        let parent = std.path.parent(file.path) ?? fail invalid("invalid generated path")
+        while parent != "/" {
+            if names.contains(parent) { fail invalid("generated file would also be a directory") }
+            parent = std.path.parent(parent) ?? break
+        }
+        generate_file(file, true)?
+    }
+    for file in files {
+        if !preview { generate_file(file)? }
+        if !quiet {
+            let operation = if preview { "Would write to" } else { "Wrote to" }
+            output("$operation ${std.path.relative(cwd, file.path)}\n")?
+        }
+    }
+}
+
+priv fn generation_value(args: Vec<str>, mut i: u64) -> str fails { Problem } {
+    let raw = args[i]
+    if (try std.text.find(raw, "=")).ok() is .Some(pos) {
+        let value = raw[pos + 1..].clone()
+        if value.is_empty() { fail invalid("missing generation option value") }
+        return value
+    }
+    option_value(args, mut i)?
+}
+
+priv fn generate_command(cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let sub = cli.rest.get_cloned(0) ?? fail invalid("expected a generate subcommand")
+    match sub {
+        "task-docs" | "task-stubs" => generate_tasks(cli, sub == "task-docs")?
+        "git-pre-commit" => generate_git_hook(cli)?
+        _ => fail invalid("unknown generate subcommand")
+    }
+    0
+}
+
+// Edits requiring a preimage use the same bounded, no-follow read as
+// publication. The writer compares it again under its directory lock.
+priv fn generation_read(path: str) -> str needs { std.sys.Fs, std.os.Libc } fails { Problem } {
+    let parent = std.path.parent(path) ?? fail invalid("missing generation parent")
+    let name = std.path.file_name(path) ?? fail invalid("missing generation filename")
+    let dir = store_directory(parent, false) ?? fail invalid("unsafe generation directory")
+    defer std.os.DirFd.close_quiet(move dir)
+    let content = generated_existing(dir, name) ?? fail invalid("unsafe generation input")
+    content ?? fail invalid("missing generation input")
+}

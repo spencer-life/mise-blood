@@ -92,6 +92,9 @@ Both shells also check the project at the prompt, including when you
 bypass a wrapper with `builtin cd`. Deactivation leaves later replacements
 and other prompt hooks intact.
 
+For executable task wrappers and Git hooks, see
+[generating project files](generate.md).
+
 ## Shell aliases
 
 A trusted `[shell_alias]` table defines commands for the active shell. A

@@ -1,0 +1,32 @@
+namespace mbl
+
+test "generate task documents require precisely ordered injection markers" {
+    let start = "<!-- mise-tasks -->"
+    let end = "<!-- /mise-tasks -->"
+    for bad in ["", "$start", "$end", "$end$start", "$start$start$end", "$start$end$end"] {
+        assert (try inject_docs(bad, "new\n")).is_err()
+    }
+    assert inject_docs("a$start\nold\n${end}b", "new\n")? == "a$start\nnew\n${end}b"
+    assert inject_docs("a$start\r\nold\r\n${end}b", "new\n")? == "a$start\r\nnew\r\n${end}b"
+}
+
+test "generate task stubs keep one process boundary and a distinct parent executable" {
+    let parent = task_spec("test", .Str("echo not-run"), "/p", "/p/mise.toml", false)?
+    let child = task_spec("test:unit", .Str(""), "/p", "/p/mise.toml", false)?
+    let files = generated_stubs([parent, child], "/p/bin", "./bin/my tool")?
+    assert files[0].path == "/p/bin/test/_default"
+    assert files[1].path == "/p/bin/test/unit"
+    assert files[1].body.contains(r#"exec './bin/my tool' run 'test:unit' "$@""#)
+    assert !files[0].body.contains("not-run")
+    assert files[0].executable && !files[0].force
+}
+
+test "generate file destinations reject traversal and Git internals" {
+    for path in ["", ".", "..", "../evil", "a/../../evil", "/tmp/evil", ".git/config", "dir/.git/hooks"] {
+        assert (try generation_path("/project", path)).is_err()
+    }
+    assert generation_path("/project", "./docs/TASKS.md")? == "/project/docs/TASKS.md"
+    assert generation_path("/project", "/project/bin")? == "/project/bin"
+    assert !generation_hook("../../outside")
+    assert generation_hook("commit-msg")
+}

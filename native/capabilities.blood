@@ -34,6 +34,7 @@ priv fn command_name(word: str) -> str {
         "complete" | "completions" => "completion"
         "dr" => "doctor"
         "e" => "env"
+        "g" | "gen" => "generate"
         "i" => "install"
         "list" => "ls"
         "list-all" | "list-remote" => "ls-remote"
@@ -162,6 +163,10 @@ priv fn capabilities(command: str = "") -> Capabilities {
             example("activate bash", ["shell_code"]),
             example("deactivate", ["shell_code"]),
             example("hook-env -s bash", ["shell_code"]),
+            example("generate task-docs"),
+            example("generate task-stubs", ["write_project"]),
+            example("generate git-pre-commit", ["shell_code"]),
+            example("generate git-pre-commit --write", ["write_git_hook"]),
             example("completion bash", ["shell_code"]),
             example("completion bash --install", ["write_user_completions"]),
             example("shell TOOL@VERSION", ["shell_code"]),

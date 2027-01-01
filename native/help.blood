@@ -26,6 +26,7 @@ Projects and shells
   activate, hook-env, deactivate  Refresh a Bash, Fish or Zsh environment
   shell, sh                      Select installed tools for this session
   shell-alias                    Inspect aliases and edit user defaults
+  generate, gen, g               Create project files and task documentation
   completion                      Print Bash, Fish or Zsh completion code
   capabilities                    List CLI operations and possible effects
   dirs                            Show configuration and storage directories
@@ -319,6 +320,14 @@ Call hook-env to print one refresh, then evaluate its output.
 """
         "deactivate" => "deactivate [bash|fish|zsh]\nPrint shell commands to restore the prior environment.\n"
         "hook-env" => "hook-env --shell bash|fish|zsh\nPrint one environment refresh for the active shell.\n"
+        "generate" | "gen" | "g" => """
+generate task-docs [--style simple|detailed] [-o FILE [--inject]]
+generate task-docs --multi [--index] -o DIR
+generate task-stubs [--dir DIR] [--mise-bin PATH] [--dry-run]
+generate git-pre-commit [--hook HOOK] [--task TASK] [--write] [-- FLAGS]
+Generate task documentation, executable Linux task wrappers or a Git hook.
+Only --write installs a hook. Existing user scripts are preserved.
+"""
         "complete" | "completion" | "completions" => """
 completion bash|fish|zsh [--no-config] [--install [--force]]
 Print completion code for miseblood. --no-config disables task discovery.
