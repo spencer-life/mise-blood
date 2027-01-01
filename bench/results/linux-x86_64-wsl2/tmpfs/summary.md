@@ -1,6 +1,6 @@
 # Local mise comparison
 
-Run on 2027-01-01T03:50:44+00:00 with Linux x86_64 and 12 available CPUs.
+Run on 2027-01-01T05:46:43+00:00 with Linux x86_64 and 12 available CPUs.
 Each case used 8 warmup and 120 measured pairs.
 Each sample launched a new process. CLI state stayed separate for each side and each case.
 Cold cases used fresh projects with empty CLI state and cache for each launch. OS caches stayed warm in both modes.
@@ -10,7 +10,7 @@ Task history settings used each binary's defaults.
 | Binary | Version | Size (MiB) |
 | --- | --- | ---: |
 | Before | `mise 2026.12.19` | 232.28 |
-| After | `mise-blood 0.1.0` | 3.53 |
+| After | `miseblood 0.1.0` | 3.90 |
 
 ## Wall time
 
@@ -19,7 +19,7 @@ Intervals use 2,000 paired bootstrap resamples and describe variation in this ru
 
 | Case | Before p50 | After p50 | Before p95 | After p95 | p50 ratio | 95% interval |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `cold-config-set` | 6.998 | 1.213 | 7.707 | 1.426 | 5.77× | 5.61–5.89× |
+| `cold-config-set` | 7.139 | 1.315 | 7.731 | 1.517 | 5.43× | 5.25–5.59× |
 
 ## Resource use
 
@@ -29,7 +29,7 @@ Output lengths may differ for the same checked fields. Raw JSON retains stdout a
 
 | Case | CPU (ms) | Peak RSS (MiB) | Stdout (bytes) |
 | --- | ---: | ---: | ---: |
-| `cold-config-set` | 7.822 / 1.153 | — | 0 / 0 |
+| `cold-config-set` | 7.962 / 1.262 | — | 0 / 0 |
 
 ## Workloads
 

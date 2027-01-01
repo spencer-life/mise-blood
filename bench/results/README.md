@@ -1,19 +1,19 @@
-# mise 2026.12.19 and mise-blood 0.1.0 on Linux
+# mise 2026.12.19 and miseblood 0.1.0 on Linux
 
 The main comparison ran on 1 January 2027 UTC using
-[revision 6515ac6](https://github.com/spencer-life/mise-blood/tree/6515ac67b63bbcd78742be21e6f5d62afbc315c0).
+[revision aa80964](https://github.com/spencer-life/mise-blood/tree/aa80964df5572cbc3e5235929e6960fc26782b04).
 The CLI, fixture inputs and timing code are all from that revision.
 See the [project overview](../../README.md) for a shorter table and
 [compatibility notes](../../docs/port.md) for each command's scope.
 
 | Comparison | Cases | Pairs per case | Raw data |
 | --- | ---: | ---: | --- |
-| [Main CLI comparison](linux-x86_64-wsl2/summary.md) | 64 | 60 | [Samples](linux-x86_64-wsl2/raw.json) |
+| [Main CLI comparison](linux-x86_64-wsl2/summary.md) | 68 | 60 | [Samples](linux-x86_64-wsl2/raw.json) |
 | [Running Bash sessions and hook generation](linux-x86_64-wsl2/shell/summary.md) | 4 | 80 | [Samples](linux-x86_64-wsl2/shell/raw.json) |
 | [Independent bbench timer](linux-x86_64-wsl2/bbench/summary.md) | 8 | 60 | [Samples](linux-x86_64-wsl2/bbench/raw.json) |
 | [Task history disabled on both sides](linux-x86_64-wsl2/no-history/summary.md) | 17 | 50 | [Samples](linux-x86_64-wsl2/no-history/raw.json) |
-| [Rust mise compared with itself](linux-x86_64-wsl2/control/summary.md) | 22 | 40 | [Samples](linux-x86_64-wsl2/control/raw.json) |
-| [Stripped Rust mise compared with mise-blood](linux-x86_64-wsl2/stripped/summary.md) | 22 | 40 | [Samples](linux-x86_64-wsl2/stripped/raw.json) |
+| [Rust mise compared with itself](linux-x86_64-wsl2/control/summary.md) | 26 | 40 | [Samples](linux-x86_64-wsl2/control/raw.json) |
+| [Stripped Rust mise compared with miseblood](linux-x86_64-wsl2/stripped/summary.md) | 26 | 40 | [Samples](linux-x86_64-wsl2/stripped/raw.json) |
 
 The main suite, the history check and both Rust binary controls include
 an additional Python comparison with no mise process. Each run used eight warmup pairs per case.
@@ -23,62 +23,68 @@ persistent Bash session on each side.
 
 ## What changed
 
-- All 64 main CLI cases had lower median wall times in mise-blood. The
-  95th percentile was lower in 63 cases. The exception was a first-use
-  configuration edit, measured separately below. Looking up Node fell
-  from 5.59 to 1.04 ms. Preparing an environment with four locked tools
-  fell from 6.72 to 1.21 ms.
-- Listing 500 task names fell from 28.52 to 1.64 ms on a reused project and
-  from 29.84 to 1.87 ms with a new project and CLI state each time. The two
-  implementations emitted the same 4,000 bytes in the reused fixture.
-- The gains carried through to the real formatter task, from 33.13 to
-  18.47 ms with Ruff 0.17.8 and Taplo 0.10.0 on this repository's inputs.
-  Peak resident memory went from 56.68 to 15.31 MiB. GNU time reports the
-  largest process footprint, so this measure does not add up concurrent
-  workers' memory.
-- Preparing a Bash hook was 5.59× faster, but the script grew from 1,355 to
-  7,011 bytes. A [live refresh](../shell.md) in the same project only went
-  from 1.715 to 1.563 ms. A project change including `cd` fell from 6.36 to
-  2.56 ms. Temporarily selecting Node and clearing it, including both prompt
-  refreshes, fell from 26.12 to 15.31 ms.
-- Python by itself took 31.41 and 31.43 ms to process 20,000 JSON records.
-  Total time via `exec` fell from 37.09 to 32.17 ms and via a task from
-  44.18 to 34.05 ms. These are separate measurements of the whole job.
+- miseblood had a lower median wall time in all 68 CLI cases.
+  The 95th percentile was lower in 67 cases. The exception was the first
+  configuration write.
+  A Node lookup went from 5.60 to 1.07 ms. Preparing an environment
+  with four locked tools went from 6.73 to 1.28 ms.
+- With 100 locked tools, `status --json` went from 11.44 to 3.58 ms
+  and `ls --current --json` from 14.28 to 4.04 ms. The fixture
+  includes 100 newer installations. Both clients selected the pinned versions.
+  Invoking a Node stand-in through an existing shim went from
+  6.71 to 1.97 ms, including the time to run the stand-in.
+- Listing 500 task names went from 29.09 to 1.82 ms on a reused project
+  and from 29.81 to 2.00 ms with fresh project and CLI state. Both printed
+  4,000 bytes on the reused project. Running a shell task saved 10.13 ms.
+- Checking the repository's actual inputs with Ruff 0.17.8 and Taplo 0.10.0
+  went from 33.84 to 18.62 ms. Peak resident memory went from
+  56.88 to 15.21 MiB. GNU time reports the largest process footprint.
+  This measure does not sum the memory of concurrent workers.
+- Generating the Bash hook was 5.57× faster. Its script grew from
+  1,355 to 6,989 bytes. In a running shell,
+  [refreshing in place](../shell.md) went from 1.753 to 1.668 ms.
+  This small difference is inconclusive (95% interval 0.996–1.099×).
+  Changing projects including `cd` went from 6.47 to 2.63 ms.
+  Selecting and clearing a shell version, including two prompt refreshes,
+  went from 26.26 to 15.79 ms.
+- Processing 20,000 JSON records took 31.38 and 31.53 ms with Python
+  alone. With `exec`, total time went from 37.99 to 32.56 ms and as
+  a task from 44.77 to 34.64 ms. These are separate measurements of
+  the whole job.
 
 ## How to read the controls
 
-- In the same-binary test the 22 median ratios ranged from 0.95× to 1.02×.
-  All 95% intervals included 1× for the identical binaries. Treat small
-  changes with caution. Paired bootstrap intervals
-  describe sampling variation in a single run. They do not account for
-  system drift, multiple comparisons or other machines.
-- With task history disabled, a simple task took 11.40 vs 1.78 ms, compared
-  with 11.75 vs 2.05 ms at default settings. Blood's normal history omits
-  arguments. Disabling history kept the same direction in all 17 CLI cases.
-- [bbench 0.1.0](../bbench.md) reported lower medians in all eight cases,
-  including 17.62× for 500 names and 6.62× for a simple task. It verified
-  matching output in preflight and used a shared disposable project,
-  piped output and disabled history. Its samples are separate from the
-  main results.
-- With symbols removed from a copy of Rust mise, Blood still had lower
-  medians in all 22 cases. In this batch two speedup intervals included
-  1×. The interval for the Python job via `exec` was 0.997–1.272× and the
-  interval for a first-use configuration write was 0.67–2.04×. Both are
-  inconclusive. For the write, the 95th percentile again rose from 7.08 to
-  17.11 ms.
+- The 26 same-binary median ratios ranged from 0.98× to 1.02×.
+  All 26 paired 95% intervals included 1×.
+  Paired bootstrap intervals describe sampling variation in one run.
+  They exclude system drift, differences between machines and the effect
+  of comparing many workloads at once.
+- With history disabled on both sides, a shell task took
+  11.52 vs 1.85 ms, compared with 12.26 vs 2.13 ms by default.
+  miseblood omits arguments from task history. Disabling history left
+  miseblood with a lower median in all 17 CLI cases.
+- [bbench 0.1.0](../bbench.md) reported lower medians in
+  all eight cases, including 16.89× for 500 names and
+  6.51× for a shell task. It verified matching output in
+  preflight and used a shared disposable project, piped output and
+  disabled history. Its samples are separate from the main results.
+- With symbols stripped from a copy of Rust mise, miseblood had a lower
+  median in all 26 cases. 25 paired 95% intervals were entirely
+  above 1×. The interval for the first configuration edit widened to
+  0.51–2.11× on this shorter run.
 
 ## Configuration writes
 
-For `cold-config-set`, the main run's median fell from 7.18 to 3.61 ms,
-but the 95th percentile rose from 7.73 to 17.43 ms. This was the one
-CLI case whose 95% speedup interval included 1× (0.71–2.09×).
-Two follow-up runs used 120 pairs each to check whether the choice of
-filesystem mattered. Each edit started with fresh files and CLI state.
+The median for `cold-config-set` went from 7.18 to 3.63 ms. The
+95th percentile went from 8.01 to 14.52 ms. The paired 95% interval
+for the median speedup was 1.82–2.04×. To check the effect of storage,
+two more runs used 120 pairs each. Each edit started with fresh files
+and CLI state.
 
-| Project storage | mise median | Blood median | mise p95 | Blood p95 | Raw data |
+| Project storage | mise median | miseblood median | mise p95 | miseblood p95 | Raw data |
 | --- | ---: | ---: | ---: | ---: | --- |
-| [WSL2 ext4](linux-x86_64-wsl2/ext4/summary.md) | 6.96 ms | 3.47 ms | 7.72 ms | 17.23 ms | [Samples](linux-x86_64-wsl2/ext4/raw.json) |
-| [Memory-backed tmpfs](linux-x86_64-wsl2/tmpfs/summary.md) | 7.00 ms | 1.21 ms | 7.71 ms | 1.43 ms | [Samples](linux-x86_64-wsl2/tmpfs/raw.json) |
+| [WSL2 ext4](linux-x86_64-wsl2/ext4/summary.md) | 7.12 ms | 3.49 ms | 7.56 ms | 14.93 ms | [Samples](linux-x86_64-wsl2/ext4/raw.json) |
+| [Memory-backed tmpfs](linux-x86_64-wsl2/tmpfs/summary.md) | 7.14 ms | 1.32 ms | 7.73 ms | 1.52 ms | [Samples](linux-x86_64-wsl2/tmpfs/raw.json) |
 
 In a separate untimed trace of the same edit, [Blood's editor](../../native/editor.blood)
 called `fsync` on the temporary file, renamed it over `mise.toml`, then
@@ -99,7 +105,7 @@ The formatter task runs the real formatters.
 
 The implementations differ in coverage and bookkeeping. In particular,
 `validate-500` checks a valid graph and a separate missing dependency, and
-upstream supports more validation rules. The 103.62× ratio in that row
+upstream supports more validation rules. The 98.88× ratio in that row
 cannot be generalized to equivalent validation. Rust also creates aliases
 and a shim during the pin and installation cases. The 10 KiB installation
 uses Rust's seeded cache and Blood's `--archive` input with the same SHA-256.
@@ -113,8 +119,8 @@ the tool and run it correctly after a successful install.
 - System Python 3.12.3, Bash 5.2.21, GNU time and bbench 0.1.0.
 - Original x86-64 Rust mise 2026.12.19 release, 243,560,736 bytes.
   A separate LLVM-stripped copy occupied 193,135,904 bytes.
-- Release build of mise-blood 0.1.0 with Blood 0.0.29 and Clang 23.1.7,
-  3,696,560 bytes stripped. A clean build without Rust mise on PATH
+- Release build of miseblood 0.1.0 with Blood 0.0.29 and Clang 23.1.7,
+  4,089,272 bytes stripped. A clean build without Rust mise on PATH
   produced the same executable and packaged archive.
 - Each `raw.json` includes the executable digests. The main report also
   records the source revision, formatter digests and a digest of the
@@ -131,11 +137,12 @@ blocks in the same shell.
 
 ```bash
 set -e
+umask 022
 export BLOOD_SHIM_OFF=1
 before="$(/usr/bin/python3 -c 'import shutil; print(shutil.which("mise"))')"
-after="$PWD/build/mise-blood"
-python3 scripts/mise_project.py run setup
-python3 scripts/blood_cli.py build
+after="$PWD/build/miseblood"
+/usr/bin/python3 scripts/mise_project.py run setup
+/usr/bin/python3 scripts/blood_cli.py build
 out="$(mktemp -d "$PWD/build/comparison.XXXXXXXX")"
 common=(--before "$before" --after "$after" --warmup 8)
 /usr/bin/python3 -B bench/compare.py "${common[@]}" --repository --local-install \
@@ -170,7 +177,8 @@ control_cases=(version registry search-jq env env-bash \
   tool-installed which outdated-json bare-exec exec-payload \
   hello list-500 tasks-json cold-hello fresh \
   diamond upstream-chain payload direct-payload pinned-ci \
-  config-get cold-config-set repository-format)
+  config-get cold-config-set repository-format \
+  status-json shim-node status-100 pinned-ls-100)
 run_subset() {
   local left=$1 right=$2 name=$3 pairs=$4 key
   shift 4

@@ -1,5 +1,5 @@
 {
- "started_utc": "2027-01-01T03:48:12+00:00",
+ "started_utc": "2027-01-01T05:44:10+00:00",
  "system": "Linux x86_64",
  "runs": 80,
  "warmup": 8,
@@ -12,54 +12,54 @@
   "hook-env-bash": {
    "summary": {
     "before": {
-     "median_ms": 5.31945,
-     "p95_ms": 5.80117,
-     "cpu_ms": 6.477,
+     "median_ms": 5.503674999999999,
+     "p95_ms": 6.068421,
+     "cpu_ms": 6.6195,
      "rss_mib": null,
      "stdout_bytes": 1355.0,
      "stderr_bytes": 0.0
     },
     "after": {
-     "median_ms": 0.951768,
-     "p95_ms": 1.147289,
-     "cpu_ms": 0.8885000000000001,
+     "median_ms": 0.98797,
+     "p95_ms": 1.159954,
+     "cpu_ms": 0.92,
      "rss_mib": null,
-     "stdout_bytes": 7011.0,
+     "stdout_bytes": 6989.0,
      "stderr_bytes": 0.0
     },
-    "ratio": 5.589019593010061,
+    "ratio": 5.570690405579116,
     "ratio_ci95": [
-     5.44143606265595,
-     5.7260049553522965
+     5.42995028912549,
+     5.8258869374610995
     ]
    },
    "samples": [
     {
      "first": "before",
      "before": {
-      "wall_ns": 4879624,
-      "cpu_us": 6042,
+      "wall_ns": 5207989,
+      "cpu_us": 6680,
       "stdout_bytes": 1355,
       "stderr_bytes": 0
      },
      "after": {
-      "wall_ns": 1039069,
-      "cpu_us": 982,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 910880,
+      "wall_ns": 912235,
       "cpu_us": 852,
-      "stdout_bytes": 7011,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 1110504,
+      "cpu_us": 1054,
+      "stdout_bytes": 6989,
       "stderr_bytes": 0
      },
      "before": {
-      "wall_ns": 4866008,
-      "cpu_us": 6136,
+      "wall_ns": 6033474,
+      "cpu_us": 7491,
       "stdout_bytes": 1355,
       "stderr_bytes": 0
      }
@@ -67,29 +67,239 @@
     {
      "first": "before",
      "before": {
-      "wall_ns": 5277165,
-      "cpu_us": 6452,
+      "wall_ns": 6003966,
+      "cpu_us": 6421,
       "stdout_bytes": 1355,
       "stderr_bytes": 0
      },
      "after": {
-      "wall_ns": 961466,
-      "cpu_us": 899,
-      "stdout_bytes": 7011,
+      "wall_ns": 1000284,
+      "cpu_us": 930,
+      "stdout_bytes": 6989,
       "stderr_bytes": 0
      }
     },
     {
      "first": "after",
      "after": {
-      "wall_ns": 939635,
+      "wall_ns": 916123,
+      "cpu_us": 851,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 6191498,
+      "cpu_us": 7516,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5626441,
+      "cpu_us": 6689,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 1425752,
+      "cpu_us": 1024,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 923337,
+      "cpu_us": 863,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5269411,
+      "cpu_us": 5878,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5868067,
+      "cpu_us": 7008,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 1036769,
+      "cpu_us": 954,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 933506,
+      "cpu_us": 874,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5954612,
+      "cpu_us": 6520,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5260389,
+      "cpu_us": 6776,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 1047092,
+      "cpu_us": 990,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 919483,
+      "cpu_us": 854,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 4929896,
+      "cpu_us": 6233,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5361357,
+      "cpu_us": 6126,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 981398,
+      "cpu_us": 924,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 927054,
+      "cpu_us": 870,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 6129892,
+      "cpu_us": 7557,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5440408,
+      "cpu_us": 6529,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 1009798,
+      "cpu_us": 962,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 1105666,
+      "cpu_us": 1053,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 6161618,
+      "cpu_us": 7544,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5368836,
+      "cpu_us": 6769,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 1115457,
+      "cpu_us": 1052,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 939187,
+      "cpu_us": 874,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5209141,
+      "cpu_us": 6549,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 4932252,
+      "cpu_us": 6182,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 1107308,
+      "cpu_us": 1055,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 913107,
       "cpu_us": 855,
-      "stdout_bytes": 7011,
+      "stdout_bytes": 6989,
       "stderr_bytes": 0
      },
      "before": {
-      "wall_ns": 5178432,
-      "cpu_us": 6340,
+      "wall_ns": 5697651,
+      "cpu_us": 7045,
       "stdout_bytes": 1355,
       "stderr_bytes": 0
      }
@@ -97,29 +307,29 @@
     {
      "first": "before",
      "before": {
-      "wall_ns": 4900659,
-      "cpu_us": 5587,
+      "wall_ns": 5597384,
+      "cpu_us": 6618,
       "stdout_bytes": 1355,
       "stderr_bytes": 0
      },
      "after": {
-      "wall_ns": 982761,
-      "cpu_us": 923,
-      "stdout_bytes": 7011,
+      "wall_ns": 979203,
+      "cpu_us": 911,
+      "stdout_bytes": 6989,
       "stderr_bytes": 0
      }
     },
     {
      "first": "after",
      "after": {
-      "wall_ns": 913024,
-      "cpu_us": 853,
-      "stdout_bytes": 7011,
+      "wall_ns": 1048611,
+      "cpu_us": 939,
+      "stdout_bytes": 6989,
       "stderr_bytes": 0
      },
      "before": {
-      "wall_ns": 5798761,
-      "cpu_us": 6874,
+      "wall_ns": 5603705,
+      "cpu_us": 6314,
       "stdout_bytes": 1355,
       "stderr_bytes": 0
      }
@@ -127,29 +337,29 @@
     {
      "first": "before",
      "before": {
-      "wall_ns": 5211892,
-      "cpu_us": 6607,
+      "wall_ns": 6068421,
+      "cpu_us": 6964,
       "stdout_bytes": 1355,
       "stderr_bytes": 0
      },
      "after": {
-      "wall_ns": 1070935,
-      "cpu_us": 1021,
-      "stdout_bytes": 7011,
+      "wall_ns": 960778,
+      "cpu_us": 900,
+      "stdout_bytes": 6989,
       "stderr_bytes": 0
      }
     },
     {
      "first": "after",
      "after": {
-      "wall_ns": 1050942,
-      "cpu_us": 995,
-      "stdout_bytes": 7011,
+      "wall_ns": 954997,
+      "cpu_us": 898,
+      "stdout_bytes": 6989,
       "stderr_bytes": 0
      },
      "before": {
-      "wall_ns": 5513408,
-      "cpu_us": 6910,
+      "wall_ns": 5400683,
+      "cpu_us": 6509,
       "stdout_bytes": 1355,
       "stderr_bytes": 0
      }
@@ -157,29 +367,599 @@
     {
      "first": "before",
      "before": {
-      "wall_ns": 5252528,
+      "wall_ns": 5254818,
+      "cpu_us": 6188,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 1194405,
+      "cpu_us": 1139,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 1252050,
+      "cpu_us": 1186,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5427124,
+      "cpu_us": 6032,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5138189,
+      "cpu_us": 6476,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 944627,
+      "cpu_us": 891,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 923175,
+      "cpu_us": 861,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5812335,
+      "cpu_us": 6778,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5558664,
+      "cpu_us": 6966,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 992589,
+      "cpu_us": 939,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 914540,
+      "cpu_us": 858,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5538282,
+      "cpu_us": 6806,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5138481,
+      "cpu_us": 6113,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 1172534,
+      "cpu_us": 1118,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 949036,
+      "cpu_us": 884,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5950494,
+      "cpu_us": 6550,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5118833,
+      "cpu_us": 6347,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 1093097,
+      "cpu_us": 1034,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 914831,
+      "cpu_us": 863,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5827579,
+      "cpu_us": 6480,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5485395,
+      "cpu_us": 6375,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 1026118,
+      "cpu_us": 919,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 1147545,
+      "cpu_us": 1089,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5244559,
+      "cpu_us": 6614,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5352530,
+      "cpu_us": 6861,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 1070367,
+      "cpu_us": 1017,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 903499,
+      "cpu_us": 843,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5474052,
+      "cpu_us": 6714,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5685051,
+      "cpu_us": 6871,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 1140587,
+      "cpu_us": 1079,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 910552,
+      "cpu_us": 854,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5790683,
+      "cpu_us": 6661,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 4943803,
+      "cpu_us": 5850,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 1033498,
+      "cpu_us": 967,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 1002203,
+      "cpu_us": 936,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5702972,
+      "cpu_us": 7346,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5807365,
+      "cpu_us": 7243,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 986147,
+      "cpu_us": 920,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 916123,
+      "cpu_us": 855,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5815361,
+      "cpu_us": 7128,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5925978,
+      "cpu_us": 7205,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 1022376,
+      "cpu_us": 917,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 990905,
+      "cpu_us": 930,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5995524,
+      "cpu_us": 6621,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5796329,
+      "cpu_us": 7112,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 1044819,
+      "cpu_us": 938,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 934322,
+      "cpu_us": 880,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5444821,
+      "cpu_us": 6624,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5209411,
+      "cpu_us": 6387,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 970837,
+      "cpu_us": 918,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 899572,
+      "cpu_us": 837,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5422018,
+      "cpu_us": 6658,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5777132,
+      "cpu_us": 6052,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 895494,
+      "cpu_us": 846,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 992548,
+      "cpu_us": 935,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 6028859,
+      "cpu_us": 6718,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5090283,
+      "cpu_us": 6101,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 1007066,
+      "cpu_us": 956,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 1118009,
+      "cpu_us": 1057,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5612422,
+      "cpu_us": 6665,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5435795,
+      "cpu_us": 6811,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 1156112,
+      "cpu_us": 1102,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 1157539,
+      "cpu_us": 1098,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 6053122,
+      "cpu_us": 7020,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5390243,
+      "cpu_us": 6538,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 1005964,
+      "cpu_us": 941,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 1159954,
+      "cpu_us": 1094,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5460270,
+      "cpu_us": 6505,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5276590,
+      "cpu_us": 6737,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 1076660,
+      "cpu_us": 1020,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 918437,
+      "cpu_us": 861,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5669296,
+      "cpu_us": 6921,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5521955,
+      "cpu_us": 7110,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 936011,
+      "cpu_us": 875,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 985978,
+      "cpu_us": 921,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5269136,
+      "cpu_us": 6270,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5589505,
       "cpu_us": 6238,
       "stdout_bytes": 1355,
       "stderr_bytes": 0
      },
      "after": {
-      "wall_ns": 962298,
-      "cpu_us": 902,
-      "stdout_bytes": 7011,
+      "wall_ns": 1032095,
+      "cpu_us": 982,
+      "stdout_bytes": 6989,
       "stderr_bytes": 0
      }
     },
     {
      "first": "after",
      "after": {
-      "wall_ns": 1185177,
-      "cpu_us": 1129,
-      "stdout_bytes": 7011,
+      "wall_ns": 918117,
+      "cpu_us": 857,
+      "stdout_bytes": 6989,
       "stderr_bytes": 0
      },
      "before": {
-      "wall_ns": 5612306,
-      "cpu_us": 6940,
+      "wall_ns": 6107674,
+      "cpu_us": 6660,
       "stdout_bytes": 1355,
       "stderr_bytes": 0
      }
@@ -187,989 +967,29 @@
     {
      "first": "before",
      "before": {
-      "wall_ns": 4892633,
-      "cpu_us": 5554,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 1114106,
-      "cpu_us": 1055,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 887637,
-      "cpu_us": 838,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5501414,
-      "cpu_us": 6482,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5273639,
-      "cpu_us": 6582,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 1150285,
-      "cpu_us": 1093,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 949087,
-      "cpu_us": 860,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5238105,
-      "cpu_us": 6459,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5004724,
-      "cpu_us": 6061,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 925502,
-      "cpu_us": 861,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 888484,
-      "cpu_us": 830,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5257577,
-      "cpu_us": 6324,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5733172,
-      "cpu_us": 6535,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 889184,
-      "cpu_us": 836,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 1060244,
-      "cpu_us": 998,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5466739,
-      "cpu_us": 6260,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5270277,
-      "cpu_us": 5919,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 1148992,
-      "cpu_us": 1096,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 878900,
-      "cpu_us": 817,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5175522,
-      "cpu_us": 6556,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 4968533,
-      "cpu_us": 6214,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 887396,
-      "cpu_us": 830,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 896323,
-      "cpu_us": 833,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5825708,
-      "cpu_us": 6528,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5129600,
-      "cpu_us": 6203,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 948031,
-      "cpu_us": 894,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 1147289,
-      "cpu_us": 1006,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5313429,
-      "cpu_us": 6331,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5153621,
-      "cpu_us": 5685,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 976897,
-      "cpu_us": 921,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 874612,
-      "cpu_us": 815,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 4959096,
-      "cpu_us": 6001,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5324140,
-      "cpu_us": 6469,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 943748,
-      "cpu_us": 889,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 874872,
-      "cpu_us": 815,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5574635,
-      "cpu_us": 6605,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5750589,
-      "cpu_us": 6912,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 1048793,
-      "cpu_us": 985,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 946988,
-      "cpu_us": 884,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5650093,
-      "cpu_us": 7093,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5098445,
-      "cpu_us": 6478,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 1145291,
-      "cpu_us": 1089,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 1076680,
-      "cpu_us": 1020,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5677691,
-      "cpu_us": 7103,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5323232,
-      "cpu_us": 6564,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 1069532,
-      "cpu_us": 1012,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 879240,
-      "cpu_us": 821,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5484824,
-      "cpu_us": 6482,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 4985054,
-      "cpu_us": 6388,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 924612,
-      "cpu_us": 867,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 871335,
-      "cpu_us": 809,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5189147,
-      "cpu_us": 6557,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5098781,
-      "cpu_us": 5798,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 902104,
-      "cpu_us": 846,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 928850,
-      "cpu_us": 860,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5981147,
-      "cpu_us": 7460,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 4802914,
+      "wall_ns": 5388564,
       "cpu_us": 6039,
       "stdout_bytes": 1355,
       "stderr_bytes": 0
      },
      "after": {
-      "wall_ns": 1102165,
-      "cpu_us": 1054,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 960493,
-      "cpu_us": 876,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5693701,
-      "cpu_us": 6998,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5198025,
-      "cpu_us": 6144,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 916616,
-      "cpu_us": 859,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 1091248,
-      "cpu_us": 1035,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5481608,
-      "cpu_us": 6507,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5070422,
-      "cpu_us": 5742,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 1021836,
-      "cpu_us": 969,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 958752,
-      "cpu_us": 896,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5427315,
-      "cpu_us": 6802,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5100419,
-      "cpu_us": 6290,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 934646,
-      "cpu_us": 874,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 951082,
-      "cpu_us": 887,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5000960,
-      "cpu_us": 6324,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5608239,
-      "cpu_us": 7100,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 1056046,
-      "cpu_us": 978,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 1073248,
-      "cpu_us": 1015,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5324130,
-      "cpu_us": 5929,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 4891191,
-      "cpu_us": 6087,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 959940,
-      "cpu_us": 906,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 919327,
-      "cpu_us": 861,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5295050,
-      "cpu_us": 6454,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5989492,
-      "cpu_us": 6488,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 1079485,
-      "cpu_us": 1015,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 1098016,
+      "wall_ns": 1131409,
       "cpu_us": 1046,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5570096,
-      "cpu_us": 6575,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5253584,
-      "cpu_us": 6376,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 892746,
-      "cpu_us": 829,
-      "stdout_bytes": 7011,
+      "stdout_bytes": 6989,
       "stderr_bytes": 0
      }
     },
     {
      "first": "after",
      "after": {
-      "wall_ns": 905810,
-      "cpu_us": 844,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5153480,
-      "cpu_us": 5906,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5451647,
-      "cpu_us": 6187,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 915228,
-      "cpu_us": 851,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 888238,
-      "cpu_us": 826,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5285410,
-      "cpu_us": 6675,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5439188,
-      "cpu_us": 6687,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 1082186,
-      "cpu_us": 1017,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 1150250,
-      "cpu_us": 1067,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5510493,
-      "cpu_us": 6712,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5291507,
-      "cpu_us": 6488,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 998406,
-      "cpu_us": 943,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 1102699,
-      "cpu_us": 1042,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5169154,
-      "cpu_us": 6312,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5560123,
-      "cpu_us": 6480,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 919256,
-      "cpu_us": 865,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 952454,
-      "cpu_us": 891,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5396778,
-      "cpu_us": 6476,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5365002,
-      "cpu_us": 6714,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 876805,
-      "cpu_us": 831,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 1130156,
-      "cpu_us": 1038,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5636523,
-      "cpu_us": 6743,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5389182,
-      "cpu_us": 6668,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 974326,
-      "cpu_us": 888,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 894345,
-      "cpu_us": 828,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5315668,
-      "cpu_us": 6626,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5817848,
-      "cpu_us": 6150,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 989900,
-      "cpu_us": 938,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 883549,
-      "cpu_us": 821,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5306515,
-      "cpu_us": 6842,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5374235,
-      "cpu_us": 6393,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 1062127,
-      "cpu_us": 1012,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 909498,
-      "cpu_us": 839,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5566710,
-      "cpu_us": 5790,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5635846,
-      "cpu_us": 7014,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 948873,
-      "cpu_us": 901,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 893297,
-      "cpu_us": 811,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5383341,
-      "cpu_us": 6630,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5261350,
-      "cpu_us": 6187,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 1022492,
-      "cpu_us": 956,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 900320,
-      "cpu_us": 840,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     },
-     "before": {
-      "wall_ns": 5705063,
-      "cpu_us": 6820,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "before",
-     "before": {
-      "wall_ns": 5195414,
-      "cpu_us": 6259,
-      "stdout_bytes": 1355,
-      "stderr_bytes": 0
-     },
-     "after": {
-      "wall_ns": 896303,
+      "wall_ns": 899411,
       "cpu_us": 835,
-      "stdout_bytes": 7011,
-      "stderr_bytes": 0
-     }
-    },
-    {
-     "first": "after",
-     "after": {
-      "wall_ns": 1050646,
-      "cpu_us": 996,
-      "stdout_bytes": 7011,
+      "stdout_bytes": 6989,
       "stderr_bytes": 0
      },
      "before": {
-      "wall_ns": 5801170,
-      "cpu_us": 6876,
+      "wall_ns": 5025851,
+      "cpu_us": 5823,
       "stdout_bytes": 1355,
       "stderr_bytes": 0
      }
@@ -1177,29 +997,29 @@
     {
      "first": "before",
      "before": {
-      "wall_ns": 5256721,
-      "cpu_us": 6291,
+      "wall_ns": 5543931,
+      "cpu_us": 6611,
       "stdout_bytes": 1355,
       "stderr_bytes": 0
      },
      "after": {
-      "wall_ns": 933573,
-      "cpu_us": 885,
-      "stdout_bytes": 7011,
+      "wall_ns": 999803,
+      "cpu_us": 935,
+      "stdout_bytes": 6989,
       "stderr_bytes": 0
      }
     },
     {
      "first": "after",
      "after": {
-      "wall_ns": 892014,
-      "cpu_us": 833,
-      "stdout_bytes": 7011,
+      "wall_ns": 923196,
+      "cpu_us": 859,
+      "stdout_bytes": 6989,
       "stderr_bytes": 0
      },
      "before": {
-      "wall_ns": 5693812,
-      "cpu_us": 7260,
+      "wall_ns": 5760330,
+      "cpu_us": 6461,
       "stdout_bytes": 1355,
       "stderr_bytes": 0
      }
@@ -1207,29 +1027,209 @@
     {
      "first": "before",
      "before": {
-      "wall_ns": 5457422,
+      "wall_ns": 5307875,
+      "cpu_us": 6555,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 942662,
+      "cpu_us": 879,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 954826,
+      "cpu_us": 903,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5984419,
       "cpu_us": 6752,
       "stdout_bytes": 1355,
       "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5002767,
+      "cpu_us": 5592,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
      },
      "after": {
-      "wall_ns": 976054,
-      "cpu_us": 922,
-      "stdout_bytes": 7011,
+      "wall_ns": 1081970,
+      "cpu_us": 1025,
+      "stdout_bytes": 6989,
       "stderr_bytes": 0
      }
     },
     {
      "first": "after",
      "after": {
-      "wall_ns": 1011437,
-      "cpu_us": 884,
-      "stdout_bytes": 7011,
+      "wall_ns": 909941,
+      "cpu_us": 859,
+      "stdout_bytes": 6989,
       "stderr_bytes": 0
      },
      "before": {
-      "wall_ns": 5515989,
-      "cpu_us": 6362,
+      "wall_ns": 5191963,
+      "cpu_us": 6259,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5179529,
+      "cpu_us": 6511,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 1006626,
+      "cpu_us": 943,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 916103,
+      "cpu_us": 854,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5905703,
+      "cpu_us": 7597,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5093854,
+      "cpu_us": 6449,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 998675,
+      "cpu_us": 944,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 926132,
+      "cpu_us": 862,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5982965,
+      "cpu_us": 6980,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5484253,
+      "cpu_us": 6827,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 1056962,
+      "cpu_us": 985,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 989793,
+      "cpu_us": 920,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5557843,
+      "cpu_us": 6774,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5359423,
+      "cpu_us": 6665,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 965877,
+      "cpu_us": 901,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 939467,
+      "cpu_us": 870,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5828856,
+      "cpu_us": 6579,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "before",
+     "before": {
+      "wall_ns": 5196937,
+      "cpu_us": 6488,
+      "stdout_bytes": 1355,
+      "stderr_bytes": 0
+     },
+     "after": {
+      "wall_ns": 953374,
+      "cpu_us": 900,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     }
+    },
+    {
+     "first": "after",
+     "after": {
+      "wall_ns": 931201,
+      "cpu_us": 875,
+      "stdout_bytes": 6989,
+      "stderr_bytes": 0
+     },
+     "before": {
+      "wall_ns": 5392101,
+      "cpu_us": 6486,
       "stdout_bytes": 1355,
       "stderr_bytes": 0
      }
@@ -1239,17 +1239,17 @@
   "prompt-unchanged": {
    "summary": {
     "before": {
-     "median_ms": 1.715326,
-     "p95_ms": 2.024391
+     "median_ms": 1.7533565,
+     "p95_ms": 2.050052
     },
     "after": {
-     "median_ms": 1.5632570000000001,
-     "p95_ms": 1.847415
+     "median_ms": 1.6684875,
+     "p95_ms": 1.893142
     },
-    "ratio": 1.0972770312239124,
+    "ratio": 1.0508658290817283,
     "ratio_ci95": [
-     1.0574302904313027,
-     1.137540731732894
+     0.9960705097339787,
+     1.0987969703490974
     ]
    },
    "samples": [
@@ -1257,800 +1257,800 @@
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 2009282
+      "wall_ns": 1686436
      },
      "after": {
-      "wall_ns": 1558957
+      "wall_ns": 1814550
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1693807
+      "wall_ns": 1526901
      },
      "before": {
-      "wall_ns": 1699989
+      "wall_ns": 1637032
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1609989
+      "wall_ns": 1903697
      },
      "after": {
-      "wall_ns": 1628513
+      "wall_ns": 1624869
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1518179
+      "wall_ns": 1669889
      },
      "before": {
-      "wall_ns": 1780136
+      "wall_ns": 1714039
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1646407
+      "wall_ns": 2236975
      },
      "after": {
-      "wall_ns": 1555816
+      "wall_ns": 1664976
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1476024
+      "wall_ns": 1596929
      },
      "before": {
-      "wall_ns": 1904252
+      "wall_ns": 1989491
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1732381
+      "wall_ns": 2050052
      },
      "after": {
-      "wall_ns": 1537791
+      "wall_ns": 1774585
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1503136
+      "wall_ns": 1525659
      },
      "before": {
-      "wall_ns": 1746989
+      "wall_ns": 1993966
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1651808
+      "wall_ns": 1698704
      },
      "after": {
-      "wall_ns": 1607915
+      "wall_ns": 1809131
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1570022
+      "wall_ns": 1853682
      },
      "before": {
-      "wall_ns": 2044579
+      "wall_ns": 1802128
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1696923
+      "wall_ns": 1664835
      },
      "after": {
-      "wall_ns": 1593481
+      "wall_ns": 1545526
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1531350
+      "wall_ns": 1620010
      },
      "before": {
-      "wall_ns": 1774791
+      "wall_ns": 1914472
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1610309
+      "wall_ns": 1827074
      },
      "after": {
-      "wall_ns": 1567638
+      "wall_ns": 1868555
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1479124
+      "wall_ns": 1583089
      },
      "before": {
-      "wall_ns": 1945005
+      "wall_ns": 1718017
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1843602
+      "wall_ns": 1663944
      },
      "after": {
-      "wall_ns": 1523594
+      "wall_ns": 1889324
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1478769
+      "wall_ns": 1699341
      },
      "before": {
-      "wall_ns": 1925373
+      "wall_ns": 1703358
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1578389
+      "wall_ns": 1626717
      },
      "after": {
-      "wall_ns": 1984044
+      "wall_ns": 1777144
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1726890
+      "wall_ns": 1952866
      },
      "before": {
-      "wall_ns": 1625808
+      "wall_ns": 2213624
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1612693
+      "wall_ns": 1714475
      },
      "after": {
-      "wall_ns": 1628935
+      "wall_ns": 1785807
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1793633
+      "wall_ns": 1803856
      },
      "before": {
-      "wall_ns": 1988763
+      "wall_ns": 1803495
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1835036
+      "wall_ns": 1866140
      },
      "after": {
-      "wall_ns": 1553360
+      "wall_ns": 1691266
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1516140
+      "wall_ns": 1561087
      },
      "before": {
-      "wall_ns": 1830698
+      "wall_ns": 1831083
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1637346
+      "wall_ns": 1652702
      },
      "after": {
-      "wall_ns": 1737556
+      "wall_ns": 1791167
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1784105
+      "wall_ns": 1771228
      },
      "before": {
-      "wall_ns": 1957068
+      "wall_ns": 1682038
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1718870
+      "wall_ns": 1807599
      },
      "after": {
-      "wall_ns": 1754963
+      "wall_ns": 1807377
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1807960
+      "wall_ns": 1766680
      },
      "before": {
-      "wall_ns": 1663680
+      "wall_ns": 1691877
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1770703
+      "wall_ns": 1687909
      },
      "after": {
-      "wall_ns": 1738984
+      "wall_ns": 1615371
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1618865
+      "wall_ns": 1558451
      },
      "before": {
-      "wall_ns": 2120778
+      "wall_ns": 1808275
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1729406
+      "wall_ns": 1603363
      },
      "after": {
-      "wall_ns": 1515969
+      "wall_ns": 1619674
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1560014
+      "wall_ns": 1607912
      },
      "before": {
-      "wall_ns": 1603847
+      "wall_ns": 1694612
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 2011130
+      "wall_ns": 1873835
      },
      "after": {
-      "wall_ns": 1534435
+      "wall_ns": 1753852
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1532877
+      "wall_ns": 1893142
      },
      "before": {
-      "wall_ns": 1662929
+      "wall_ns": 1727535
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1641939
+      "wall_ns": 1638194
      },
      "after": {
-      "wall_ns": 1493597
+      "wall_ns": 1643144
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1538398
+      "wall_ns": 1495897
      },
      "before": {
-      "wall_ns": 1614447
+      "wall_ns": 2020174
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1722187
+      "wall_ns": 1635509
      },
      "after": {
-      "wall_ns": 1821260
+      "wall_ns": 1618797
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1739599
+      "wall_ns": 1567268
      },
      "before": {
-      "wall_ns": 1822247
+      "wall_ns": 1734188
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1697625
+      "wall_ns": 1657451
      },
      "after": {
-      "wall_ns": 1472988
+      "wall_ns": 2081010
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1543993
+      "wall_ns": 1706645
      },
      "before": {
-      "wall_ns": 1678879
+      "wall_ns": 1635686
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1812663
+      "wall_ns": 1636141
      },
      "after": {
-      "wall_ns": 1552078
+      "wall_ns": 1667791
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1527531
+      "wall_ns": 1577447
      },
      "before": {
-      "wall_ns": 1641017
+      "wall_ns": 1650698
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1976194
+      "wall_ns": 1646163
      },
      "after": {
-      "wall_ns": 1547495
+      "wall_ns": 1796336
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1578148
+      "wall_ns": 1521401
      },
      "before": {
-      "wall_ns": 1654253
+      "wall_ns": 1916337
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 2166225
+      "wall_ns": 1715703
      },
      "after": {
-      "wall_ns": 1813104
+      "wall_ns": 1578320
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1562403
+      "wall_ns": 1585593
      },
      "before": {
-      "wall_ns": 1701733
+      "wall_ns": 2044647
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1710515
+      "wall_ns": 2047693
      },
      "after": {
-      "wall_ns": 1729585
+      "wall_ns": 1640705
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1534325
+      "wall_ns": 1803078
      },
      "before": {
-      "wall_ns": 1806121
+      "wall_ns": 2036396
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1646999
+      "wall_ns": 2121875
      },
      "after": {
-      "wall_ns": 1564111
+      "wall_ns": 1612855
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1501783
+      "wall_ns": 1756456
      },
      "before": {
-      "wall_ns": 1656097
+      "wall_ns": 1748039
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1616832
+      "wall_ns": 1758674
      },
      "after": {
-      "wall_ns": 1575253
+      "wall_ns": 1811075
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1547410
+      "wall_ns": 1817773
      },
      "before": {
-      "wall_ns": 2016035
+      "wall_ns": 1708188
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1634801
+      "wall_ns": 1825938
      },
      "after": {
-      "wall_ns": 1733653
+      "wall_ns": 1891498
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1559312
+      "wall_ns": 1727605
      },
      "before": {
-      "wall_ns": 1776955
+      "wall_ns": 1978946
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1646147
+      "wall_ns": 1780667
      },
      "after": {
-      "wall_ns": 1715248
+      "wall_ns": 1840316
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1538161
+      "wall_ns": 1529516
      },
      "before": {
-      "wall_ns": 1640547
+      "wall_ns": 1723046
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1632161
+      "wall_ns": 1999309
      },
      "after": {
-      "wall_ns": 1636739
+      "wall_ns": 1756018
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1508987
+      "wall_ns": 1816542
      },
      "before": {
-      "wall_ns": 1777111
+      "wall_ns": 1669734
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1773579
+      "wall_ns": 1731573
      },
      "after": {
-      "wall_ns": 1529866
+      "wall_ns": 1566567
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1537496
+      "wall_ns": 1596705
      },
      "before": {
-      "wall_ns": 1979901
+      "wall_ns": 1656720
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1622872
+      "wall_ns": 1678742
      },
      "after": {
-      "wall_ns": 1782937
+      "wall_ns": 1590272
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1517562
+      "wall_ns": 1927025
      },
      "before": {
-      "wall_ns": 1726920
+      "wall_ns": 1972966
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1870720
+      "wall_ns": 1929141
      },
      "after": {
-      "wall_ns": 1912944
+      "wall_ns": 1584081
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1815008
+      "wall_ns": 1872749
      },
      "before": {
-      "wall_ns": 1679932
+      "wall_ns": 1727785
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1777035
+      "wall_ns": 1869081
      },
      "after": {
-      "wall_ns": 1555996
+      "wall_ns": 1518014
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1533222
+      "wall_ns": 1526410
      },
      "before": {
-      "wall_ns": 1638353
+      "wall_ns": 1942295
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1924385
+      "wall_ns": 1868775
      },
      "after": {
-      "wall_ns": 1768735
+      "wall_ns": 1514077
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1435587
+      "wall_ns": 1571017
      },
      "before": {
-      "wall_ns": 1789008
+      "wall_ns": 2037408
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1622782
+      "wall_ns": 1658973
      },
      "after": {
-      "wall_ns": 1555534
+      "wall_ns": 1602275
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1546433
+      "wall_ns": 1883774
      },
      "before": {
-      "wall_ns": 1950680
+      "wall_ns": 1780481
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1675578
+      "wall_ns": 1640127
      },
      "after": {
-      "wall_ns": 1691273
+      "wall_ns": 1686040
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1707573
+      "wall_ns": 1545256
      },
      "before": {
-      "wall_ns": 1680923
+      "wall_ns": 1770718
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1629301
+      "wall_ns": 2058885
      },
      "after": {
-      "wall_ns": 1635647
+      "wall_ns": 1889956
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1847415
+      "wall_ns": 1530077
      },
      "before": {
-      "wall_ns": 1671997
+      "wall_ns": 1667891
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 2044724
+      "wall_ns": 1659706
      },
      "after": {
-      "wall_ns": 1824245
+      "wall_ns": 1602215
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1570643
+      "wall_ns": 1753735
      },
      "before": {
-      "wall_ns": 1704928
+      "wall_ns": 1865023
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1776931
+      "wall_ns": 1690243
      },
      "after": {
-      "wall_ns": 2176625
+      "wall_ns": 2175512
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1542250
+      "wall_ns": 1669184
      },
      "before": {
-      "wall_ns": 1711782
+      "wall_ns": 1685254
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 2024391
+      "wall_ns": 1851567
      },
      "after": {
-      "wall_ns": 1746341
+      "wall_ns": 1629397
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 1702554
+      "wall_ns": 1784868
      },
      "before": {
-      "wall_ns": 1731490
+      "wall_ns": 1773213
      }
     },
     {
      "first": "before",
      "action": "stay",
      "before": {
-      "wall_ns": 1669302
+      "wall_ns": 1768273
      },
      "after": {
-      "wall_ns": 1534064
+      "wall_ns": 1604635
      }
     },
     {
      "first": "after",
      "action": "stay",
      "after": {
-      "wall_ns": 2012963
+      "wall_ns": 1667490
      },
      "before": {
-      "wall_ns": 1687415
+      "wall_ns": 1810384
      }
     }
    ]
@@ -2058,17 +2058,17 @@
   "prompt-switch": {
    "summary": {
     "before": {
-     "median_ms": 6.363068999999999,
-     "p95_ms": 7.101348
+     "median_ms": 6.471931,
+     "p95_ms": 6.972935
     },
     "after": {
-     "median_ms": 2.564672,
-     "p95_ms": 2.878797
+     "median_ms": 2.6327995,
+     "p95_ms": 2.91599
     },
-    "ratio": 2.481045919322237,
+    "ratio": 2.458193645205417,
     "ratio_ci95": [
-     2.416327954052361,
-     2.5446031272907943
+     2.381795174592923,
+     2.4935003556626927
     ]
    },
    "samples": [
@@ -2076,800 +2076,800 @@
      "first": "before",
      "action": "b",
      "before": {
-      "wall_ns": 5913919
+      "wall_ns": 6506066
      },
      "after": {
-      "wall_ns": 2496532
+      "wall_ns": 2915990
      }
     },
     {
      "first": "after",
      "action": "a",
      "after": {
-      "wall_ns": 2641309
+      "wall_ns": 2796766
      },
      "before": {
-      "wall_ns": 6255081
-     }
-    },
-    {
-     "first": "after",
-     "action": "b",
-     "after": {
-      "wall_ns": 2529054
-     },
-     "before": {
-      "wall_ns": 6348886
-     }
-    },
-    {
-     "first": "before",
-     "action": "a",
-     "before": {
-      "wall_ns": 6263528
-     },
-     "after": {
-      "wall_ns": 2620468
-     }
-    },
-    {
-     "first": "before",
-     "action": "b",
-     "before": {
-      "wall_ns": 6583782
-     },
-     "after": {
-      "wall_ns": 2588993
-     }
-    },
-    {
-     "first": "after",
-     "action": "a",
-     "after": {
-      "wall_ns": 2624326
-     },
-     "before": {
-      "wall_ns": 6374654
+      "wall_ns": 6491183
      }
     },
     {
      "first": "after",
      "action": "b",
      "after": {
-      "wall_ns": 2718133
+      "wall_ns": 2479042
      },
      "before": {
-      "wall_ns": 6432585
+      "wall_ns": 5978306
      }
     },
     {
      "first": "before",
      "action": "a",
      "before": {
-      "wall_ns": 6208709
+      "wall_ns": 6788518
      },
      "after": {
-      "wall_ns": 2680340
-     }
-    },
-    {
-     "first": "before",
-     "action": "b",
-     "before": {
-      "wall_ns": 6300313
-     },
-     "after": {
-      "wall_ns": 2443221
-     }
-    },
-    {
-     "first": "after",
-     "action": "a",
-     "after": {
-      "wall_ns": 2663550
-     },
-     "before": {
-      "wall_ns": 7136127
-     }
-    },
-    {
-     "first": "after",
-     "action": "b",
-     "after": {
-      "wall_ns": 2488397
-     },
-     "before": {
-      "wall_ns": 5970876
-     }
-    },
-    {
-     "first": "before",
-     "action": "a",
-     "before": {
-      "wall_ns": 6724293
-     },
-     "after": {
-      "wall_ns": 2612593
+      "wall_ns": 2686529
      }
     },
     {
      "first": "before",
      "action": "b",
      "before": {
-      "wall_ns": 6042088
+      "wall_ns": 6343185
      },
      "after": {
-      "wall_ns": 2502309
+      "wall_ns": 2486167
      }
     },
     {
      "first": "after",
      "action": "a",
      "after": {
-      "wall_ns": 2645395
+      "wall_ns": 2889393
      },
      "before": {
-      "wall_ns": 6460848
-     }
-    },
-    {
-     "first": "after",
-     "action": "b",
-     "after": {
-      "wall_ns": 2617592
-     },
-     "before": {
-      "wall_ns": 6491310
-     }
-    },
-    {
-     "first": "before",
-     "action": "a",
-     "before": {
-      "wall_ns": 6762241
-     },
-     "after": {
-      "wall_ns": 2690751
-     }
-    },
-    {
-     "first": "before",
-     "action": "b",
-     "before": {
-      "wall_ns": 6310387
-     },
-     "after": {
-      "wall_ns": 2406882
-     }
-    },
-    {
-     "first": "after",
-     "action": "a",
-     "after": {
-      "wall_ns": 2546969
-     },
-     "before": {
-      "wall_ns": 7219329
+      "wall_ns": 6173885
      }
     },
     {
      "first": "after",
      "action": "b",
      "after": {
-      "wall_ns": 2522101
+      "wall_ns": 2533917
      },
      "before": {
-      "wall_ns": 6648529
+      "wall_ns": 6693932
      }
     },
     {
      "first": "before",
      "action": "a",
      "before": {
-      "wall_ns": 7042995
+      "wall_ns": 6071235
      },
      "after": {
-      "wall_ns": 2382259
-     }
-    },
-    {
-     "first": "before",
-     "action": "b",
-     "before": {
-      "wall_ns": 6718324
-     },
-     "after": {
-      "wall_ns": 2676143
-     }
-    },
-    {
-     "first": "after",
-     "action": "a",
-     "after": {
-      "wall_ns": 2459546
-     },
-     "before": {
-      "wall_ns": 6318068
-     }
-    },
-    {
-     "first": "after",
-     "action": "b",
-     "after": {
-      "wall_ns": 2913033
-     },
-     "before": {
-      "wall_ns": 6506470
-     }
-    },
-    {
-     "first": "before",
-     "action": "a",
-     "before": {
-      "wall_ns": 6536532
-     },
-     "after": {
-      "wall_ns": 2471946
+      "wall_ns": 2665575
      }
     },
     {
      "first": "before",
      "action": "b",
      "before": {
-      "wall_ns": 7311279
+      "wall_ns": 6209148
      },
      "after": {
-      "wall_ns": 2765492
+      "wall_ns": 2809085
      }
     },
     {
      "first": "after",
      "action": "a",
      "after": {
-      "wall_ns": 2933704
+      "wall_ns": 2614182
      },
      "before": {
-      "wall_ns": 6506631
-     }
-    },
-    {
-     "first": "after",
-     "action": "b",
-     "after": {
-      "wall_ns": 2468970
-     },
-     "before": {
-      "wall_ns": 6351484
-     }
-    },
-    {
-     "first": "before",
-     "action": "a",
-     "before": {
-      "wall_ns": 6730120
-     },
-     "after": {
-      "wall_ns": 2619435
-     }
-    },
-    {
-     "first": "before",
-     "action": "b",
-     "before": {
-      "wall_ns": 6001715
-     },
-     "after": {
-      "wall_ns": 2357899
-     }
-    },
-    {
-     "first": "after",
-     "action": "a",
-     "after": {
-      "wall_ns": 2472295
-     },
-     "before": {
-      "wall_ns": 6472675
+      "wall_ns": 6307518
      }
     },
     {
      "first": "after",
      "action": "b",
      "after": {
-      "wall_ns": 2507949
+      "wall_ns": 2796859
      },
      "before": {
-      "wall_ns": 6041957
+      "wall_ns": 6750095
      }
     },
     {
      "first": "before",
      "action": "a",
      "before": {
-      "wall_ns": 6534268
+      "wall_ns": 6304237
      },
      "after": {
-      "wall_ns": 2677917
-     }
-    },
-    {
-     "first": "before",
-     "action": "b",
-     "before": {
-      "wall_ns": 6190736
-     },
-     "after": {
-      "wall_ns": 2611300
-     }
-    },
-    {
-     "first": "after",
-     "action": "a",
-     "after": {
-      "wall_ns": 2624499
-     },
-     "before": {
-      "wall_ns": 6903223
-     }
-    },
-    {
-     "first": "after",
-     "action": "b",
-     "after": {
-      "wall_ns": 2503435
-     },
-     "before": {
-      "wall_ns": 6049822
-     }
-    },
-    {
-     "first": "before",
-     "action": "a",
-     "before": {
-      "wall_ns": 6440965
-     },
-     "after": {
-      "wall_ns": 2556457
+      "wall_ns": 2923958
      }
     },
     {
      "first": "before",
      "action": "b",
      "before": {
-      "wall_ns": 6176353
+      "wall_ns": 6720007
      },
      "after": {
-      "wall_ns": 2422633
+      "wall_ns": 2545630
      }
     },
     {
      "first": "after",
      "action": "a",
      "after": {
-      "wall_ns": 2327711
+      "wall_ns": 2687938
      },
      "before": {
-      "wall_ns": 6180154
-     }
-    },
-    {
-     "first": "after",
-     "action": "b",
-     "after": {
-      "wall_ns": 2742816
-     },
-     "before": {
-      "wall_ns": 5941662
-     }
-    },
-    {
-     "first": "before",
-     "action": "a",
-     "before": {
-      "wall_ns": 6248934
-     },
-     "after": {
-      "wall_ns": 2625337
-     }
-    },
-    {
-     "first": "before",
-     "action": "b",
-     "before": {
-      "wall_ns": 6319169
-     },
-     "after": {
-      "wall_ns": 2564417
-     }
-    },
-    {
-     "first": "after",
-     "action": "a",
-     "after": {
-      "wall_ns": 2496497
-     },
-     "before": {
-      "wall_ns": 6098424
+      "wall_ns": 6230299
      }
     },
     {
      "first": "after",
      "action": "b",
      "after": {
-      "wall_ns": 2436038
+      "wall_ns": 2482721
      },
      "before": {
-      "wall_ns": 7037879
+      "wall_ns": 6631633
      }
     },
     {
      "first": "before",
      "action": "a",
      "before": {
-      "wall_ns": 5846144
+      "wall_ns": 6291260
      },
      "after": {
-      "wall_ns": 2674215
-     }
-    },
-    {
-     "first": "before",
-     "action": "b",
-     "before": {
-      "wall_ns": 6124903
-     },
-     "after": {
-      "wall_ns": 2525812
-     }
-    },
-    {
-     "first": "after",
-     "action": "a",
-     "after": {
-      "wall_ns": 2222566
-     },
-     "before": {
-      "wall_ns": 6431983
-     }
-    },
-    {
-     "first": "after",
-     "action": "b",
-     "after": {
-      "wall_ns": 2527270
-     },
-     "before": {
-      "wall_ns": 7157198
-     }
-    },
-    {
-     "first": "before",
-     "action": "a",
-     "before": {
-      "wall_ns": 6196572
-     },
-     "after": {
-      "wall_ns": 2592168
+      "wall_ns": 2896733
      }
     },
     {
      "first": "before",
      "action": "b",
      "before": {
-      "wall_ns": 6043736
+      "wall_ns": 6628281
      },
      "after": {
-      "wall_ns": 2542714
+      "wall_ns": 2713192
      }
     },
     {
      "first": "after",
      "action": "a",
      "after": {
-      "wall_ns": 2675335
+      "wall_ns": 2663195
      },
      "before": {
-      "wall_ns": 6682782
-     }
-    },
-    {
-     "first": "after",
-     "action": "b",
-     "after": {
-      "wall_ns": 2725215
-     },
-     "before": {
-      "wall_ns": 6464549
-     }
-    },
-    {
-     "first": "before",
-     "action": "a",
-     "before": {
-      "wall_ns": 6068779
-     },
-     "after": {
-      "wall_ns": 2879994
-     }
-    },
-    {
-     "first": "before",
-     "action": "b",
-     "before": {
-      "wall_ns": 6181307
-     },
-     "after": {
-      "wall_ns": 2455118
-     }
-    },
-    {
-     "first": "after",
-     "action": "a",
-     "after": {
-      "wall_ns": 2600264
-     },
-     "before": {
-      "wall_ns": 6452901
+      "wall_ns": 6304571
      }
     },
     {
      "first": "after",
      "action": "b",
      "after": {
-      "wall_ns": 2307146
+      "wall_ns": 2619622
      },
      "before": {
-      "wall_ns": 6643198
+      "wall_ns": 6473991
      }
     },
     {
      "first": "before",
      "action": "a",
      "before": {
-      "wall_ns": 6082050
+      "wall_ns": 6093041
      },
      "after": {
-      "wall_ns": 2649251
-     }
-    },
-    {
-     "first": "before",
-     "action": "b",
-     "before": {
-      "wall_ns": 6219880
-     },
-     "after": {
-      "wall_ns": 2846265
-     }
-    },
-    {
-     "first": "after",
-     "action": "a",
-     "after": {
-      "wall_ns": 2493205
-     },
-     "before": {
-      "wall_ns": 6342107
-     }
-    },
-    {
-     "first": "after",
-     "action": "b",
-     "after": {
-      "wall_ns": 2308520
-     },
-     "before": {
-      "wall_ns": 6016263
-     }
-    },
-    {
-     "first": "before",
-     "action": "a",
-     "before": {
-      "wall_ns": 6481887
-     },
-     "after": {
-      "wall_ns": 2643345
+      "wall_ns": 2732884
      }
     },
     {
      "first": "before",
      "action": "b",
      "before": {
-      "wall_ns": 7101348
+      "wall_ns": 6548933
      },
      "after": {
-      "wall_ns": 2706584
+      "wall_ns": 2721628
      }
     },
     {
      "first": "after",
      "action": "a",
      "after": {
-      "wall_ns": 2456460
+      "wall_ns": 2366777
      },
      "before": {
-      "wall_ns": 6748016
-     }
-    },
-    {
-     "first": "after",
-     "action": "b",
-     "after": {
-      "wall_ns": 2325248
-     },
-     "before": {
-      "wall_ns": 6238065
-     }
-    },
-    {
-     "first": "before",
-     "action": "a",
-     "before": {
-      "wall_ns": 6022270
-     },
-     "after": {
-      "wall_ns": 2419906
-     }
-    },
-    {
-     "first": "before",
-     "action": "b",
-     "before": {
-      "wall_ns": 6176548
-     },
-     "after": {
-      "wall_ns": 2672611
-     }
-    },
-    {
-     "first": "after",
-     "action": "a",
-     "after": {
-      "wall_ns": 2435732
-     },
-     "before": {
-      "wall_ns": 6210848
+      "wall_ns": 6426906
      }
     },
     {
      "first": "after",
      "action": "b",
      "after": {
-      "wall_ns": 2801564
+      "wall_ns": 2481899
      },
      "before": {
-      "wall_ns": 6068424
+      "wall_ns": 7007982
      }
     },
     {
      "first": "before",
      "action": "a",
      "before": {
-      "wall_ns": 6458232
+      "wall_ns": 6244617
      },
      "after": {
-      "wall_ns": 2654655
-     }
-    },
-    {
-     "first": "before",
-     "action": "b",
-     "before": {
-      "wall_ns": 6467070
-     },
-     "after": {
-      "wall_ns": 3075104
-     }
-    },
-    {
-     "first": "after",
-     "action": "a",
-     "after": {
-      "wall_ns": 2617665
-     },
-     "before": {
-      "wall_ns": 6793570
-     }
-    },
-    {
-     "first": "after",
-     "action": "b",
-     "after": {
-      "wall_ns": 2672321
-     },
-     "before": {
-      "wall_ns": 6787848
-     }
-    },
-    {
-     "first": "before",
-     "action": "a",
-     "before": {
-      "wall_ns": 6475946
-     },
-     "after": {
-      "wall_ns": 2606810
+      "wall_ns": 2703332
      }
     },
     {
      "first": "before",
      "action": "b",
      "before": {
-      "wall_ns": 6179850
+      "wall_ns": 6352588
      },
      "after": {
-      "wall_ns": 2564927
+      "wall_ns": 2528507
      }
     },
     {
      "first": "after",
      "action": "a",
      "after": {
-      "wall_ns": 2370708
+      "wall_ns": 2627356
      },
      "before": {
-      "wall_ns": 6404095
-     }
-    },
-    {
-     "first": "after",
-     "action": "b",
-     "after": {
-      "wall_ns": 2515773
-     },
-     "before": {
-      "wall_ns": 6719664
-     }
-    },
-    {
-     "first": "before",
-     "action": "a",
-     "before": {
-      "wall_ns": 5940740
-     },
-     "after": {
-      "wall_ns": 2438112
-     }
-    },
-    {
-     "first": "before",
-     "action": "b",
-     "before": {
-      "wall_ns": 6191670
-     },
-     "after": {
-      "wall_ns": 2382335
-     }
-    },
-    {
-     "first": "after",
-     "action": "a",
-     "after": {
-      "wall_ns": 2878797
-     },
-     "before": {
-      "wall_ns": 6496620
+      "wall_ns": 6187436
      }
     },
     {
      "first": "after",
      "action": "b",
      "after": {
-      "wall_ns": 2508214
+      "wall_ns": 2859768
      },
      "before": {
-      "wall_ns": 6526882
+      "wall_ns": 6144214
      }
     },
     {
      "first": "before",
      "action": "a",
      "before": {
-      "wall_ns": 6183707
+      "wall_ns": 6515469
      },
      "after": {
-      "wall_ns": 2492148
+      "wall_ns": 2806720
+     }
+    },
+    {
+     "first": "before",
+     "action": "b",
+     "before": {
+      "wall_ns": 6427903
+     },
+     "after": {
+      "wall_ns": 2527620
+     }
+    },
+    {
+     "first": "after",
+     "action": "a",
+     "after": {
+      "wall_ns": 2842729
+     },
+     "before": {
+      "wall_ns": 6677305
+     }
+    },
+    {
+     "first": "after",
+     "action": "b",
+     "after": {
+      "wall_ns": 2701494
+     },
+     "before": {
+      "wall_ns": 6526320
+     }
+    },
+    {
+     "first": "before",
+     "action": "a",
+     "before": {
+      "wall_ns": 6387380
+     },
+     "after": {
+      "wall_ns": 2553725
+     }
+    },
+    {
+     "first": "before",
+     "action": "b",
+     "before": {
+      "wall_ns": 6552945
+     },
+     "after": {
+      "wall_ns": 2635763
+     }
+    },
+    {
+     "first": "after",
+     "action": "a",
+     "after": {
+      "wall_ns": 2689967
+     },
+     "before": {
+      "wall_ns": 6767117
+     }
+    },
+    {
+     "first": "after",
+     "action": "b",
+     "after": {
+      "wall_ns": 2393138
+     },
+     "before": {
+      "wall_ns": 6279639
+     }
+    },
+    {
+     "first": "before",
+     "action": "a",
+     "before": {
+      "wall_ns": 7039402
+     },
+     "after": {
+      "wall_ns": 2856896
+     }
+    },
+    {
+     "first": "before",
+     "action": "b",
+     "before": {
+      "wall_ns": 6342098
+     },
+     "after": {
+      "wall_ns": 2692491
+     }
+    },
+    {
+     "first": "after",
+     "action": "a",
+     "after": {
+      "wall_ns": 2751550
+     },
+     "before": {
+      "wall_ns": 6341783
+     }
+    },
+    {
+     "first": "after",
+     "action": "b",
+     "after": {
+      "wall_ns": 2457697
+     },
+     "before": {
+      "wall_ns": 6231080
+     }
+    },
+    {
+     "first": "before",
+     "action": "a",
+     "before": {
+      "wall_ns": 5948414
+     },
+     "after": {
+      "wall_ns": 2629511
+     }
+    },
+    {
+     "first": "before",
+     "action": "b",
+     "before": {
+      "wall_ns": 6879561
+     },
+     "after": {
+      "wall_ns": 2573854
+     }
+    },
+    {
+     "first": "after",
+     "action": "a",
+     "after": {
+      "wall_ns": 2531333
+     },
+     "before": {
+      "wall_ns": 6972408
+     }
+    },
+    {
+     "first": "after",
+     "action": "b",
+     "after": {
+      "wall_ns": 2683460
+     },
+     "before": {
+      "wall_ns": 6875363
+     }
+    },
+    {
+     "first": "before",
+     "action": "a",
+     "before": {
+      "wall_ns": 6543063
+     },
+     "after": {
+      "wall_ns": 2698232
+     }
+    },
+    {
+     "first": "before",
+     "action": "b",
+     "before": {
+      "wall_ns": 6182338
+     },
+     "after": {
+      "wall_ns": 2498160
+     }
+    },
+    {
+     "first": "after",
+     "action": "a",
+     "after": {
+      "wall_ns": 2650511
+     },
+     "before": {
+      "wall_ns": 6576722
+     }
+    },
+    {
+     "first": "after",
+     "action": "b",
+     "after": {
+      "wall_ns": 2629836
+     },
+     "before": {
+      "wall_ns": 6398902
+     }
+    },
+    {
+     "first": "before",
+     "action": "a",
+     "before": {
+      "wall_ns": 6522940
+     },
+     "after": {
+      "wall_ns": 2472290
+     }
+    },
+    {
+     "first": "before",
+     "action": "b",
+     "before": {
+      "wall_ns": 5809179
+     },
+     "after": {
+      "wall_ns": 2520242
+     }
+    },
+    {
+     "first": "after",
+     "action": "a",
+     "after": {
+      "wall_ns": 2368852
+     },
+     "before": {
+      "wall_ns": 6659250
+     }
+    },
+    {
+     "first": "after",
+     "action": "b",
+     "after": {
+      "wall_ns": 2576549
+     },
+     "before": {
+      "wall_ns": 6298715
+     }
+    },
+    {
+     "first": "before",
+     "action": "a",
+     "before": {
+      "wall_ns": 6087050
+     },
+     "after": {
+      "wall_ns": 2599373
+     }
+    },
+    {
+     "first": "before",
+     "action": "b",
+     "before": {
+      "wall_ns": 6617706
+     },
+     "after": {
+      "wall_ns": 2678939
+     }
+    },
+    {
+     "first": "after",
+     "action": "a",
+     "after": {
+      "wall_ns": 2928779
+     },
+     "before": {
+      "wall_ns": 6665728
+     }
+    },
+    {
+     "first": "after",
+     "action": "b",
+     "after": {
+      "wall_ns": 2619768
+     },
+     "before": {
+      "wall_ns": 6803236
+     }
+    },
+    {
+     "first": "before",
+     "action": "a",
+     "before": {
+      "wall_ns": 6704056
+     },
+     "after": {
+      "wall_ns": 2347431
+     }
+    },
+    {
+     "first": "before",
+     "action": "b",
+     "before": {
+      "wall_ns": 6469871
+     },
+     "after": {
+      "wall_ns": 2435241
+     }
+    },
+    {
+     "first": "after",
+     "action": "a",
+     "after": {
+      "wall_ns": 2566861
+     },
+     "before": {
+      "wall_ns": 6500070
+     }
+    },
+    {
+     "first": "after",
+     "action": "b",
+     "after": {
+      "wall_ns": 2611231
+     },
+     "before": {
+      "wall_ns": 6186255
+     }
+    },
+    {
+     "first": "before",
+     "action": "a",
+     "before": {
+      "wall_ns": 5853222
+     },
+     "after": {
+      "wall_ns": 2744532
+     }
+    },
+    {
+     "first": "before",
+     "action": "b",
+     "before": {
+      "wall_ns": 6972935
+     },
+     "after": {
+      "wall_ns": 2622433
+     }
+    },
+    {
+     "first": "after",
+     "action": "a",
+     "after": {
+      "wall_ns": 2676851
+     },
+     "before": {
+      "wall_ns": 6195638
+     }
+    },
+    {
+     "first": "after",
+     "action": "b",
+     "after": {
+      "wall_ns": 2583322
+     },
+     "before": {
+      "wall_ns": 6645755
+     }
+    },
+    {
+     "first": "before",
+     "action": "a",
+     "before": {
+      "wall_ns": 6474311
+     },
+     "after": {
+      "wall_ns": 2735618
+     }
+    },
+    {
+     "first": "before",
+     "action": "b",
+     "before": {
+      "wall_ns": 6333787
+     },
+     "after": {
+      "wall_ns": 2975869
+     }
+    },
+    {
+     "first": "after",
+     "action": "a",
+     "after": {
+      "wall_ns": 2579645
+     },
+     "before": {
+      "wall_ns": 7141823
+     }
+    },
+    {
+     "first": "after",
+     "action": "b",
+     "after": {
+      "wall_ns": 2702532
+     },
+     "before": {
+      "wall_ns": 6489084
+     }
+    },
+    {
+     "first": "before",
+     "action": "a",
+     "before": {
+      "wall_ns": 6228511
+     },
+     "after": {
+      "wall_ns": 2374007
+     }
+    },
+    {
+     "first": "before",
+     "action": "b",
+     "before": {
+      "wall_ns": 6713064
+     },
+     "after": {
+      "wall_ns": 2590912
+     }
+    },
+    {
+     "first": "after",
+     "action": "a",
+     "after": {
+      "wall_ns": 3019422
+     },
+     "before": {
+      "wall_ns": 6996495
+     }
+    },
+    {
+     "first": "after",
+     "action": "b",
+     "after": {
+      "wall_ns": 2346088
+     },
+     "before": {
+      "wall_ns": 5953871
+     }
+    },
+    {
+     "first": "before",
+     "action": "a",
+     "before": {
+      "wall_ns": 6189125
+     },
+     "after": {
+      "wall_ns": 2803628
+     }
+    },
+    {
+     "first": "before",
+     "action": "b",
+     "before": {
+      "wall_ns": 6463180
+     },
+     "after": {
+      "wall_ns": 2886657
+     }
+    },
+    {
+     "first": "after",
+     "action": "a",
+     "after": {
+      "wall_ns": 2661061
+     },
+     "before": {
+      "wall_ns": 6565881
+     }
+    },
+    {
+     "first": "after",
+     "action": "b",
+     "after": {
+      "wall_ns": 2460998
+     },
+     "before": {
+      "wall_ns": 6911878
+     }
+    },
+    {
+     "first": "before",
+     "action": "a",
+     "before": {
+      "wall_ns": 6617881
+     },
+     "after": {
+      "wall_ns": 2484432
+     }
+    },
+    {
+     "first": "before",
+     "action": "b",
+     "before": {
+      "wall_ns": 6533415
+     },
+     "after": {
+      "wall_ns": 2551472
+     }
+    },
+    {
+     "first": "after",
+     "action": "a",
+     "after": {
+      "wall_ns": 2688283
+     },
+     "before": {
+      "wall_ns": 6090562
+     }
+    },
+    {
+     "first": "after",
+     "action": "b",
+     "after": {
+      "wall_ns": 2752977
+     },
+     "before": {
+      "wall_ns": 6152102
+     }
+    },
+    {
+     "first": "before",
+     "action": "a",
+     "before": {
+      "wall_ns": 6260782
+     },
+     "after": {
+      "wall_ns": 2438976
      }
     }
    ]
@@ -2877,17 +2877,17 @@
   "shell-select": {
    "summary": {
     "before": {
-     "median_ms": 26.1234685,
-     "p95_ms": 27.440743
+     "median_ms": 26.2624225,
+     "p95_ms": 27.124613
     },
     "after": {
-     "median_ms": 15.3083225,
-     "p95_ms": 16.381441
+     "median_ms": 15.7890675,
+     "p95_ms": 16.419151
     },
-    "ratio": 1.7064879904378814,
+    "ratio": 1.6633295474859424,
     "ratio_ci95": [
-     1.686419284348468,
-     1.7277068310274433
+     1.6444961191812502,
+     1.6772294615812298
     ]
    },
    "samples": [
@@ -2895,1120 +2895,1120 @@
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 24928229,
-      "select_ns": 13107132,
-      "clear_ns": 11821097
+      "wall_ns": 26490046,
+      "select_ns": 14048941,
+      "clear_ns": 12441105
      },
      "after": {
-      "wall_ns": 15614435,
-      "select_ns": 7326860,
-      "clear_ns": 8287575
+      "wall_ns": 15071955,
+      "select_ns": 7202931,
+      "clear_ns": 7869024
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 14127463,
-      "select_ns": 6566929,
-      "clear_ns": 7560534
+      "wall_ns": 16121573,
+      "select_ns": 6913031,
+      "clear_ns": 9208542
      },
      "before": {
-      "wall_ns": 27080230,
-      "select_ns": 14690850,
-      "clear_ns": 12389380
+      "wall_ns": 26108523,
+      "select_ns": 13887523,
+      "clear_ns": 12221000
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 27253695,
-      "select_ns": 14640676,
-      "clear_ns": 12613019
+      "wall_ns": 25399111,
+      "select_ns": 13426642,
+      "clear_ns": 11972469
      },
      "after": {
-      "wall_ns": 16381441,
-      "select_ns": 8078060,
-      "clear_ns": 8303381
+      "wall_ns": 15380830,
+      "select_ns": 7419539,
+      "clear_ns": 7961291
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 15330200,
-      "select_ns": 7014267,
-      "clear_ns": 8315933
+      "wall_ns": 15674137,
+      "select_ns": 7644700,
+      "clear_ns": 8029437
      },
      "before": {
-      "wall_ns": 27440743,
-      "select_ns": 15868064,
-      "clear_ns": 11572679
+      "wall_ns": 26917911,
+      "select_ns": 14196640,
+      "clear_ns": 12721271
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 26957587,
-      "select_ns": 14343256,
-      "clear_ns": 12614331
+      "wall_ns": 25165516,
+      "select_ns": 13363462,
+      "clear_ns": 11802054
      },
      "after": {
-      "wall_ns": 14774966,
-      "select_ns": 6917579,
-      "clear_ns": 7857387
+      "wall_ns": 16209727,
+      "select_ns": 8484592,
+      "clear_ns": 7725135
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 15429271,
-      "select_ns": 7165022,
-      "clear_ns": 8264249
+      "wall_ns": 15750857,
+      "select_ns": 7190951,
+      "clear_ns": 8559906
      },
      "before": {
-      "wall_ns": 29999854,
-      "select_ns": 15804492,
-      "clear_ns": 14195362
+      "wall_ns": 27124613,
+      "select_ns": 15109397,
+      "clear_ns": 12015216
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 26333332,
-      "select_ns": 13288630,
-      "clear_ns": 13044702
+      "wall_ns": 25810047,
+      "select_ns": 14027285,
+      "clear_ns": 11782762
      },
      "after": {
-      "wall_ns": 16485705,
-      "select_ns": 7841536,
-      "clear_ns": 8644169
+      "wall_ns": 15292321,
+      "select_ns": 7126048,
+      "clear_ns": 8166273
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 16941955,
-      "select_ns": 7964039,
-      "clear_ns": 8977916
+      "wall_ns": 15586588,
+      "select_ns": 7502729,
+      "clear_ns": 8083859
      },
      "before": {
-      "wall_ns": 27459455,
-      "select_ns": 13913431,
-      "clear_ns": 13546024
+      "wall_ns": 27308084,
+      "select_ns": 14587453,
+      "clear_ns": 12720631
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 26655503,
-      "select_ns": 14523624,
-      "clear_ns": 12131879
+      "wall_ns": 26212928,
+      "select_ns": 13647875,
+      "clear_ns": 12565053
      },
      "after": {
-      "wall_ns": 15526596,
-      "select_ns": 7501211,
-      "clear_ns": 8025385
+      "wall_ns": 16088718,
+      "select_ns": 7892835,
+      "clear_ns": 8195883
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 15682372,
-      "select_ns": 7300904,
-      "clear_ns": 8381468
+      "wall_ns": 15784447,
+      "select_ns": 7189294,
+      "clear_ns": 8595153
      },
      "before": {
-      "wall_ns": 25339722,
-      "select_ns": 14055916,
-      "clear_ns": 11283806
+      "wall_ns": 26759264,
+      "select_ns": 14688611,
+      "clear_ns": 12070653
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 26412882,
-      "select_ns": 14636947,
-      "clear_ns": 11775935
+      "wall_ns": 26492724,
+      "select_ns": 14392704,
+      "clear_ns": 12100020
      },
      "after": {
-      "wall_ns": 15184158,
-      "select_ns": 7244630,
-      "clear_ns": 7939528
+      "wall_ns": 15984685,
+      "select_ns": 7169546,
+      "clear_ns": 8815139
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 15295738,
-      "select_ns": 7599221,
-      "clear_ns": 7696517
+      "wall_ns": 15631796,
+      "select_ns": 6750004,
+      "clear_ns": 8881792
      },
      "before": {
-      "wall_ns": 25847440,
-      "select_ns": 13788754,
-      "clear_ns": 12058686
+      "wall_ns": 26128200,
+      "select_ns": 14340284,
+      "clear_ns": 11787916
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 25899676,
-      "select_ns": 13688028,
-      "clear_ns": 12211648
+      "wall_ns": 25301135,
+      "select_ns": 13709243,
+      "clear_ns": 11591892
      },
      "after": {
-      "wall_ns": 16418769,
-      "select_ns": 7026004,
-      "clear_ns": 9392765
+      "wall_ns": 15972162,
+      "select_ns": 7405238,
+      "clear_ns": 8566924
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 16038174,
-      "select_ns": 7514761,
-      "clear_ns": 8523413
+      "wall_ns": 15793688,
+      "select_ns": 7289344,
+      "clear_ns": 8504344
      },
      "before": {
-      "wall_ns": 27704600,
-      "select_ns": 14494098,
-      "clear_ns": 13210502
+      "wall_ns": 26933378,
+      "select_ns": 14694239,
+      "clear_ns": 12239139
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 24949873,
-      "select_ns": 12725246,
-      "clear_ns": 12224627
+      "wall_ns": 25705136,
+      "select_ns": 13493154,
+      "clear_ns": 12211982
      },
      "after": {
-      "wall_ns": 15077259,
-      "select_ns": 7377962,
-      "clear_ns": 7699297
+      "wall_ns": 15858200,
+      "select_ns": 7328501,
+      "clear_ns": 8529699
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 15354804,
-      "select_ns": 6991263,
-      "clear_ns": 8363541
+      "wall_ns": 15905720,
+      "select_ns": 7394181,
+      "clear_ns": 8511539
      },
      "before": {
-      "wall_ns": 26068065,
-      "select_ns": 13813461,
-      "clear_ns": 12254604
+      "wall_ns": 26328649,
+      "select_ns": 14241536,
+      "clear_ns": 12087113
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 26047040,
-      "select_ns": 13848904,
-      "clear_ns": 12198136
+      "wall_ns": 25826385,
+      "select_ns": 14093599,
+      "clear_ns": 11732786
      },
      "after": {
-      "wall_ns": 15880793,
-      "select_ns": 8011153,
-      "clear_ns": 7869640
+      "wall_ns": 16233386,
+      "select_ns": 8110405,
+      "clear_ns": 8122981
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 15320907,
-      "select_ns": 7216220,
-      "clear_ns": 8104687
+      "wall_ns": 15666160,
+      "select_ns": 7588131,
+      "clear_ns": 8078029
      },
      "before": {
-      "wall_ns": 25551923,
-      "select_ns": 13653808,
-      "clear_ns": 11898115
+      "wall_ns": 26254047,
+      "select_ns": 14475964,
+      "clear_ns": 11778083
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 26633406,
-      "select_ns": 14835063,
-      "clear_ns": 11798343
+      "wall_ns": 25306980,
+      "select_ns": 13096120,
+      "clear_ns": 12210860
      },
      "after": {
-      "wall_ns": 15259493,
-      "select_ns": 7065163,
-      "clear_ns": 8194330
+      "wall_ns": 16779085,
+      "select_ns": 7688839,
+      "clear_ns": 9090246
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 15283685,
-      "select_ns": 7039756,
-      "clear_ns": 8243929
+      "wall_ns": 15190742,
+      "select_ns": 7001686,
+      "clear_ns": 8189056
      },
      "before": {
-      "wall_ns": 25759375,
-      "select_ns": 13752416,
-      "clear_ns": 12006959
+      "wall_ns": 26293193,
+      "select_ns": 14169819,
+      "clear_ns": 12123374
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 24984954,
-      "select_ns": 13102400,
-      "clear_ns": 11882554
+      "wall_ns": 26871418,
+      "select_ns": 13844686,
+      "clear_ns": 13026732
      },
      "after": {
-      "wall_ns": 14575152,
-      "select_ns": 6969183,
-      "clear_ns": 7605969
+      "wall_ns": 15527947,
+      "select_ns": 7057021,
+      "clear_ns": 8470926
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 14528012,
-      "select_ns": 6492076,
-      "clear_ns": 8035936
+      "wall_ns": 15727197,
+      "select_ns": 7035109,
+      "clear_ns": 8692088
      },
      "before": {
-      "wall_ns": 26276298,
-      "select_ns": 14101660,
-      "clear_ns": 12174638
+      "wall_ns": 26066883,
+      "select_ns": 13526793,
+      "clear_ns": 12540090
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 26915201,
-      "select_ns": 15040473,
-      "clear_ns": 11874728
+      "wall_ns": 26084283,
+      "select_ns": 14111808,
+      "clear_ns": 11972475
      },
      "after": {
-      "wall_ns": 15662362,
-      "select_ns": 7489607,
-      "clear_ns": 8172755
+      "wall_ns": 15742953,
+      "select_ns": 7306468,
+      "clear_ns": 8436485
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 14529624,
-      "select_ns": 6760105,
-      "clear_ns": 7769519
+      "wall_ns": 15120042,
+      "select_ns": 6990674,
+      "clear_ns": 8129368
      },
      "before": {
-      "wall_ns": 25544808,
-      "select_ns": 13996760,
-      "clear_ns": 11548048
+      "wall_ns": 25904778,
+      "select_ns": 14398149,
+      "clear_ns": 11506629
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 27026565,
-      "select_ns": 14380394,
-      "clear_ns": 12646171
+      "wall_ns": 26719108,
+      "select_ns": 14497576,
+      "clear_ns": 12221532
      },
      "after": {
-      "wall_ns": 14555133,
-      "select_ns": 7074440,
-      "clear_ns": 7480693
+      "wall_ns": 16572790,
+      "select_ns": 7223424,
+      "clear_ns": 9349366
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 16105273,
-      "select_ns": 7622449,
-      "clear_ns": 8482824
+      "wall_ns": 15910314,
+      "select_ns": 7310876,
+      "clear_ns": 8599438
      },
      "before": {
-      "wall_ns": 26538005,
-      "select_ns": 14153094,
-      "clear_ns": 12384911
+      "wall_ns": 25403741,
+      "select_ns": 13674395,
+      "clear_ns": 11729346
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 25297348,
-      "select_ns": 13111292,
-      "clear_ns": 12186056
+      "wall_ns": 24939248,
+      "select_ns": 13165958,
+      "clear_ns": 11773290
      },
      "after": {
-      "wall_ns": 15105041,
-      "select_ns": 7188538,
-      "clear_ns": 7916503
+      "wall_ns": 15777975,
+      "select_ns": 7475362,
+      "clear_ns": 8302613
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 15278830,
-      "select_ns": 7186047,
-      "clear_ns": 8092783
+      "wall_ns": 15429314,
+      "select_ns": 7380330,
+      "clear_ns": 8048984
      },
      "before": {
-      "wall_ns": 27026224,
-      "select_ns": 13910843,
-      "clear_ns": 13115381
+      "wall_ns": 26684009,
+      "select_ns": 13912511,
+      "clear_ns": 12771498
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 26129089,
-      "select_ns": 14229435,
-      "clear_ns": 11899654
+      "wall_ns": 25904581,
+      "select_ns": 13843418,
+      "clear_ns": 12061163
      },
      "after": {
-      "wall_ns": 15242250,
-      "select_ns": 7370207,
-      "clear_ns": 7872043
+      "wall_ns": 15745985,
+      "select_ns": 7645778,
+      "clear_ns": 8100207
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 15114604,
-      "select_ns": 6805220,
-      "clear_ns": 8309384
+      "wall_ns": 15807292,
+      "select_ns": 6773850,
+      "clear_ns": 9033442
      },
      "before": {
-      "wall_ns": 26462209,
-      "select_ns": 14431577,
-      "clear_ns": 12030632
+      "wall_ns": 26346814,
+      "select_ns": 14425597,
+      "clear_ns": 11921217
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 25904328,
-      "select_ns": 13680169,
-      "clear_ns": 12224159
+      "wall_ns": 26352655,
+      "select_ns": 14112453,
+      "clear_ns": 12240202
      },
      "after": {
-      "wall_ns": 16310110,
-      "select_ns": 7520627,
-      "clear_ns": 8789483
+      "wall_ns": 16161073,
+      "select_ns": 7673781,
+      "clear_ns": 8487292
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 14673082,
-      "select_ns": 6754694,
-      "clear_ns": 7918388
+      "wall_ns": 14963607,
+      "select_ns": 6932934,
+      "clear_ns": 8030673
      },
      "before": {
-      "wall_ns": 26854979,
-      "select_ns": 14072270,
-      "clear_ns": 12782709
+      "wall_ns": 26573933,
+      "select_ns": 14805699,
+      "clear_ns": 11768234
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 25659519,
-      "select_ns": 13100655,
-      "clear_ns": 12558864
+      "wall_ns": 27466059,
+      "select_ns": 14701509,
+      "clear_ns": 12764550
      },
      "after": {
-      "wall_ns": 15161663,
-      "select_ns": 7254783,
-      "clear_ns": 7906880
+      "wall_ns": 15432970,
+      "select_ns": 7552073,
+      "clear_ns": 7880897
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 14757842,
-      "select_ns": 6655241,
-      "clear_ns": 8102601
+      "wall_ns": 15113944,
+      "select_ns": 7046911,
+      "clear_ns": 8067033
      },
      "before": {
-      "wall_ns": 25453740,
-      "select_ns": 13904022,
-      "clear_ns": 11549718
+      "wall_ns": 25620135,
+      "select_ns": 13477544,
+      "clear_ns": 12142591
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 27273691,
-      "select_ns": 14191303,
-      "clear_ns": 13082388
+      "wall_ns": 26407546,
+      "select_ns": 14179547,
+      "clear_ns": 12227999
      },
      "after": {
-      "wall_ns": 15267161,
-      "select_ns": 7169381,
-      "clear_ns": 8097780
+      "wall_ns": 16012742,
+      "select_ns": 7209542,
+      "clear_ns": 8803200
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 14915410,
-      "select_ns": 6807695,
-      "clear_ns": 8107715
+      "wall_ns": 16151621,
+      "select_ns": 7751330,
+      "clear_ns": 8400291
      },
      "before": {
-      "wall_ns": 25701765,
-      "select_ns": 14430786,
-      "clear_ns": 11270979
+      "wall_ns": 26303326,
+      "select_ns": 14034510,
+      "clear_ns": 12268816
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 26313163,
-      "select_ns": 14364125,
-      "clear_ns": 11949038
+      "wall_ns": 26853734,
+      "select_ns": 14158571,
+      "clear_ns": 12695163
      },
      "after": {
-      "wall_ns": 14953808,
-      "select_ns": 7252789,
-      "clear_ns": 7701019
+      "wall_ns": 16037210,
+      "select_ns": 7742301,
+      "clear_ns": 8294909
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 15427257,
-      "select_ns": 7091423,
-      "clear_ns": 8335834
+      "wall_ns": 15653402,
+      "select_ns": 7023161,
+      "clear_ns": 8630241
      },
      "before": {
-      "wall_ns": 26657778,
-      "select_ns": 14261746,
-      "clear_ns": 12396032
+      "wall_ns": 25529124,
+      "select_ns": 14028417,
+      "clear_ns": 11500707
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 25704934,
-      "select_ns": 13561361,
-      "clear_ns": 12143573
+      "wall_ns": 27220223,
+      "select_ns": 14505890,
+      "clear_ns": 12714333
      },
      "after": {
-      "wall_ns": 15484184,
-      "select_ns": 7746976,
-      "clear_ns": 7737208
+      "wall_ns": 16232936,
+      "select_ns": 7861345,
+      "clear_ns": 8371591
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 15561491,
-      "select_ns": 7326309,
-      "clear_ns": 8235182
+      "wall_ns": 15248892,
+      "select_ns": 6686466,
+      "clear_ns": 8562426
      },
      "before": {
-      "wall_ns": 26366389,
-      "select_ns": 14891191,
-      "clear_ns": 11475198
+      "wall_ns": 26552713,
+      "select_ns": 14042846,
+      "clear_ns": 12509867
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 26078733,
-      "select_ns": 14139639,
-      "clear_ns": 11939094
+      "wall_ns": 25940828,
+      "select_ns": 13777273,
+      "clear_ns": 12163555
      },
      "after": {
-      "wall_ns": 16216602,
-      "select_ns": 7849144,
-      "clear_ns": 8367458
+      "wall_ns": 16124256,
+      "select_ns": 7615278,
+      "clear_ns": 8508978
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 14912905,
-      "select_ns": 6916150,
-      "clear_ns": 7996755
+      "wall_ns": 16283984,
+      "select_ns": 7875779,
+      "clear_ns": 8408205
      },
      "before": {
-      "wall_ns": 25889278,
-      "select_ns": 13874822,
-      "clear_ns": 12014456
+      "wall_ns": 26059491,
+      "select_ns": 14821220,
+      "clear_ns": 11238271
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 26197391,
-      "select_ns": 14616006,
-      "clear_ns": 11581385
+      "wall_ns": 24720191,
+      "select_ns": 13177179,
+      "clear_ns": 11543012
      },
      "after": {
-      "wall_ns": 16031201,
-      "select_ns": 7602896,
-      "clear_ns": 8428305
+      "wall_ns": 16419151,
+      "select_ns": 7929816,
+      "clear_ns": 8489335
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 15481022,
-      "select_ns": 7167134,
-      "clear_ns": 8313888
+      "wall_ns": 15985404,
+      "select_ns": 7095379,
+      "clear_ns": 8890025
      },
      "before": {
-      "wall_ns": 26096564,
-      "select_ns": 13851803,
-      "clear_ns": 12244761
+      "wall_ns": 26209133,
+      "select_ns": 14194978,
+      "clear_ns": 12014155
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 26716082,
-      "select_ns": 14327447,
-      "clear_ns": 12388635
+      "wall_ns": 25380253,
+      "select_ns": 13403221,
+      "clear_ns": 11977032
      },
      "after": {
-      "wall_ns": 15493890,
-      "select_ns": 7420846,
-      "clear_ns": 8073044
+      "wall_ns": 16051428,
+      "select_ns": 7694210,
+      "clear_ns": 8357218
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 14666627,
-      "select_ns": 7244735,
-      "clear_ns": 7421892
+      "wall_ns": 15508905,
+      "select_ns": 7436391,
+      "clear_ns": 8072514
      },
      "before": {
-      "wall_ns": 26050721,
-      "select_ns": 14049007,
-      "clear_ns": 12001714
+      "wall_ns": 26328889,
+      "select_ns": 14582969,
+      "clear_ns": 11745920
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 25245576,
-      "select_ns": 13446507,
-      "clear_ns": 11799069
+      "wall_ns": 26081627,
+      "select_ns": 13665203,
+      "clear_ns": 12416424
      },
      "after": {
-      "wall_ns": 16396820,
-      "select_ns": 7376364,
-      "clear_ns": 9020456
+      "wall_ns": 15425361,
+      "select_ns": 7558105,
+      "clear_ns": 7867256
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 14546227,
-      "select_ns": 6823413,
-      "clear_ns": 7722814
+      "wall_ns": 14837130,
+      "select_ns": 6960927,
+      "clear_ns": 7876203
      },
      "before": {
-      "wall_ns": 25826160,
-      "select_ns": 13872542,
-      "clear_ns": 11953618
+      "wall_ns": 26555533,
+      "select_ns": 14157674,
+      "clear_ns": 12397859
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 25576087,
-      "select_ns": 13636296,
-      "clear_ns": 11939791
+      "wall_ns": 25873979,
+      "select_ns": 14159038,
+      "clear_ns": 11714941
      },
      "after": {
-      "wall_ns": 15721694,
-      "select_ns": 7050026,
-      "clear_ns": 8671668
+      "wall_ns": 15610299,
+      "select_ns": 7631785,
+      "clear_ns": 7978514
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 14406748,
-      "select_ns": 7186444,
-      "clear_ns": 7220304
+      "wall_ns": 17062177,
+      "select_ns": 8675197,
+      "clear_ns": 8386980
      },
      "before": {
-      "wall_ns": 26188097,
-      "select_ns": 14121685,
-      "clear_ns": 12066412
+      "wall_ns": 26438355,
+      "select_ns": 13778304,
+      "clear_ns": 12660051
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 26318879,
-      "select_ns": 13873473,
-      "clear_ns": 12445406
+      "wall_ns": 24964560,
+      "select_ns": 13496179,
+      "clear_ns": 11468381
      },
      "after": {
-      "wall_ns": 15951228,
-      "select_ns": 7600946,
-      "clear_ns": 8350282
+      "wall_ns": 15995632,
+      "select_ns": 7551557,
+      "clear_ns": 8444075
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 14922728,
-      "select_ns": 6995546,
-      "clear_ns": 7927182
+      "wall_ns": 15562848,
+      "select_ns": 7146581,
+      "clear_ns": 8416267
      },
      "before": {
-      "wall_ns": 25999078,
-      "select_ns": 13741112,
-      "clear_ns": 12257966
+      "wall_ns": 26192448,
+      "select_ns": 14082366,
+      "clear_ns": 12110082
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 26398848,
-      "select_ns": 13815181,
-      "clear_ns": 12583667
+      "wall_ns": 25036838,
+      "select_ns": 13663289,
+      "clear_ns": 11373549
      },
      "after": {
-      "wall_ns": 15680036,
-      "select_ns": 7486338,
-      "clear_ns": 8193698
+      "wall_ns": 15552905,
+      "select_ns": 7233739,
+      "clear_ns": 8319166
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 14667363,
-      "select_ns": 6870003,
-      "clear_ns": 7797360
+      "wall_ns": 15571925,
+      "select_ns": 7457917,
+      "clear_ns": 8114008
      },
      "before": {
-      "wall_ns": 26300387,
-      "select_ns": 13777446,
-      "clear_ns": 12522941
+      "wall_ns": 26938410,
+      "select_ns": 14183158,
+      "clear_ns": 12755252
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 25932105,
-      "select_ns": 14225944,
-      "clear_ns": 11706161
+      "wall_ns": 26405195,
+      "select_ns": 14104143,
+      "clear_ns": 12301052
      },
      "after": {
-      "wall_ns": 15503288,
-      "select_ns": 7467258,
-      "clear_ns": 8036030
+      "wall_ns": 15928863,
+      "select_ns": 7208310,
+      "clear_ns": 8720553
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 14983133,
-      "select_ns": 6965899,
-      "clear_ns": 8017234
+      "wall_ns": 15951526,
+      "select_ns": 7308926,
+      "clear_ns": 8642600
      },
      "before": {
-      "wall_ns": 25390691,
-      "select_ns": 13379850,
-      "clear_ns": 12010841
+      "wall_ns": 26055472,
+      "select_ns": 13935445,
+      "clear_ns": 12120027
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 25994140,
-      "select_ns": 13947549,
-      "clear_ns": 12046591
+      "wall_ns": 26472048,
+      "select_ns": 14392304,
+      "clear_ns": 12079744
      },
      "after": {
-      "wall_ns": 15693323,
-      "select_ns": 7543633,
-      "clear_ns": 8149690
+      "wall_ns": 15753927,
+      "select_ns": 7685233,
+      "clear_ns": 8068694
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 15552896,
-      "select_ns": 6804197,
-      "clear_ns": 8748699
+      "wall_ns": 15460037,
+      "select_ns": 7137520,
+      "clear_ns": 8322517
      },
      "before": {
-      "wall_ns": 26211963,
-      "select_ns": 13972692,
-      "clear_ns": 12239271
+      "wall_ns": 26969805,
+      "select_ns": 14480863,
+      "clear_ns": 12488942
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 25805220,
-      "select_ns": 13922393,
-      "clear_ns": 11882827
+      "wall_ns": 26270798,
+      "select_ns": 13677997,
+      "clear_ns": 12592801
      },
      "after": {
-      "wall_ns": 16184077,
-      "select_ns": 8169158,
-      "clear_ns": 8014919
+      "wall_ns": 16024948,
+      "select_ns": 7674963,
+      "clear_ns": 8349985
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 14965740,
-      "select_ns": 7237315,
-      "clear_ns": 7728425
+      "wall_ns": 16222030,
+      "select_ns": 7564768,
+      "clear_ns": 8657262
      },
      "before": {
-      "wall_ns": 25852980,
-      "select_ns": 13940941,
-      "clear_ns": 11912039
+      "wall_ns": 25442152,
+      "select_ns": 13664195,
+      "clear_ns": 11777957
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 26184425,
-      "select_ns": 14182880,
-      "clear_ns": 12001545
+      "wall_ns": 26445057,
+      "select_ns": 13694233,
+      "clear_ns": 12750824
      },
      "after": {
-      "wall_ns": 16004008,
-      "select_ns": 7275522,
-      "clear_ns": 8728486
+      "wall_ns": 16400340,
+      "select_ns": 7812891,
+      "clear_ns": 8587449
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 14575202,
-      "select_ns": 6869868,
-      "clear_ns": 7705334
+      "wall_ns": 15856260,
+      "select_ns": 7384979,
+      "clear_ns": 8471281
      },
      "before": {
-      "wall_ns": 25308874,
-      "select_ns": 13425827,
-      "clear_ns": 11883047
+      "wall_ns": 25960621,
+      "select_ns": 13887795,
+      "clear_ns": 12072826
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 25799158,
-      "select_ns": 13850040,
-      "clear_ns": 11949118
+      "wall_ns": 25651968,
+      "select_ns": 13947112,
+      "clear_ns": 11704856
      },
      "after": {
-      "wall_ns": 14716175,
-      "select_ns": 7047891,
-      "clear_ns": 7668284
+      "wall_ns": 16872012,
+      "select_ns": 8104274,
+      "clear_ns": 8767738
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 15022634,
-      "select_ns": 6802173,
-      "clear_ns": 8220461
+      "wall_ns": 15825297,
+      "select_ns": 7052223,
+      "clear_ns": 8773074
      },
      "before": {
-      "wall_ns": 26629562,
-      "select_ns": 14746929,
-      "clear_ns": 11882633
+      "wall_ns": 26668029,
+      "select_ns": 13844976,
+      "clear_ns": 12823053
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 25469246,
-      "select_ns": 13001751,
-      "clear_ns": 12467495
+      "wall_ns": 26368900,
+      "select_ns": 14177601,
+      "clear_ns": 12191299
      },
      "after": {
-      "wall_ns": 15897837,
-      "select_ns": 7722953,
-      "clear_ns": 8174884
+      "wall_ns": 16074171,
+      "select_ns": 7155379,
+      "clear_ns": 8918792
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 14951067,
-      "select_ns": 7063421,
-      "clear_ns": 7887646
+      "wall_ns": 15066855,
+      "select_ns": 6718793,
+      "clear_ns": 8348062
      },
      "before": {
-      "wall_ns": 26378419,
-      "select_ns": 14916207,
-      "clear_ns": 11462212
+      "wall_ns": 26736703,
+      "select_ns": 14286239,
+      "clear_ns": 12450464
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 26304629,
-      "select_ns": 13932597,
-      "clear_ns": 12372032
+      "wall_ns": 25773328,
+      "select_ns": 14130874,
+      "clear_ns": 11642454
      },
      "after": {
-      "wall_ns": 15420409,
-      "select_ns": 7451519,
-      "clear_ns": 7968890
+      "wall_ns": 15883166,
+      "select_ns": 7679421,
+      "clear_ns": 8203745
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 14905331,
-      "select_ns": 6968470,
-      "clear_ns": 7936861
+      "wall_ns": 15930055,
+      "select_ns": 7423543,
+      "clear_ns": 8506512
      },
      "before": {
-      "wall_ns": 28100445,
-      "select_ns": 15336740,
-      "clear_ns": 12763705
+      "wall_ns": 26744294,
+      "select_ns": 15103676,
+      "clear_ns": 11640618
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 27252911,
-      "select_ns": 14863109,
-      "clear_ns": 12389802
+      "wall_ns": 25833947,
+      "select_ns": 13842156,
+      "clear_ns": 11991791
      },
      "after": {
-      "wall_ns": 15465685,
-      "select_ns": 7208124,
-      "clear_ns": 8257561
+      "wall_ns": 15303021,
+      "select_ns": 7664343,
+      "clear_ns": 7638678
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 16008868,
-      "select_ns": 7394779,
-      "clear_ns": 8614089
+      "wall_ns": 15703271,
+      "select_ns": 7376442,
+      "clear_ns": 8326829
      },
      "before": {
-      "wall_ns": 25793244,
-      "select_ns": 13408582,
-      "clear_ns": 12384662
+      "wall_ns": 27076415,
+      "select_ns": 14862834,
+      "clear_ns": 12213581
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 24669076,
-      "select_ns": 12702184,
-      "clear_ns": 11966892
+      "wall_ns": 25140796,
+      "select_ns": 13848739,
+      "clear_ns": 11292057
      },
      "after": {
-      "wall_ns": 15425208,
-      "select_ns": 7100030,
-      "clear_ns": 8325178
+      "wall_ns": 16100352,
+      "select_ns": 7587045,
+      "clear_ns": 8513307
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 15027353,
-      "select_ns": 7006392,
-      "clear_ns": 8020961
+      "wall_ns": 14878468,
+      "select_ns": 6671472,
+      "clear_ns": 8206996
      },
      "before": {
-      "wall_ns": 26740424,
-      "select_ns": 14643571,
-      "clear_ns": 12096853
+      "wall_ns": 26367899,
+      "select_ns": 14264439,
+      "clear_ns": 12103460
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 26117848,
-      "select_ns": 13851701,
-      "clear_ns": 12266147
+      "wall_ns": 26879549,
+      "select_ns": 14603828,
+      "clear_ns": 12275721
      },
      "after": {
-      "wall_ns": 15868781,
-      "select_ns": 7139899,
-      "clear_ns": 8728882
+      "wall_ns": 15870822,
+      "select_ns": 7453114,
+      "clear_ns": 8417708
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 14814165,
-      "select_ns": 6790700,
-      "clear_ns": 8023465
+      "wall_ns": 15061611,
+      "select_ns": 6860736,
+      "clear_ns": 8200875
      },
      "before": {
-      "wall_ns": 26901276,
-      "select_ns": 14243590,
-      "clear_ns": 12657686
+      "wall_ns": 25905204,
+      "select_ns": 14047904,
+      "clear_ns": 11857300
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 25729807,
-      "select_ns": 13353668,
-      "clear_ns": 12376139
+      "wall_ns": 26062234,
+      "select_ns": 13430173,
+      "clear_ns": 12632061
      },
      "after": {
-      "wall_ns": 15211711,
-      "select_ns": 7454494,
-      "clear_ns": 7757217
+      "wall_ns": 15329121,
+      "select_ns": 7226950,
+      "clear_ns": 8102171
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 15027832,
-      "select_ns": 7097205,
-      "clear_ns": 7930627
+      "wall_ns": 15652285,
+      "select_ns": 7123427,
+      "clear_ns": 8528858
      },
      "before": {
-      "wall_ns": 25691203,
-      "select_ns": 13824826,
-      "clear_ns": 11866377
+      "wall_ns": 26912927,
+      "select_ns": 14391933,
+      "clear_ns": 12520994
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 25925386,
-      "select_ns": 13790153,
-      "clear_ns": 12135233
+      "wall_ns": 25363090,
+      "select_ns": 13419011,
+      "clear_ns": 11944079
      },
      "after": {
-      "wall_ns": 15420457,
-      "select_ns": 7332129,
-      "clear_ns": 8088328
+      "wall_ns": 15152478,
+      "select_ns": 7325605,
+      "clear_ns": 7826873
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 14415475,
-      "select_ns": 6502354,
-      "clear_ns": 7913121
+      "wall_ns": 15801244,
+      "select_ns": 7256867,
+      "clear_ns": 8544377
      },
      "before": {
-      "wall_ns": 26317015,
-      "select_ns": 14265367,
-      "clear_ns": 12051648
+      "wall_ns": 26658985,
+      "select_ns": 14561977,
+      "clear_ns": 12097008
      }
     },
     {
      "first": "before",
      "action": "select-clear",
      "before": {
-      "wall_ns": 25973253,
-      "select_ns": 14184243,
-      "clear_ns": 11789010
+      "wall_ns": 25404354,
+      "select_ns": 13396002,
+      "clear_ns": 12008352
      },
      "after": {
-      "wall_ns": 15891974,
-      "select_ns": 7260177,
-      "clear_ns": 8631797
+      "wall_ns": 16179083,
+      "select_ns": 7955360,
+      "clear_ns": 8223723
      }
     },
     {
      "first": "after",
      "action": "select-clear",
      "after": {
-      "wall_ns": 14917122,
-      "select_ns": 6958240,
-      "clear_ns": 7958882
+      "wall_ns": 14661163,
+      "select_ns": 6968606,
+      "clear_ns": 7692557
      },
      "before": {
-      "wall_ns": 26270156,
-      "select_ns": 14208600,
-      "clear_ns": 12061556
+      "wall_ns": 27488850,
+      "select_ns": 14599831,
+      "clear_ns": 12889019
      }
     }
    ]
@@ -4021,10 +4021,10 @@
   "bytes": 243560736
  },
  "after": {
-  "binary": "mise-blood",
-  "version": "mise-blood 0.1.0",
-  "sha256": "8bf00136b83026285293bc8a99748671b9ef6c8dde6c85fec4aeab45686fc6ba",
-  "bytes": 3696560
+  "binary": "miseblood",
+  "version": "miseblood 0.1.0",
+  "sha256": "6ae549e5daa6f5ffbd40ba48e43215dc58ed734e8479cad2f40dcb1ca506faae",
+  "bytes": 4089272
  },
  "bash": "5.2.21(1)-release"
 }

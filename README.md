@@ -15,56 +15,63 @@ using it in a project that depends on plugins, hooks or sandboxing.
 
 ## Performance against regular mise
 
-In a [benchmark build](https://github.com/spencer-life/mise-blood/commit/6515ac67b63bbcd78742be21e6f5d62afbc315c0)
-from before the command rename, **miseblood 0.1.0 had a lower median
-runtime than Rust mise 2026.12.19 in all 64 CLI cases**. For 63 cases the
-95% speedup interval was entirely above 1×. Each row shows the median
-elapsed time over 60 pairs of fresh processes. Speedup divides the two
-unrounded medians.
+On [this Linux build](https://github.com/spencer-life/mise-blood/commit/aa80964df5572cbc3e5235929e6960fc26782b04),
+**miseblood 0.1.0 had a lower median time in all 68 CLI comparisons**
+with Rust mise 2026.12.19. A simple task took 2.13 ms instead of
+12.26 ms. Checking this repository with Ruff and Taplo saved 15.22 ms.
+The gain was smaller when an external program did most of the work.
+
+Each row shows the median of 60 paired runs on WSL2 with warm filesystem
+caches. Speedup divides the unrounded mise time by the miseblood time.
+The paired 95% interval for each median speedup was above 1× in this run.
 
 | Operation | mise | miseblood | Speedup |
 | --- | ---: | ---: | ---: |
-| Start the CLI (`--version`) | 3.73 ms | 0.75 ms | 5.01× |
-| List 1,106 registry entries offline | 7.59 ms | 1.54 ms | 4.93× |
-| Find the active `node` executable | 5.59 ms | 1.04 ms | 5.36× |
-| Prepare `env --json` | 6.10 ms | 1.13 ms | 5.40× |
-| Read the project's `[tools]` table | 4.60 ms | 1.08 ms | 4.25× |
-| Edit an environment value on first use | 7.18 ms | 3.61 ms | 1.99× (inconclusive) |
-| Check four installed tools (`install --dry-run`) | 6.00 ms | 1.17 ms | 5.11× |
-| Run a stand-in for Node via `exec` | 6.50 ms | 1.53 ms | 4.24× |
-| List 500 tasks by name | 28.52 ms | 1.64 ms | 17.39× |
-| Run a simple shell task | 11.75 ms | 2.05 ms | 5.72× |
-| Run mise's eight-step benchmark chain | 63.34 ms | 7.95 ms | 7.97× |
-| Check this repo with Ruff and Taplo | 33.13 ms | 18.47 ms | 1.79× |
-| Process 20,000 JSON records as a task | 44.18 ms | 34.05 ms | 1.30× |
-| Process the same records via `exec` | 37.09 ms | 32.17 ms | 1.15× |
+| Start the CLI (`--version`) | 3.88 ms | 0.76 ms | 5.09× |
+| List 1,106 registry entries offline | 7.59 ms | 1.57 ms | 4.84× |
+| Inspect a project (`status --json`) | 6.53 ms | 2.23 ms | 2.93× |
+| Inspect a project with 100 locked tools | 11.44 ms | 3.58 ms | 3.20× |
+| List 100 active tool versions | 14.28 ms | 4.04 ms | 3.54× |
+| Find the active `node` executable | 5.60 ms | 1.07 ms | 5.25× |
+| Prepare `env --json` | 6.06 ms | 1.05 ms | 5.78× |
+| Read the project's `[tools]` table | 4.53 ms | 1.06 ms | 4.28× |
+| Edit an environment value on first use | 7.18 ms | 3.63 ms | 1.98× |
+| Check four installed tools (`install --dry-run`) | 6.05 ms | 1.22 ms | 4.95× |
+| Run a stand-in for Node via `exec` | 6.49 ms | 1.55 ms | 4.18× |
+| Launch a Node stand-in through a shim | 6.71 ms | 1.97 ms | 3.41× |
+| Install a local 10 KiB test archive | 43.89 ms | 5.08 ms | 8.63× |
+| List 500 tasks by name | 29.09 ms | 1.82 ms | 15.95× |
+| Run a simple shell task | 12.26 ms | 2.13 ms | 5.77× |
+| Run mise's eight-step benchmark chain | 64.78 ms | 8.16 ms | 7.94× |
+| Check this repo with Ruff and Taplo | 33.84 ms | 18.62 ms | 1.82× |
+| Process 20,000 JSON records as a task | 44.77 ms | 34.64 ms | 1.29× |
+| Process the same records via `exec` | 37.99 ms | 32.56 ms | 1.17× |
 
-- **Configuration writes were less consistent.** The first-use edit had a
-  lower median, but its 95th percentile rose from 7.73 to 17.43 ms. Its
-  95% speedup interval of 0.71–2.09× includes 1×. See the
-  [storage checks](bench/results/README.md#configuration-writes).
-- **Interactive use.** In [80 live Bash pairs](bench/results/linux-x86_64-wsl2/shell/summary.md),
-  changing projects and refreshing the prompt fell from 6.36 to 2.56 ms.
-  Staying in the same directory saved just 0.15 ms, from 1.715 to 1.563 ms.
+- **Interactive shells.** In [80 live Bash pairs](bench/results/linux-x86_64-wsl2/shell/summary.md),
+  changing projects and refreshing the prompt went from 6.47 to 2.63 ms.
+  Refreshing in the same project took 1.753 ms with mise and
+  1.668 ms with miseblood. Its 95% interval of 0.996–1.099× includes 1×,
+  so the difference is inconclusive.
+- **Configuration writes.** The first edit had a lower median, but the
+  95th percentile rose from 8.01 to 14.52 ms on WSL2 ext4.
+  See the [storage checks](bench/results/README.md#configuration-writes).
 - **Memory and CPU.** For `env --json`, median peak memory fell from
-  22.23 to 4.79 MiB and median CPU time from 7.03 to 1.07 ms. The
-  stripped executable is 3.53 MiB. The full mise release was 232.28 MiB,
-  or 184.19 MiB [after stripping symbols](bench/results/linux-x86_64-wsl2/stripped/summary.md).
+  22.78 to 5.14 MiB and median CPU time from 7.04 to 0.99 ms. The stripped
+  miseblood executable occupies 3.90 MiB. The Rust release occupies
+  232.28 MiB, or 184.19 MiB
+  [after stripping symbols](bench/results/linux-x86_64-wsl2/stripped/summary.md).
   The two CLIs have different feature sets.
-- **Local installs.** Verifying and installing a cached 10 KiB test archive
-  took 36.31 ms with mise and 4.93 ms with miseblood. Rust also created
-  aliases and a shim. Blood read the archive directly and recorded its
-  digest. This test excludes downloads.
+- **Installations.** The local test excludes downloads. Rust also created
+  aliases and a shim. Blood read the archive directly and recorded its digest.
 - **Work done by other programs.** Python alone took about 31 ms for the
-  JSON job. When a build or script takes most of the time, speeding up the
-  CLI has a smaller effect on total runtime.
+  JSON job. The `exec` comparison includes that processing time.
 
 The tests check outputs and side effects in isolated projects. Some operations
 differ in scope, including task validation and install bookkeeping. These
 numbers compare two builds on these inputs. They cannot tell us how much
 of the difference comes from the language.
 
-[All 64 results and resource measurements](bench/results/linux-x86_64-wsl2/summary.md)
+[All 68 results and resource measurements](bench/results/linux-x86_64-wsl2/summary.md)
 · [Raw samples, controls and reproduction steps](bench/results/README.md)
 · [Run the benchmarks](#reproduce-the-comparison)
 
@@ -82,7 +89,18 @@ python3 scripts/blood_cli.py build
 ```
 
 To use `miseblood` from other directories in this shell, run
-`export PATH="$PWD/build:$PATH"`. This leaves `mise` in place.
+`export PATH="$PWD/build:$PATH"`. For a persistent installation, copy the
+binary to an unused name on your existing PATH. For example, if
+`~/.local/bin` is on PATH, the following skips an existing installation.
+
+```sh
+mkdir -p "$HOME/.local/bin"
+cp --no-clobber build/miseblood "$HOME/.local/bin/miseblood"
+miseblood --version
+```
+
+Removing just that copy reverses the installation. The command `mise`,
+startup files and project configurations stay in place.
 
 For a standalone archive with a [quickstart](docs/binary.md), example project
 and license notices, run the following from this checkout. The binary needs
@@ -235,8 +253,9 @@ directly. Blood never retries failed work through Rust.
 
 The [benchmark suite](bench/README.md) measures startup, version selection,
 project environments, configuration and task execution. It includes a
-500-task project, the upstream mise fixture, a 20,000-record workload and
-this repository's real Ruff and Taplo checks. Each pair starts two fresh
+500-task project, a 100-tool lockfile, actual command shims, the upstream
+mise fixture, a 20,000-record workload and this repository's real Ruff and
+Taplo checks. Each pair starts two fresh
 processes and alternates which one goes first. The harness verifies outputs
 and side effects outside the timer.
 
@@ -249,8 +268,8 @@ python3 scripts/mise_project.py run benchmark
 ```
 
 Results go to a timestamped directory under `build/`. See the [measured
-builds and reproduction commands](bench/results/README.md) to repeat the
-shell timings, separate controls or individual workloads.
+builds and reproduction commands](bench/results/README.md) for the exact
+60-pair run, shell timings and separate controls.
 
 ## Development
 
