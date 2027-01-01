@@ -1,0 +1,36 @@
+namespace mbl
+
+test "shell accepts local selection flags and rejects ambiguous operations" {
+    let set = shell_request(["--offline", "node@24", "-j2", "go@1.26"])?
+    assert !set.unset && set.tools == ["node@24", "go@1.26"]
+    assert shell_request(["--all", "-u"])?.all
+    let invalid: Vec<Vec<str>> = [[], ["--unset"], ["--all", "-u", "node"], ["--flake"], ["--jobs", "x"]]
+    for args in invalid { assert (try shell_request(args)).is_err() }
+}
+
+test "shell unset-all uses only valid variable names and preserves hook state" {
+    provide { std.sys.Env.Test } {
+        for name in ["MISE_TOOL_VERSION", "MISE_INSTALL_VERSION", "MISE_VERSION", "MISE__VERSION",
+            "MISE_BAD[0]_VERSION", "MISE_FLAKE", "MISE_MY_TOOL_VERSION", "OTHER"] {
+            std.sys.Env.Test.set(name, "private")
+        }
+        std.sys.Env.Test.set_bytes("MISE_NODE_VERSION", [255u8])?
+        let text = unset_shell_tools(shell_request(["--unset", "--all"])?)?
+        assert text.lines().len() == 2
+        assert text.contains("unset MISE_NODE_VERSION\n") && text.contains("unset MISE_MY_TOOL_VERSION\n")
+        assert !text.contains("private")
+        assert unset_shell_tools(shell_request(["-u", "nodejs", "core:go"])?)? ==
+            "unset MISE_NODE_VERSION\nunset MISE_GO_VERSION\n"
+    }
+}
+
+test "activation never evals assignment output or substitutes a user argument into the hook" {
+    let binary = std.os.shell_quote("/tmp/example's @SESSION@ @BINARY@ $(false)")
+    for shell in ["bash", "zsh"] {
+        let code = prompt_script(shell, binary)
+        assert code.contains("exec $binary \"$$@\"")
+        assert !code.contains("eval \"$$__mb_lines\"")
+        assert code.contains("builtin export \"$$__mb_key=")
+        assert !code.contains("@OLD_KEYS@") && !code.contains("@SCALAR@")
+    }
+}

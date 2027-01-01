@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SHELLS = {"bash": ["/bin/bash", "--noprofile", "--norc"], "zsh": ["/bin/zsh", "-df"]}
 
 
-class ShellCompatibility(unittest.TestCase):
+class ShellFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         rust = shutil.which(os.getenv("MISE_ORIGINAL_BIN", "mise"))
@@ -90,6 +90,13 @@ class ShellCompatibility(unittest.TestCase):
         cmd = [*SHELLS[shell], "-c", "set -eu\n" + code, "fixture", *args]
         return self.invoke(cmd, env)
 
+    def dynamic_shells(self):
+        for shell, command in SHELLS.items():
+            if Path(command[0]).is_file():
+                yield shell
+
+
+class ShellCompatibility(ShellFixture):
     def round_trip(self, shell):
         old = self.env["PATH"]
         for position, original in (
@@ -211,11 +218,6 @@ class ShellCompatibility(unittest.TestCase):
         )
         self.assertEqual(result.stdout, changed)
         self.assertIn("PATH changed", result.stderr)
-
-    def dynamic_shells(self):
-        for shell, command in SHELLS.items():
-            if Path(command[0]).is_file():
-                yield shell
 
     def test_prompt_hooks_restore_state_across_projects(self):
         first = self.project / "first"

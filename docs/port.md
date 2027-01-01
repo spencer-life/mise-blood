@@ -121,6 +121,8 @@ Do not rely on it for projects whose correctness depends on those features.
   change directories. Leaving the project restores inherited values and
   preserves edits you made in the shell. `hook-env -s bash` and
   `hook-env -s zsh` print a one-time refresh.
+- In a dynamically activated Bash or Zsh, `shell node@24` selects an installed
+  tool for the session. `sh -u node` clears that override.
 - For the static alternative, `activate bash --shims` and `activate zsh --shims`
   add an existing shims directory to PATH. `deactivate` prints the commands to
   restore the session. The CLI leaves startup files alone.
@@ -210,6 +212,35 @@ eval "$("$mb" activate bash)"
 # Change to a trusted project, then leave it.
 eval "$("$mb" deactivate)"
 ```
+
+### Temporary tool selection
+
+Dynamic activation creates a `mise-blood` shell function if that name is free.
+It uses the absolute path of the activated binary. Run the following in that
+shell after installing a matching version of Node.
+
+```sh
+mise-blood shell node@26
+mise-blood current node
+node --version
+mise-blood sh -u node
+```
+
+`shell` only selects local, installed versions. It respects the profile used
+at activation, updates PATH immediately and keeps the override as you change
+directories. You can pass several selectors, for example
+`mise-blood shell node@26 go@1.26`. A failed selection leaves the previous
+session in place. Explicit `--unset` clears the named override, including one
+you set manually. `--unset --all` applies to all tool version overrides except
+the install hook variables. Use that form only if you intend to clear them.
+
+`mise-blood deactivate` restores session-owned overrides and leaves later
+manual edits intact. The executable invoked by its absolute path prints
+shell instructions instead of changing the caller. Preexisting aliases and
+functions are preserved. Sessions with those conflicts or with `--shims`
+activation do not have the new selection function.
+
+### Completion and prompt behavior
 
 To complete commands, flags and trusted task names, add the binary's
 directory to `PATH` for this session, then load the completion function.

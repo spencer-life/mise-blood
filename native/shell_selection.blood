@@ -1,0 +1,110 @@
+namespace mbl
+
+priv struct ShellRequest {
+    unset: bool = false,
+    all: bool = false,
+    tools: Vec<str> = [],
+}
+
+priv fn shell_request(args: Vec<str>) -> ShellRequest fails { Problem } {
+    let req = ShellRequest {}
+    let i: u64 = 0
+    while i < args.len() {
+        let word = args[i]
+        match word {
+            "--unset" | "-u" => req.unset = true
+            "--all" => req.all = true
+            "--offline" | "--quiet" | "-q" | "--raw" => {}
+            "--jobs" | "-j" => { let _ = numeric(option_value(args, mut i)?)? }
+            _ if word.starts_with("--jobs=") => { let _ = numeric(word[7..].clone())? }
+            _ if word.starts_with("-j") => { let _ = numeric(word[2..].clone())? }
+            _ if word.starts_with("-") => fail unsupported("shell option")
+            _ => req.tools.push(word.clone())
+        }
+        i += 1
+    }
+    if req.all && !req.tools.is_empty() { fail invalid("--all conflicts with tool names") }
+    if !req.all && (req.tools.is_empty() || req.tools.len() > 64) { fail invalid("expected 1 to 64 shell tool requests") }
+    req
+}
+
+// Like mise, --all clears manual overrides too. Inspect names alone, even
+// when the value is not UTF-8. Never remove the two installation hook keys.
+priv fn unset_shell_tools(req: ShellRequest) -> str needs { std.sys.Env } fails { Problem } {
+    let text = ""
+    if req.all {
+        for entry in std.sys.Env.vars_bytes() {
+            let key = entry.key.to_str() ?? continue
+            if key.len() <= 13 || !key.starts_with("MISE_") || !key.ends_with("_VERSION") ||
+                key == "MISE_TOOL_VERSION" || key == "MISE_INSTALL_VERSION" || !variable_name(key) { continue }
+            text.push("unset $key\n")
+        }
+    } else {
+        for spec in req.tools {
+            let (_, key) = mbl.tools.shell_selector(spec, true) ?? fail invalid("invalid shell tool name")
+            text.push("unset $key\n")
+        }
+    }
+    text
+}
+
+// Resolve the CLI request with its original lock owner. Then run the same
+// read-only activation checks using the *exported* version, which can differ
+// from a prefix or alias. Do not emit a partial batch if any check fails.
+priv fn export_shell_tools(req: ShellRequest, cli: Cli, path: str) -> str
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let project = shell_project(cli)?
+    let catalog = tool_catalog(project)?
+    let patch = std.sys.EnvPatch.new()
+    let expected: Map<str, str> = Map.new()
+    let text = ""
+    for spec in req.tools {
+        let (name, key) = mbl.tools.shell_selector(spec, false) ?? fail invalid("expected a short tool name and an installed version, such as node@24")
+        let scoped = catalog.clone()
+        if !mbl.tools.set_request(mut scoped, spec) { fail invalid("invalid shell tool request") }
+        let resolved = mbl.tools.resolve(scoped, false)?
+        let version = ""
+        for tool in resolved.selected {
+            if tool.name != name { continue }
+            if !shared_runtime(tool) && !mbl.tools.shell_ready(tool) { break }
+            if !release_label(tool.version) { break }
+            version = tool.version.clone()
+            break
+        }
+        if version.is_empty() { fail invalid("no usable local installation for $name. Shell selection never installs tools") }
+        patch = std.sys.EnvPatch.set(move patch, key, version) ?? fail invalid("invalid shell tool variable")
+        expected.insert(key.clone(), version.clone())
+        text.push("export $key=$version\n")
+    }
+    provide { std.sys.Env.Overlay(move patch) } {
+        let _ = shell_delta(cli, path, project, expected)?
+    }
+    text
+}
+
+priv fn select_shell_tools(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Stdio }
+    fails { Problem, std.sys.IoError } {
+    let req = shell_request(cli.rest) catch {
+        Problem { message } => {
+            std.sys.Stdio.eprintln("mise-blood: $message")
+            return 2
+        }
+    }
+    let shell = std.sys.Env.var("__MISE_BLOOD_SHELL") ?? ""
+    if shell != "bash" && shell != "zsh" {
+        fail invalid("mise-blood is not activated. Run 'mise-blood activate bash' or 'mise-blood activate zsh' and load its output first")
+    }
+    if cli.dir != "." || cli.global_only || cli.local_only || cli.no_config || cli.no_env {
+        fail invalid("shell requires the active directory and ordinary discovery")
+    }
+    if req.all && !req.unset { fail invalid("--all can only be used with --unset") }
+    if req.unset {
+        // Unsetting a stale override must also work after leaving the
+        // project, revoking trust, or deleting the selected installation.
+        output(unset_shell_tools(req)?)?
+    } else {
+        let path = shell_path()?
+        output(export_shell_tools(req, cli, path)?)?
+    }
+    0
+}

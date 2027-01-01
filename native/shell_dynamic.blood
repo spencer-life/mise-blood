@@ -60,10 +60,15 @@ priv struct ShellDelta {
     paths: Vec<str> = [],
 }
 
-priv fn shell_delta(cli: Cli, inherited: str) -> ShellDelta needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+priv fn shell_project(cli: Cli) -> Project needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let project = discover(cli)?
     check_policy(project)?
     for layer in settings_layers(project) { require_trust(project, layer.source)? }
+    project
+}
+
+priv fn shell_delta(cli: Cli, inherited: str, project: Project, expected: Map<str, str> = Map.new()) -> ShellDelta
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let settings = cli.clone()
     task_settings(mut settings, project)?
     let changes = if settings.no_env { Changes {} } else { project_env(project)? }
@@ -72,6 +77,12 @@ priv fn shell_delta(cli: Cli, inherited: str) -> ShellDelta needs { std.sys.Env,
     }
     let resolved = mbl.tools.resolve(tool_catalog(project)?)?
     runtime_paths(mut resolved, project, changes)?
+    for key in expected.keys_view() {
+        let value = expected.lookup(key) ?? ""
+        if !(resolved.selected.any { tool => tool.source == key && tool.version == value && mbl.tools.shell_ready(tool) }) {
+            fail invalid("conflicting or incomplete shell selection for $key")
+        }
+    }
     for entry in resolved.paths {
         if !mbl.shell.safe_path(entry) { fail invalid("unsafe tool PATH entry") }
     }
@@ -96,8 +107,7 @@ priv fn shell_delta(cli: Cli, inherited: str) -> ShellDelta needs { std.sys.Env,
     delta
 }
 
-priv fn dynamic_shell(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Problem, std.sys.IoError } {
-    let shell = shell_choice(cli)?
+priv fn shell_path() -> str needs { std.sys.Env } fails { Problem } {
     check_policy(Project { cwd: "", config_dir: "" })?
     for (key, _) in std.sys.Env.vars() {
         if key.starts_with("__MBL_") || key.starts_with("BASH_FUNC___mise_blood_") {
@@ -106,6 +116,12 @@ priv fn dynamic_shell(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.S
     }
     let path = std.sys.Env.var_non_empty("PATH") ?? fail invalid("missing shell PATH")
     if (path.split(":").any { entry => !mbl.shell.safe_path(entry) }) { fail invalid("unsafe shell PATH") }
+    path
+}
+
+priv fn dynamic_shell(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let shell = shell_choice(cli)?
+    let path = shell_path()?
     let exe = std.sys.Fs.read_link("/proc/self/exe")?
     if !mbl.shell.safe_path(exe) || exe.ends_with(" (deleted)") { fail invalid("invalid shell hook binary") }
     let absolute = std.os.shell_quote(exe)
@@ -121,7 +137,7 @@ priv fn dynamic_shell(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.S
         }
         output(prompt_script(shell, absolute))?
     } else {
-        let delta = shell_delta(cli, path)?
+        let delta = shell_delta(cli, path, shell_project(cli)?)?
         if cli.rest.contains("--_snapshot") {
             output(std.json.encode(delta))?
             return 0

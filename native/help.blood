@@ -20,6 +20,7 @@ Projects and shells
   env, exec                       Build an environment or run a program in it
   vars, set, unset                Read variables and edit the local environment
   activate, hook-env, deactivate  Refresh a Bash or Zsh environment
+  shell, sh                      Select installed tools for this session
   completion                      Print Bash or Zsh completion code
   doctor                          Diagnose shell, trust and tool problems
 
@@ -174,6 +175,16 @@ Replace the CLI with a program in the project environment. Arguments after
 Examples:
   mise-blood exec -- python -V
   mise-blood exec node@26 -- node --version
+"""
+        "shell" | "sh" => """
+shell TOOL@VERSION [TOOL@VERSION ...]
+shell --unset TOOL [TOOL ...]
+shell --unset --all
+
+In an activated Bash or Zsh session, run 'mise-blood shell node@24' to
+select an installed version until deactivation. Use 'mise-blood sh -u node'
+to follow project configuration again. --unset --all also clears manually
+exported tool selectors. This command never installs tools or edits files.
 """
         "activate" => """
 activate bash|zsh [--shims]

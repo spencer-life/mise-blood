@@ -5,7 +5,7 @@ namespace mbl
 priv const COMPLETE_COMMANDS: str = """
 activate backends backend backend-list b bin-paths completion completions config cfg toml
 current deactivate doctor dr env e exec x fmt help hook-env install i latest link ln
-list ls list-all list-remote ls-remote outdated registry run r search set settings tasks task
+list ls list-all list-remote ls-remote outdated registry run r search set settings shell sh tasks task
 tool trust untrust upgrade up unuse unset use vars version where which
 """
 
@@ -41,6 +41,7 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         "vars" => "--json --json-extended"
         "trust" => "--show --untrust"
         "activate" => "--shims"
+        "shell" | "sh" => "--unset -u --all --offline"
         "hook-env" => "--shell -s --shell-pid --force -f --quiet -q"
         "completion" | "completions" => "--no-config"
         "env" => "--json --paths --dotenv --shell -s"

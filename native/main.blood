@@ -64,6 +64,7 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
         return mbl.shell.run(args_for(cli))?
     }
     if cli.verb == "activate" || cli.verb == "hook-env" { return dynamic_shell(cli)? }
+    if cli.verb == "shell" || cli.verb == "sh" { return select_shell_tools(cli)? }
     let sub = cli.rest.get_cloned(0) ?? ""
     let selecting = cli.verb == "use" || cli.verb == "unuse"
     let reading_values = cli.verb == "vars" || (cli.verb == "set" && !(cli.rest.any { s => s.contains("=") }))
