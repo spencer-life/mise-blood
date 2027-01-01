@@ -1,0 +1,135 @@
+namespace mbl
+
+// A shell session is opt-in. The hook only reads files and installed tools;
+// it never starts a project command or spawns another copy of Rust mise.
+priv fn shell_choice(cli: Cli) -> str needs { std.sys.Env } fails { Problem } {
+    let name = ""
+    if cli.verb == "hook-env" {
+        let i: u64 = 0
+        while i < cli.rest.len() {
+            let flag = cli.rest[i]
+            if (flag == "-s" || flag == "--shell") && name.is_empty() {
+                name = option_value(cli.rest, mut i)?
+                if name.is_empty() { fail invalid("empty shell name") }
+            } else if flag.starts_with("--shell=") && name.is_empty() {
+                name = flag[8..].clone()
+                if name.is_empty() { fail invalid("empty shell name") }
+            } else if flag == "--shell-pid" {
+                if numeric(option_value(cli.rest, mut i)?)? == 0 { fail invalid("invalid shell PID") }
+            } else if flag != "--quiet" && flag != "-q" && flag != "-f" && flag != "--force" {
+                fail invalid("expected hook-env -s bash|zsh")
+            }
+            i += 1
+        }
+    } else {
+        if cli.rest.len() > 1 { fail invalid("expected ${cli.verb} bash|zsh") }
+        name = cli.rest.get_cloned(0) ?? ""
+        if !cli.rest.is_empty() && name.is_empty() { fail invalid("empty shell name") }
+    }
+    if name.is_empty() {
+        let current = std.sys.Env.var("SHELL") ?? ""
+        name = std.path.file_name(current) ?? ""
+    }
+    if name != "bash" && name != "zsh" { fail invalid("expected a Bash or Zsh shell") }
+    name
+}
+
+priv fn shell_key(key: str) -> bool {
+    if !variable_name(key) || key.starts_with("_") || key.len() > 128 { return false }
+    let upper = std.text.ascii_upper_str(key)
+    for prefix in ["MISE_", "BASH", "ZSH", "PROMPT", "HIST", "LD_", "DYLD_", "XDG_", "COMP_"] {
+        if upper.starts_with(prefix) { return false }
+    }
+    match upper {
+        "PATH" | "FPATH" | "CDPATH" | "MANPATH" | "HOME" | "SHELL" | "SHELLOPTS" |
+        "PWD" | "OLDPWD" | "IFS" | "ENV" | "OPTIND" | "OPTARG" | "GLOBIGNORE" |
+        "PS0" | "PS1" | "PS2" | "PS3" | "PS4" | "RPS1" | "RPS2" | "RPROMPT" |
+        "SHLVL" | "UID" | "EUID" | "GID" | "EGID" | "PPID" | "RANDOM" | "SECONDS" |
+        "LINENO" | "TMOUT" | "DIRSTACK" | "GROUPS" | "USER" | "LOGNAME" | "SUDO_USER" |
+        "PRECMD_FUNCTIONS" | "CHPWD_FUNCTIONS" | "STATUS" | "REPLY" | "ARGC" |
+        "ZDOTDIR" | "INPUTRC" | "MAIL" | "MAILCHECK" | "MAILPATH" | "TIMEFORMAT" |
+        "HOSTFILE" | "MODULE_PATH" | "PERIOD" | "FUNCNAME" | "ARGV" | "OPTERR" => false
+        _ => true
+    }
+}
+
+priv struct ShellDelta {
+    variables: Map<str, str> = Map.new(),
+    keys: Vec<str> = [],
+    paths: Vec<str> = [],
+}
+
+priv fn shell_delta(cli: Cli, inherited: str) -> ShellDelta needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let project = discover(cli)?
+    check_policy(project)?
+    for layer in settings_layers(project) { require_trust(project, layer.source)? }
+    let settings = cli.clone()
+    task_settings(mut settings, settings_layers(project))?
+    let changes = if settings.no_env { Changes {} } else { project_env(project)? }
+    if changes.set.contains("PATH") || changes.remove.contains("PATH") {
+        fail invalid("dynamic hooks require env._.path for PATH changes")
+    }
+    let resolved = mbl.tools.resolve(tool_catalog(project)?)?
+    runtime_paths(mut resolved, project, changes)?
+    for entry in resolved.paths {
+        if !mbl.shell.safe_path(entry) { fail invalid("unsafe tool PATH entry") }
+    }
+    activate(mut changes, resolved, project)?
+    let combined = changes.set.remove("PATH") ?? fail invalid("missing hook PATH")
+    let delta = ShellDelta { variables: changes.set.clone() }
+    if combined != inherited {
+        if !combined.ends_with(":$inherited") { fail invalid("unsupported hook PATH replacement") }
+        let prefix = combined[0..combined.len() - inherited.len() - 1].clone()
+        for entry in prefix.split(":") {
+            if !mbl.shell.safe_path(entry) { fail invalid("unsafe project PATH entry") }
+            if !delta.paths.contains(entry) { delta.paths.push(entry.clone()) }
+        }
+    }
+    for key in changes.remove.items_view() { delta.keys.push(key.clone()) }
+    for key in delta.variables.keys_view() { delta.keys.push(key.clone()) }
+    delta.keys.sort()
+    for key in delta.keys {
+        if !shell_key(key) { fail invalid("refusing a shell control or reserved environment variable") }
+    }
+    if delta.keys.len() > 512 || delta.paths.len() > 256 { fail invalid("hook environment too large") }
+    delta
+}
+
+priv fn dynamic_shell(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let shell = shell_choice(cli)?
+    check_policy(Project { cwd: "", config_dir: "" })?
+    for (key, _) in std.sys.Env.vars() {
+        if key.starts_with("__MBL_") || key.starts_with("BASH_FUNC___mise_blood_") {
+            fail invalid("exported shell state cannot be used for activation")
+        }
+    }
+    let path = std.sys.Env.var_non_empty("PATH") ?? fail invalid("missing shell PATH")
+    if (path.split(":").any { entry => !mbl.shell.safe_path(entry) }) { fail invalid("unsafe shell PATH") }
+    let exe = std.sys.Fs.read_link("/proc/self/exe")?
+    if !mbl.shell.safe_path(exe) || exe.ends_with(" (deleted)") { fail invalid("invalid shell hook binary") }
+    let absolute = std.os.shell_quote(exe)
+    // Explicit profiles must survive the next prompt. Inherited profiles
+    // still follow changes to the user's MISE_ENV between directory changes.
+    if !cli.profile.is_empty() && cli.profile != options(["activate"])?.profile {
+        absolute.push(" -E ")
+        absolute.push(std.os.shell_quote(cli.profile))
+    }
+    if cli.verb == "activate" {
+        if cli.dir != "." || cli.no_config || cli.no_env || cli.global_only || cli.local_only {
+            fail invalid("shell activation requires the current directory and ordinary discovery")
+        }
+        output(prompt_script(shell, absolute))?
+    } else {
+        let delta = shell_delta(cli, path)?
+        if cli.dir != "." {
+            absolute.push(" -C ")
+            absolute.push(std.os.shell_quote(cli.dir))
+        }
+        if cli.no_env { absolute.push(" --no-env") }
+        if cli.no_config { absolute.push(" --no-config") }
+        if cli.global_only { absolute.push(" --global") }
+        if cli.local_only { absolute.push(" --local") }
+        output(frame_script(shell, absolute, delta))?
+    }
+    0
+}

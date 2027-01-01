@@ -1,7 +1,7 @@
 namespace mbl
 
 priv const HELP: str = """
-mise-blood — task runner and environment manager
+mise-blood — manage tools, environments and tasks
 Usage: mise-blood [-C DIR] [-E ENV] [--no-config] <command> [arguments]
 
   tasks [ls] [--name-only | --json]      List available tasks
@@ -14,8 +14,9 @@ Usage: mise-blood [-C DIR] [-E ENV] [--no-config] <command> [arguments]
   run --timeout 30s TASK                 Limit the entire task graph
   env [--json]                            Print the configured environment
   exec [TOOL@VERSION ...] -- CMD [ARGS]  Run inside that environment
-  activate bash|zsh --shims               Print static user shim setup
-  deactivate bash|zsh                     Undo this session's shim setup
+  activate bash|zsh [--shims]             Set up shell hooks or static shims
+  hook-env -s bash|zsh                    Refresh the active environment
+  deactivate [bash|zsh]                   Restore the prior environment
   current | ls | bin-paths | which | where
                                          Inspect installed tools
   use [--pin] TOOL@X.Y.Z                 Pin an installed core version
@@ -39,6 +40,7 @@ priv struct Cli {
     rest: Vec<str> = [],
     quiet: bool = false,
     verbose: bool = false,
+    offline: bool = false,
     timeout: Option<str> = .None,
     timings: Option<bool> = .None,
     timings_set: bool = false,
@@ -168,7 +170,8 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
             }
             "--no-env" => c.no_env = true
             "--no-config" => c.no_config = true
-            "--no-color" | "--offline" | "--no-config-warnings" => {}
+            "--offline" => c.offline = true
+            "--no-color" | "--no-config-warnings" => {}
             "-g" | "--global" if c.verb.is_empty() || c.verb == "run" => c.global_only = true
             "--no-global" if c.verb == "run" => c.no_global_tasks = true
             "-l" | "--local" if c.verb.is_empty() => c.local_only = true

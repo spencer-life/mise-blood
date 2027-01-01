@@ -1,0 +1,134 @@
+namespace mbl
+
+// Registration is additive. Never replace a cd wrapper, a Rust mise
+// function or another tool's prompt hook.
+priv const BASH_REGISTER: str = r#"    local __mb_kind __mb_entry
+    case "$(builtin declare -p PROMPT_COMMAND 2>/dev/null || :)" in
+        '') __mb_kind=absent ;;
+        'declare -- PROMPT_COMMAND='*) __mb_kind=scalar ;;
+        'declare -a PROMPT_COMMAND='*|'declare -a PROMPT_COMMAND') __mb_kind=array ;;
+        *) builtin printf '%s\n' 'mise-blood: protected PROMPT_COMMAND' >&2; return 1 ;;
+    esac
+    for __mb_entry in "${PROMPT_COMMAND[@]}"; do
+        if builtin test "$__mb_entry" = __mise_blood_hook; then return 1; fi
+    done
+    builtin typeset -g __MBL_PROMPT_KIND="$__mb_kind"
+    PROMPT_COMMAND+=(__mise_blood_hook)
+"#
+
+priv const BASH_REMOVE: str = r#"        local __mb_index __mb_prior
+        case "$(builtin declare -p PROMPT_COMMAND 2>/dev/null || :)" in
+            'declare -a PROMPT_COMMAND='*)
+                for __mb_index in "${!PROMPT_COMMAND[@]}"; do
+                    if builtin test "${PROMPT_COMMAND[__mb_index]}" = __mise_blood_hook; then
+                        builtin unset -v 'PROMPT_COMMAND[__mb_index]'
+                    fi
+                done
+                if [[ "$__MBL_PROMPT_KIND" == absent && "${#PROMPT_COMMAND[@]}" == 0 ]]; then
+                    builtin unset -v PROMPT_COMMAND
+                elif [[ "$__MBL_PROMPT_KIND" == scalar && "${#PROMPT_COMMAND[@]}" == 1 && -n "${PROMPT_COMMAND[0]+x}" ]]; then
+                    __mb_prior="${PROMPT_COMMAND[0]}"
+                    builtin unset -v PROMPT_COMMAND
+                    PROMPT_COMMAND="$__mb_prior"
+                fi
+                ;;
+        esac
+        builtin unset -v __MBL_PROMPT_KIND
+"#
+
+priv const ZSH_REGISTER: str = r#"    local __mb_group __mb_entry __mb_pc=no __mb_cd=no
+    for __mb_group in precmd_functions chpwd_functions; do
+        case "$(builtin typeset -p -- "$__mb_group" 2>/dev/null || :)" in
+            '') ;;
+            'typeset -g -a '*|'typeset -g -aU '*|'typeset -g -Ua '*|'typeset -a '*|'typeset -aU '*|'typeset -Ua '*)
+                if [[ "$__mb_group" == precmd_functions ]]; then __mb_pc=yes; else __mb_cd=yes; fi ;;
+            *) builtin printf '%s\n' 'mise-blood: protected Zsh prompt hooks' >&2; return 1 ;;
+        esac
+    done
+    builtin typeset -ga precmd_functions chpwd_functions
+    for __mb_entry in "${precmd_functions[@]}" "${chpwd_functions[@]}"; do
+        if builtin test "$__mb_entry" = __mise_blood_hook; then return 1; fi
+    done
+    builtin typeset -g __MBL_PRECMD="$__mb_pc" __MBL_CHPWD="$__mb_cd"
+    precmd_functions+=(__mise_blood_hook)
+    chpwd_functions+=(__mise_blood_hook)
+"#
+
+priv const ZSH_REMOVE: str = r#"        if (( ${+precmd_functions} )); then
+            precmd_functions=("${(@)precmd_functions:#__mise_blood_hook}")
+            if [[ "$__MBL_PRECMD" == no && "${#precmd_functions}" == 0 ]]; then builtin unset -v precmd_functions; fi
+        fi
+        if (( ${+chpwd_functions} )); then
+            chpwd_functions=("${(@)chpwd_functions:#__mise_blood_hook}")
+            if [[ "$__MBL_CHPWD" == no && "${#chpwd_functions}" == 0 ]]; then builtin unset -v chpwd_functions; fi
+        fi
+        builtin unset -v __MBL_PRECMD __MBL_CHPWD
+"#
+
+priv const PROMPT: str = r#"if ! { @GUARD@; }; then
+    builtin printf '%s\n' 'mise-blood: expected Bash 5.1+ or Zsh' >&2
+    builtin false
+elif [[ "${__MBL_ACTIVE-}" == 'v1-@SHELL@' ]] && builtin typeset -f __mise_blood_hook >/dev/null 2>&1; then
+    \__mise_blood_hook
+elif [[ -n "${__MISE_BLOOD_SHIMS_BEFORE+x}${__MISE_BLOOD_SHIMS_AFTER+x}" ]] ||
+     builtin typeset -f __mise_blood_init >/dev/null 2>&1 ||
+     builtin typeset -f __mise_blood_hook >/dev/null 2>&1 ||
+     builtin typeset -f __mise_blood_remove >/dev/null 2>&1; then
+    builtin printf '%s\n' 'mise-blood: shell hook or shim state already exists' >&2
+    builtin false
+else
+function __mise_blood_init {
+    @LOCAL@
+    local __mb_key
+    for __mb_key in __MBL_ACTIVE __MBL_PROMPT_KIND __MBL_PRECMD __MBL_CHPWD; do
+        if builtin typeset -p -- "$__mb_key" >/dev/null 2>&1; then
+            builtin printf '%s\n' 'mise-blood: private shell state already exists' >&2
+            return 1
+        fi
+    done
+@REGISTER@
+    builtin typeset -g __MBL_ACTIVE=v1-@SHELL@
+    function __mise_blood_hook {
+        local __mb_previous=$?
+        @LOCAL@
+        local __mb_code
+        if [[ "${__MBL_FRAME-}" == 'v1-@SHELL@' ]]; then
+            builtin typeset -f __mise_blood_restore >/dev/null 2>&1 || return 1
+            \__mise_blood_restore || return 1
+        fi
+        if __mb_code="$(command @EXE@ hook-env -s @SHELL@)"; then
+            builtin eval "$__mb_code" || :
+        fi
+        return @STATUS@
+    }
+    function __mise_blood_remove {
+        @LOCAL@
+        if [[ "${__MBL_FRAME-}" == 'v1-@SHELL@' ]]; then
+            builtin typeset -f __mise_blood_restore >/dev/null 2>&1 || return 1
+            \__mise_blood_restore || return 1
+        fi
+@REMOVE@
+        builtin unset -v __MBL_ACTIVE
+        builtin unset -f __mise_blood_hook __mise_blood_remove
+    }
+    \__mise_blood_hook
+}
+if [[ -n "${BASH_VERSION-}" ]]; then builtin export -nf __mise_blood_init; fi
+if \__mise_blood_init; then
+    builtin unset -f __mise_blood_init
+else
+    builtin unset -f __mise_blood_init
+    builtin false
+fi
+fi
+"#
+
+priv fn prompt_script(shell: str, executable: str) -> str {
+    let bash = shell == "bash"
+    PROMPT.replace("@GUARD@", shell_guard(shell)).replace("@SHELL@", shell)
+        .replace("@REGISTER@", if bash { BASH_REGISTER } else { ZSH_REGISTER })
+        .replace("@REMOVE@", if bash { BASH_REMOVE } else { ZSH_REMOVE })
+        .replace("@LOCAL@", shell_local(shell))
+        .replace("@STATUS@", if bash { r"$__mb_previous" } else { "0" })
+        .replace("@EXE@", executable)
+}

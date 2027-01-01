@@ -16,7 +16,7 @@ test "static shim roots respect environment precedence without filesystem access
     }
 }
 
-test "unknown shells and dynamic hook arguments never emit code" {
+test "static shim helper only accepts explicit shim and deactivation forms" {
     provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
         std.sys.Env.Test.set("PATH", "/usr/bin:/bin")
         std.sys.Env.Test.set("HOME", "/fixture/home")

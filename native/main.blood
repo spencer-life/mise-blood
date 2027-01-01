@@ -51,11 +51,15 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         output(HELP)?
         return 0
     }
-    if (cli.verb == "activate" && cli.rest.contains("--shims")) ||
-        (cli.verb == "deactivate" && !cli.rest.is_empty()) {
+    if cli.verb == "deactivate" {
+        if cli.rest.is_empty() { return mbl.shell.deactivation()? }
+        return mbl.shell.run(args_for(cli))?
+    }
+    if cli.verb == "activate" && cli.rest.contains("--shims") {
         check_policy(Project { cwd: "", config_dir: "" })?
         return mbl.shell.run(args_for(cli))?
     }
+    if cli.verb == "activate" || cli.verb == "hook-env" { return dynamic_shell(cli)? }
     let sub = cli.rest.get_cloned(0) ?? ""
     let selecting = cli.verb == "use" || cli.verb == "unuse"
     let reading_values = cli.verb == "vars" || (cli.verb == "set" && !(cli.rest.any { s => s.contains("=") }))
