@@ -1,5 +1,6 @@
 """Identity layout inventory and selection in isolated native roots."""
 
+import concurrent.futures
 import fcntl
 import json
 import subprocess
@@ -200,6 +201,37 @@ class Installs(unittest.TestCase):
         self.assertEqual(self.invoke("where", "node").strip(), first["dir"])
         for args in (("installs", "ls", "--json"), ("where", "node")):
             self.assertEqual(self.invoke(*args), self.invoke(*args, baseline=True))
+
+    def test_concurrent_choices_keep_the_selection_and_version_link_together(self):
+        self.install()
+        self.install(b"#!/bin/sh\nprintf second\n")
+        self.c.lock.unlink()
+        rows = self.installed()
+        before = {r["name"]: (Path(r["dir"]) / "bin/node").read_bytes() for r in rows}
+
+        def choose(index):
+            return subprocess.run(
+                [fixture.BINARY, "installs", "select", rows[index % 2]["name"]],
+                env=self.env,
+                cwd=self.project,
+                text=True,
+                capture_output=True,
+                timeout=8,
+            ).returncode
+
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            statuses = list(pool.map(choose, range(12)))
+        self.assertTrue(all(status in (0, 1) for status in statuses))
+        self.assertIn(0, statuses)
+        selected = [r for r in self.installed() if r["selected"]]
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(self.logical.resolve(), Path(selected[0]["dir"]))
+        self.assertEqual(self.invoke("where", "node").strip(), selected[0]["dir"])
+        self.assertFalse(list(self.installs.rglob(".choice-*")))
+        for row in rows:
+            self.assertEqual(
+                (Path(row["dir"]) / "bin/node").read_bytes(), before[row["name"]]
+            )
 
     def test_migration_preserves_old_path_and_files_with_locked_digest(self):
         self.install(legacy=True)

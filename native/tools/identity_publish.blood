@@ -60,14 +60,16 @@ priv fn publish_identity(item: IdentityEntry, stage: str, payload: str, legacy: 
     defer std.os.DirFd.close_quiet(move selections)
     let record = "${item.id}.toml"
     let choice = "${identity_id(unbound_identity(item.key))}.toml"
-    identity_file(names, slot, item.id)?
-    errdefer { let _ = try names.unlink_at(slot, 0) }
-    identity_file(bucket, record, identity_metadata(item, false))?
-    errdefer { let _ = try bucket.unlink_at(record, 0) }
-    identity_file(receipts, slot, identity_metadata(item, true))?
-    errdefer { let _ = try receipts.unlink_at(slot, 0) }
-    if item.view.selected { identity_file(selections, choice, identity_choice(item))? }
-    errdefer { if item.view.selected { let _ = try selections.unlink_at(choice, 0) } }
+    let allocation = identity_file(names, slot, item.id)?
+    errdefer { discard_identity_file(names, slot, allocation) }
+    let index = identity_file(bucket, record, identity_metadata(item, false))?
+    errdefer { discard_identity_file(bucket, record, index) }
+    let receipt = identity_file(receipts, slot, identity_metadata(item, true))?
+    errdefer { discard_identity_file(receipts, slot, receipt) }
+    let selection: Option<std.sys.Stat> = if item.view.selected {
+        .Some(identity_file(selections, choice, identity_choice(item))?)
+    } else { .None }
+    errdefer { if selection is .Some(st) { discard_identity_file(selections, choice, st) } }
     if legacy is .Some(snapshot) {
         // A self-link in the still-empty hash slot becomes the conventional
         // version link in one atomic Linux exchange. There is never a gap at
@@ -76,14 +78,22 @@ priv fn publish_identity(item: IdentityEntry, stage: str, payload: str, legacy: 
         if actual.file_id().is_none() || actual.file_id() != snapshot.file_id() ||
             snapshot != (std.sys.Fs.lstat(path) ?? fail bad_archive()) || running_in(path) { fail bad_archive() }
         std.os.symlinkat(item.view.dir, store, slot)?
-        errdefer { let _ = try store.unlink_at(slot, 0) }
-        identity_exchange(store, slot, links, version)?
+        let bridge = identity_stat(store, slot)?
+        if !(bridge.kind is .Symlink) { fail bad_archive() }
+        errdefer { discard_identity_file(store, slot, bridge) }
+        exchange_checked(store, slot, bridge, links, version, snapshot)?
     } else {
         let source = pinned_root(stage)?
         defer std.os.DirFd.close_quiet(move source)
         owned_dir(source)?
-        if link { std.os.symlinkat("../$slot", links, version)? }
-        errdefer { if link { let _ = try links.unlink_at(version, 0) } }
+        let alias: Option<std.sys.Stat> = .None
+        if link {
+            std.os.symlinkat("../$slot", links, version)?
+            let st = identity_stat(links, version)?
+            if !(st.kind is .Symlink) { fail bad_archive() }
+            alias = .Some(st)
+        }
+        errdefer { if alias is .Some(st) { discard_identity_file(links, version, st) } }
         move_slot(source, payload, store, slot)?
     }
 }
@@ -116,26 +126,38 @@ priv fn commit_identity_selection(dirs: Roots, expected: IdentityEntry)
     defer std.os.DirFd.close_quiet(move selections)
     let alias = "$root/$tool/$version"
     let exists = identity_link(root, alias, item)?
+    let old_link: Option<std.sys.Stat> = .None
+    if exists {
+        let st = identity_stat(links, version)?
+        if !(st.kind is .Symlink) || !identity_link(root, alias, item)? { fail bad_archive() }
+        old_link = .Some(st)
+    }
     let choice = "${identity_id(unbound_identity(item.key))}.toml"
     let replacing = !absent(identity_selection(root, item.key))
+    let old_choice: Option<std.sys.Stat> = .None
     if replacing {
         let previous = owned_regular(selections, choice, false)?
         defer std.os.close_quiet(move previous)
         let _ = selected_identity(root, item.key) ?? fail bad_archive()
+        old_choice = .Some(std.sys.stat_meta(previous.fstat()?))
     }
     let temp = ".choice-${std.os.current_pid()}"
-    identity_file(selections, temp, identity_choice(item))?
-    defer { let _ = try selections.unlink_at(temp, 0) }
+    let next = identity_file(selections, temp, identity_choice(item))?
+    errdefer { discard_identity_file(selections, temp, next) }
     std.os.symlinkat("../${item.view.name}", links, temp)?
-    defer { let _ = try links.unlink_at(temp, 0) }
-    if exists { identity_exchange(links, temp, links, version)? }
+    let bridge = identity_stat(links, temp)?
+    if !(bridge.kind is .Symlink) { fail bad_archive() }
+    errdefer { discard_identity_file(links, temp, bridge) }
+    if old_link is .Some(old) { exchange_checked(links, temp, bridge, links, version, old)? }
     else { move_slot(links, temp, links, version)? }
     errdefer {
-        if exists { let _ = try identity_exchange(links, temp, links, version) }
-        else { let _ = try links.unlink_at(version, 0) }
+        if old_link is .Some(old) { let _ = try exchange_checked(links, temp, old, links, version, bridge) }
+        else { discard_identity_file(links, version, bridge) }
     }
-    if replacing { identity_exchange(selections, temp, selections, choice)? }
+    if old_choice is .Some(old) { exchange_checked(selections, temp, next, selections, choice, old)? }
     else { move_slot(selections, temp, selections, choice)? }
+    if old_link is .Some(old) { discard_identity_file(links, temp, old) }
+    if old_choice is .Some(old) { discard_identity_file(selections, temp, old) }
 }
 
 pub fn select_identity(path: str, cwd: str, sources: Vec<str>, disabled: Vec<str>) -> str

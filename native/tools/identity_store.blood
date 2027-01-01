@@ -116,15 +116,37 @@ priv fn catalog_lock(meta: std.os.DirFd) -> std.os.Fd needs { std.os.Libc } fail
     lock
 }
 
-priv fn identity_file(dir: std.os.DirFd, name: str, text: str)
+priv fn identity_stat(dir: std.os.DirFd, name: str) -> std.sys.Stat
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let info = std.sys.stat_meta(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?)
+    if info.file_id().is_none() { fail bad_archive() }
+    info
+}
+
+priv fn identity_same_slot(dir: std.os.DirFd, name: str, prior: std.sys.Stat) -> bool needs { std.os.Libc } {
+    let current = identity_stat(dir, name) ?? return false
+    current.file_id() == prior.file_id() && current.mode == prior.mode && current.nlink == prior.nlink
+}
+
+priv fn discard_identity_file(dir: std.os.DirFd, name: str, prior: std.sys.Stat) needs { std.os.Libc } {
+    if !identity_same_slot(dir, name, prior) { return }
+    // A failed cleanup can leave a stale temporary file. Never retry against
+    // a replacement or undo a successfully committed selection.
+    dir.unlink_at(name, 0) catch { std.os.Errno { .. } => return }
+}
+
+priv fn identity_file(dir: std.os.DirFd, name: str, text: str) -> std.sys.Stat
     needs { std.os.Libc, Publish } fails { std.os.Errno } {
     let temp = ".miseblood-${std.os.current_pid()}.tmp"
     let fd = dir.open_at_bytes(temp, std.sys.open_flags(.CreateNew) | std.os.o_nofollow(), 0o600)?
-    errdefer { let _ = try dir.unlink_at(temp, 0) }
     defer std.os.close_quiet(move fd)
+    let info = std.sys.stat_meta(fd.fstat()?)
+    errdefer { discard_identity_file(dir, temp, info) }
     std.os.write_all(fd, text)?
     std.os.sync(fd)?
+    if !identity_same_slot(dir, temp, info) { fail bad_archive() }
     move_slot(dir, temp, dir, name)?
+    info
 }
 
 priv fn identity_exchange(source: std.os.DirFd, name: str, dest: std.os.DirFd, target: str)
@@ -136,6 +158,21 @@ priv fn identity_exchange(source: std.os.DirFd, name: str, dest: std.os.DirFd, t
             fail std.os.Errno { code: std.os.EIO }
         }
     }
+}
+
+// renameat2 can exchange objects of unlike types. Verify both sides of
+// the operation, even if a writer outside miseblood ignores the catalog
+// lock. Cleanup is restricted to the specific objects we inspected.
+priv fn exchange_checked(left: std.os.DirFd, a: str, before_a: std.sys.Stat,
+    right: std.os.DirFd, b: str, before_b: std.sys.Stat)
+    needs { std.os.Libc, Publish } fails { std.os.Errno } {
+    if !identity_same_slot(left, a, before_a) || !identity_same_slot(right, b, before_b) { fail bad_archive() }
+    identity_exchange(left, a, right, b)?
+    let source = identity_same_slot(left, a, before_b)
+    let target = identity_same_slot(right, b, before_a)
+    if source && target { return }
+    if source || target { identity_exchange(left, a, right, b)? }
+    fail std.os.Errno { code: std.os.EAGAIN }
 }
 
 test "labels retain the backend repository name in the Linux install layout" {
