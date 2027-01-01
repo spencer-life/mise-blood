@@ -1,0 +1,179 @@
+namespace mbl.tools
+
+test "nearer configuration replaces all inherited versions" {
+    let c = Catalog {}
+    assert is_empty(c)
+    asdf(mut c, "nodejs 20 22 # old\n\n golang 1.23\n", "/parent/.tool-versions")
+    load(mut c, toml.parse("[tools]\nnode = { version = \"26\" }\npython = [\"3.13\", \"3.12\"]")?, "/parent/app/mise.toml")
+    assert !is_empty(c)
+    assert c.requests.get("node")?.versions == ["26"]
+    assert c.requests.get("node")?.source == "/parent/app/mise.toml"
+    assert c.requests.get("python")?.versions == ["3.13", "3.12"]
+    assert c.requests.get("go")?.versions == ["1.23"]
+    assert set_request(mut c, "nodejs@24")
+    assert c.requests.get("node")?.versions == ["24"]
+    assert set_request(mut c, "npm:@scope/pkg@1.2.3")
+    assert c.requests.get("npm:@scope/pkg")?.versions == ["1.2.3"]
+}
+
+test "numeric prefixes compare versions numerically and skip prereleases" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MISE_DATA_DIR", "/data")
+        for v in ["24.9.9", "24.12.0", "24.13.0-rc.1", "25.0.1"] {
+            std.sys.Fs.make_dir_all("/data/installs/node/$v/bin")?
+        }
+        let c = Catalog {}
+        asdf(mut c, "node 24 25", "/src/.tool-versions")
+        let result = resolve(c)?
+        assert result.paths == ["/data/installs/node/24.12.0/bin", "/data/installs/node/25.0.1/bin"]
+        assert result.missing.is_empty()
+        assert result.unsupported.is_empty()
+        let .Some(selected) = named(result, "node@24.9")? else { assert false }
+        assert selected.version == "24.9.9"
+    }
+}
+
+test "a lock pins a missing install and never silently falls back" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
+        std.sys.Fs.make_dir_all("/tools/node/26.18.1/bin")?
+        std.sys.Fs.make_dir_all("/project")?
+        std.sys.write_text("/project/mise.lock", "[[tools.node]]\nversion = \"26.15.0\"\nbackend = \"core:node\"\nspecifiers = [\"26\"]\n")?
+        let c = Catalog {}
+        load(mut c, toml.parse("[tools]\nnode = \"26\"")?, "/project/mise.toml")
+        let missing = resolve(c)?
+        assert missing.paths.is_empty()
+        assert missing.missing == ["node@26.15.0"]
+        assert !missing.selected[0].installed
+        std.sys.Fs.make_dir_all("/tools/node/26.15.0/bin")?
+        let pinned = resolve(c)?
+        assert pinned.paths == ["/tools/node/26.15.0/bin"]
+        assert pinned.missing.is_empty()
+        assert set_request(mut c, "node@26.18")
+        assert resolve(c)?.paths == ["/tools/node/26.18.1/bin"]
+    }
+}
+
+test "explicit CLI requests take precedence over environment and files" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
+        std.sys.Env.Test.set("MISE_NODE_VERSION", "24")
+        let c = Catalog {}
+        asdf(mut c, "nodejs 20", "/src/.tool-versions")
+        assert resolve(c)?.missing == ["node@24"]
+        assert set_request(mut c, "node@26")
+        assert resolve(c)?.missing == ["node@26"]
+        std.sys.Env.Test.set("MISE_DISABLE_TOOLS", "python,node")
+        assert resolve(c)?.selected.is_empty()
+    }
+}
+
+test "unfinished installations and traversal strings cannot enter PATH" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
+        std.sys.Env.Test.set("MISE_STATE_DIR", "/state")
+        std.sys.Fs.make_dir_all("/tools/node/24.0.0/bin")?
+        std.sys.Fs.make_dir_all("/state/incomplete-installs/node/24.0.0")?
+        std.sys.write_text("/state/incomplete-installs/node/24.0.0/incomplete", "")?
+        let c = Catalog {}
+        assert set_request(mut c, "node@24.0.0")
+        assert !set_request(mut c, "../node@24")
+        let r = resolve(c)?
+        assert r.paths.is_empty()
+        assert r.missing == ["node@24.0.0"]
+        asdf(mut c, "node ../outside", "/src/.tool-versions")
+        let bad = resolve(c)?
+        assert bad.paths.is_empty()
+        assert !bad.unsupported.is_empty()
+    }
+}
+
+test "legacy backend selectors use the installed filtered bin directory" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/data")
+        let c = Catalog {}
+        assert folder("aqua:BurntSushi/ripgrep") == "aqua-burnt-sushi-ripgrep"
+        assert folder("npm:@scope/tool") == "npm-scope-tool"
+        let path = "/data/mise/installs/aqua-astral-sh-ruff/0.16.10"
+        std.sys.Fs.make_dir_all("$path/.mise-bins")?
+        std.sys.Fs.make_dir_all("$path/bin")?
+        assert set_request(mut c, "aqua:astral-sh/ruff@0.16.10")
+        assert resolve(c)?.paths == ["$path/.mise-bins"]
+    }
+}
+
+test "listing differentiates inactive, active and missing installations" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
+        std.sys.Fs.make_dir_all("/tools/node/20.1.1/bin")?
+        std.sys.Fs.make_dir_all("/tools/node/22.1.1/bin")?
+        let c = Catalog {}
+        asdf(mut c, "node 22\npython 3.13.1", "/p/.tool-versions")
+        let r = resolve(c)?
+        let all = rows(r, ListOptions {})?
+        assert all.len() == 3
+        assert !listing(all[0]).active
+        assert listing(all[1]).active
+        assert !listing(all[2]).installed
+        assert rows(r, ListOptions { current: true })?.len() == 2
+        assert rows(r, ListOptions { missing: true })?.len() == 1
+        assert json_rows(all, false).starts_with("{")
+        assert json_rows(all, true).starts_with("[")
+    }
+}
+
+
+test "shell-only versions and nearer tool declarations have PATH priority" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
+        std.sys.Env.Test.set("MISE_NODEJS_VERSION", "24")
+        std.sys.Env.Test.set("MISE_INSTALL_VERSION", "ignored")
+        std.sys.Fs.make_dir_all("/tools/node/24.0.0/bin")?
+        std.sys.Fs.make_dir_all("/tools/python/3.13.0/bin")?
+        std.sys.Fs.make_dir_all("/tools/go/1.27.0/bin")?
+        let c = Catalog {}
+        asdf(mut c, "go 1.27", "/src/.tool-versions")
+        load(mut c, toml.parse("[tools]\npython = \"3.13\"")?, "/src/app/mise.toml")
+        let resolved = resolve(c)?
+        assert resolved.paths == ["/tools/node/24.0.0/bin", "/tools/python/3.13.0/bin", "/tools/go/1.27.0/bin"]
+        assert resolved.missing.is_empty()
+    }
+}
+
+test "invalid lock metadata and unsupported install layouts cannot select a tool" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
+        std.sys.Fs.make_dir_all("/tools/node/24.0.0/bin")?
+        std.sys.Fs.make_dir_all("/project")?
+        std.sys.write_text("/project/mise.lock", "[[tools.node]]\nbackend = \"core:node\"\n")?
+        let c = Catalog {}
+        load(mut c, toml.parse("[tools]\nnode = \"24\"")?, "/project/mise.toml")
+        assert (try resolve(c)).is_err()
+        std.sys.Env.Test.set("MISE_INSTALL_LAYOUT", "identity")
+        let unsupported = resolve(c)?
+        assert !unsupported.unsupported.is_empty()
+        assert unsupported.paths.is_empty()
+    }
+}
+
+
+test "a locked npm graph selects its own directory, never the plain sibling" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
+        std.sys.Fs.make_dir_all("/project")?
+        let digest = std.text.repeat("a", 64)
+        let lock = "[[tools.\"npm:prettier\"]]\nversion = \"3.7.1\"\nbackend = \"npm:prettier\"\n"
+        lock.push("aube = { digest = \"sha256:$digest\", path = \".mise/locks/npm-prettier/3.7.1\" }\n")
+        std.sys.write_text("/project/mise.lock", lock)?
+        let c = Catalog {}
+        load(mut c, toml.parse("[tools]\n\"npm:prettier\" = \"3.7.1\"")?, "/project/mise.toml")
+        std.sys.Fs.make_dir_all("/tools/npm-prettier/3.7.1/bin")?
+        let missing = resolve(c)?
+        assert missing.missing == ["npm:prettier@3.7.1"]
+        let path = "/tools/npm-prettier/3.7.1~aube~6c72a5fcba33ca22/bin"
+        std.sys.Fs.make_dir_all(path)?
+        let r = resolve(c)?
+        assert r.paths == [path]
+        assert r.selected[0].version == "3.7.1"
+    }
+}

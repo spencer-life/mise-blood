@@ -1,0 +1,116 @@
+namespace mbl
+
+priv fn executable(program: str, env: Changes, cwd: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Problem } {
+    if program.is_empty() || program.contains("\0") { fail invalid("invalid program name") }
+    if program.contains("/") {
+        return std.path.join(cwd, program)
+    }
+    for dir in std.path.split_paths(lookup(env, "PATH") ?? "") {
+        // Never add a new implicit current-directory search.
+        if dir.is_empty() { continue }
+        let file = std.path.join(std.path.join(cwd, dir), program)
+        if std.sys.which(file, .BinaryOnly) is .Some(path) { return path }
+    }
+    fail invalid("command not found: $program")
+}
+
+priv fn selected_env(changes: Changes) -> std.sys.EnvMap needs { std.sys.Env } fails { Problem } {
+    let patch = std.sys.EnvPatch.new()
+    for name in changes.remove.items_view() {
+        patch = std.sys.EnvPatch.unset(move patch, name)
+    }
+    for key in changes.set.keys_view() {
+        let .Some(value) = changes.set.get_view(key) else { continue }
+        patch = std.sys.EnvPatch.set(move patch, key, value) ?? fail invalid("invalid child environment")
+    }
+    std.sys.EnvMap.apply(std.sys.Env.snapshot(), patch)
+}
+
+priv fn run_external(argv: Vec<str>, changes: Changes, cwd: str) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Stdio
+} fails { Problem, std.sys.IoError } {
+    if argv.is_empty() { fail invalid("exec expects -- and a command") }
+    let path = executable(argv[0], changes, cwd) catch {
+        Problem { message, .. } => {
+            std.sys.Stdio.eprintln("mise-blood: $message")
+            return 127
+        }
+    }
+    if cwd == std.path.resolve(".")? {
+        let selected = selected_env(changes)?
+        std.sys.exec_replace(path, argv, selected) catch {
+            std.os.Errno { code } => {
+                std.sys.Stdio.eprintln("mise-blood: cannot execute $path")
+                return if code == std.os.ENOENT { 127 } else { 126 }
+            }
+        }
+        return 126
+    }
+    let cmd = std.sys.command(path)
+    cmd.args = argv.slice(1, argv.len())
+    cmd.cwd = cwd.clone()
+    cmd.env = .Some(child_env(changes))
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+    })?
+    let exit = std.sys.IoChild.close_exit(move child)?
+    match exit {
+        .Code(status) => status
+        .Signal(number) => 128 + number
+        .Unknown => 1
+    }
+}
+
+priv fn with_environment(p: Project, cli: Cli) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio
+} fails { Problem, std.sys.IoError } {
+    let catalog = tool_catalog(p)?
+    let argv: Vec<str> = []
+    if cli.verb == "exec" {
+        let i: u64 = 0
+        while i < cli.rest.len() && cli.rest[i] != "--" {
+            if cli.rest[i].starts_with("-") { fail unsupported("exec ${cli.rest[i]}") }
+            i += 1
+        }
+        let start = if i == cli.rest.len() { 0 } else { i + 1 }
+        if start != 0 { request_tools(mut catalog, cli.rest.slice(0, i))? }
+        argv = cli.rest.slice(start, cli.rest.len())
+    }
+    let resolved = mbl.tools.resolve(catalog)?
+    if cli.verb != "env" && cli.verb != "exec" {
+        let args = cli.rest.clone()
+        args.insert(0, cli.verb.clone()) ?? return 2
+        return mbl.tools.query(resolved, args)?
+    }
+    let changes = project_env(p)?
+    activate(mut changes, resolved)?
+    if cli.verb == "env" {
+        print_env(changes, cli.rest, resolved)?
+        return 0
+    }
+    run_external(argv, changes, p.cwd)?
+}
+
+/// Only explicitly opted-in invocations may enter another implementation.
+/// This replaces the process, preserving the original arguments and status.
+priv fn upstream(args: Vec<str>, path: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.ProcSys, std.sys.Stdio } {
+    if !std.path.is_abs(path) || path.contains("\0") {
+        std.sys.Stdio.eprintln("mise-blood: set MISE_BLOOD_FALLBACK to the absolute path of the Rust mise executable")
+        return 2
+    }
+    let same = (std.path.resolve(path) ?? "") == (std.path.resolve("/proc/self/exe") ?? "")
+    if same || std.sys.Env.var("MISE_BLOOD_DELEGATED").is_some() {
+        std.sys.Stdio.eprintln("mise-blood: refusing recursive upstream invocation")
+        return 2
+    }
+    let argv = args.clone()
+    argv.insert(0, path.clone()) ?? return 2
+    let env = std.sys.EnvMap.set(std.sys.Env.snapshot(), "MISE_BLOOD_DELEGATED", "1") ?? return 2
+    std.sys.exec_replace(path, argv, env) catch {
+        std.os.Errno { .. } => {
+            std.sys.Stdio.eprintln("mise-blood: cannot launch upstream binary")
+            return 126
+        }
+    }
+    126
+}

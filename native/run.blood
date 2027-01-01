@@ -1,0 +1,143 @@
+namespace mbl
+
+priv fn timeout_ns(s: str) -> u64 fails { Problem } {
+    if s.is_empty() { return 0 }
+    let i: u64 = 0
+    while i < s.len() && std.text.is_ascii_digit(s.byte(i)) { i += 1 }
+    let factor: u64 = match s[i..] {
+        "ms" => 1000000
+        "s" => 1000000000
+        "m" => 60000000000
+        "h" => 3600000000000
+        "d" => 86400000000000
+        _ => fail unsupported("timeout unit")
+    }
+    let count = numeric(s[0..i])?
+    if count == 0 || count > std.u64.MAX / factor { fail invalid("invalid timeout") }
+    count * factor
+}
+
+priv fn command_line(text: str, shell: str, args: Vec<str>, env: Changes, cwd: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let script = text.clone()
+    for arg in args {
+        script.push(" ")
+        script.push(std.os.shell_quote(arg))
+    }
+    if shell.is_empty() {
+        let command = std.sys.command("/bin/sh")
+        command.args = ["-c", script]
+        return command
+    }
+    if shell.contains("'") || shell.contains("\"") || shell.contains("\\") { fail unsupported("quoted shell flags") }
+    let words = std.text.split_whitespace(shell)
+    if words.is_empty() { fail invalid("empty shell") }
+    let cmd = std.sys.command(executable(words[0], env, cwd)?)
+    cmd.args = words.slice(1, words.len())
+    cmd.args.push(script)
+    cmd
+}
+
+priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catalog: mbl.tools.Catalog, resolved: mbl.tools.Resolved) -> mbl.runner.Job
+    needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, Problem } {
+    require_trust(p, t.source)?
+    if !t.blocked.is_empty() { fail unsupported(t.blocked) }
+    if !t.usage.is_empty() { fail unsupported("task usage specification") }
+    if (t.spec.get_bool("interactive") ?? false) || (t.spec.get_bool("raw") ?? false) {
+        fail unsupported("interactive terminal task")
+    }
+    let env = base.clone()
+    if !cli.skip_tools && t.spec.get("tools").is_some() {
+        let scoped = catalog.clone()
+        mbl.tools.load(mut scoped, t.spec, t.source)
+        request_tools(mut scoped, cli.tools)?
+        activate(mut env, mbl.tools.resolve(scoped)?)?
+    } else {
+        activate(mut env, resolved)?
+    }
+    if t.spec.get("env") is .Some(values) { apply_env(mut env, values, p, t.root)? }
+    let cwd = if !cli.task_dir.is_empty() { std.path.join(p.cwd, cli.task_dir) }
+        else if t.spec.get_str("dir") is .Some(path) { env_path(path, t.root, p.cwd, env)? }
+        else if t.global { p.cwd.clone() }
+        else { t.root.clone() }
+    if !(std.sys.Fs.stat(cwd)?.kind is .Dir) { fail invalid("invalid task directory: $cwd") }
+    let file = if t.file.is_empty() { t.source.clone() } else { t.file.clone() }
+    assign(mut env, "MISE_ORIGINAL_CWD", std.path.resolve(".")?)?
+    assign(mut env, "MISE_PROJECT_ROOT", t.root)?
+    assign(mut env, "MISE_TASK_NAME", t.name)?
+    assign(mut env, "MISE_TASK_FILE", file)?
+    assign(mut env, "MISE_TASK_DIR", std.path.parent(file) ?? t.root.clone())?
+    let job = mbl.runner.Job {
+        name: t.name.clone(), cwd: cwd.clone(),
+        quiet: t.spec.get_bool("quiet") ?? false, silent: t.spec.get_bool("silent") ?? false,
+        definitions: [t.source.clone()],
+    }
+    for path in t.sources { job.sources.push(render(path, t.root, p.cwd, env)?) }
+    for path in t.outputs { job.outputs.push(render(path, t.root, p.cwd, env)?) }
+    let timeout = timeout_ns(t.spec.get_str("timeout") ?? "")?
+    let shell = t.spec.get_str("shell") ?? ""
+    if !t.file.is_empty() {
+        if !t.run.is_empty() || !shell.is_empty() { fail unsupported("combined file and shell task") }
+        require_trust(p, file)?
+        if std.sys.which(file, .BinaryOnly).is_none() { fail invalid("task file is not executable: $file") }
+        if file != t.source { job.definitions.push(file.clone()) }
+        let cmd = std.sys.command(file)
+        cmd.args = call.args.clone()
+        job.commands.push(cmd)
+        job.display.push(file)
+    } else {
+        for i in 0..t.run.len() {
+            let text = render(t.run[i], t.root, p.cwd, env)?
+            let cmd = if i + 1 == t.run.len() {
+                command_line(text, shell, call.args, env, cwd)?
+            } else { command_line(text, shell, [], env, cwd)? }
+            job.commands.push(cmd)
+            job.display.push(t.run[i].clone())
+        }
+    }
+    for cmd in mut job.commands {
+        cmd.env = .Some(child_env(env))
+        cmd.cwd = cwd.clone()
+        cmd.stdout = .Inherit
+        cmd.stderr = .Inherit
+        cmd.timeout_ns = timeout
+    }
+    job
+}
+
+priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
+    std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.ProcSys,
+    std.sys.Signals, std.os.EpollSys, std.os.Libc, std.sys.Clock
+} fails { std.sys.IoError, Problem } {
+    if cli.output_mode != "" && cli.output_mode != "interleave" && cli.output_mode != "silent" {
+        fail unsupported("task output mode ${cli.output_mode}")
+    }
+    let plan = plan_tasks(b, requests(rest)?, cli.skip_deps)?
+    let base = project_env(p)?
+    let catalog = if cli.skip_tools { mbl.tools.Catalog {} } else { tool_catalog(p)? }
+    request_tools(mut catalog, cli.tools)?
+    let resolved = if cli.skip_tools && mbl.tools.is_empty(catalog) {
+        mbl.tools.Resolved {}
+    } else { mbl.tools.resolve(catalog)? }
+    let positions: Vec<u64> = Vec.filled(plan.calls.len(), 0)
+    let jobs: Vec<mbl.runner.Job> = []
+    // Prepare and validate every command before giving the scheduler any work.
+    // An unsupported feature or bad edge can never trigger a partial retry.
+    for index in plan.order {
+        let call = plan.calls[index]
+        let .Some(t) = b.tasks.get_view(call.name) else { fail invalid("unknown task: ${call.name}") }
+        let job = task_job(t, call, p, cli, base, catalog, resolved)?
+        for dep in call.deps { job.deps.push(positions[dep]) }
+        positions[index] = jobs.len()
+        jobs.push(job)
+    }
+    mbl.runner.run(jobs, mbl.runner.Options {
+        jobs: cli.jobs, quiet: cli.quiet, silent: cli.silent || cli.output_mode == "silent",
+        force: cli.force, dry_run: cli.dry, continue_on_error: cli.keep_going,
+    })
+}
+
+test "duration parsing rejects overflow without a trap" {
+    assert timeout_ns("5m")? == 300000000000
+    assert (try timeout_ns("18446744073709551615h")).is_err()
+    assert (try timeout_ns("1month")).is_err()
+}

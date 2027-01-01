@@ -1,0 +1,308 @@
+namespace mbl.tools
+
+priv struct Pin {
+    pub version: str,
+    pub backend: str,
+    pub specs: Vec<str>,
+    pub graph: str = "",
+    pub digest: str = "",
+}
+
+priv fn roots() -> Roots needs { std.sys.Env } {
+    let home = std.sys.home_dir() ?? ""
+    let base = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "$home/.local/share"
+    let data = std.sys.Env.var_non_empty("MISE_DATA_DIR") ?? "$base/mise"
+    let state = std.sys.state_dir() ?? "$home/.local/state"
+    let cache = std.sys.cache_dir() ?? "$home/.cache"
+    Roots {
+        installs: std.sys.Env.var_non_empty("MISE_INSTALLS_DIR") ?? "$data/installs",
+        state: std.sys.Env.var_non_empty("MISE_STATE_DIR") ?? "$state/mise",
+        cache: std.sys.Env.var_non_empty("MISE_CACHE_DIR") ?? "$cache/mise",
+    }
+}
+
+priv fn lock_path(source: str) -> str {
+    let parent = std.path.parent(source) ?? ""
+    let file = std.path.file_name(source) ?? ""
+    let name = std.text.strip_prefix(file, ".") ?? file.clone()
+    if name.starts_with("mise.") && name.ends_with(".toml") {
+        let lock = std.path.with_extension(name, "lock") ?? "mise.lock"
+        return std.path.join(parent, lock)
+    }
+    if parent.ends_with("/conf.d") {
+        return std.path.join(std.path.parent(parent) ?? parent.clone(), "mise.lock")
+    }
+    std.path.join(parent, "mise.lock")
+}
+
+priv fn read_toml(path: str) -> toml.Value needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, 16 * 1024 * 1024)?
+    let text = bytes.to_str() catch { std.Malformed { .. } => fail std.sys.io(.Invalid, path) }
+    toml.parse(text) catch { toml.Error { .. } => fail std.sys.io(.Invalid, path) }
+}
+
+// Parse each lockfile once per invocation and keep only resolution metadata.
+priv fn pins(path: str) -> Map<str, Vec<Pin>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let map: Map<str, Vec<Pin>> = Map.new()
+    if !std.sys.Fs.exists(path)? { return map }
+    let doc = read_toml(path)?
+    let .Some(table) = doc.get("tools") else { return map }
+    let .Table(entries) = table else { fail std.sys.io(.Invalid, path) }
+    for entry in entries {
+        let .Array(items) = entry.value else { fail std.sys.io(.Invalid, path) }
+        for item in items {
+            let .Some(v) = item.get_str("version") else { fail std.sys.io(.Invalid, path) }
+            let backend = item.get_str("backend") ?? ""
+            let specs: Vec<str> = []
+            if item.get_array("specifiers") is .Some(requested) {
+                for spec in requested {
+                    if spec is .Str(s) { specs.push(s.clone()) }
+                }
+            }
+            let pin = Pin { version: v, backend, specs }
+            for kind in ["aube", "uv"] {
+                if item.get_table(kind) is .Some(graph) {
+                    pin.graph = kind.clone()
+                    pin.digest = graph.get_str("digest") ?? ""
+                }
+            }
+            map.push_entry(unalias(entry.key), pin)
+        }
+    }
+    map
+}
+
+priv fn guess_backend(name: str) -> str {
+    match name {
+        "bun" | "deno" | "dotnet" | "elixir" | "erlang" | "go" | "java" |
+        "node" | "python" | "ruby" | "rust" | "swift" | "zig" => "core:$name",
+        _ => if name.contains(":") { name.clone() } else { "" },
+    }
+}
+
+priv fn installed_dir(path: str) -> bool needs { std.sys.Fs } {
+    let info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { .. } => return false
+    }
+    info.kind is .Dir
+}
+
+priv fn complete(dirs: Roots, dir: str, version: str) -> bool needs { std.sys.Fs } {
+    let marker = "$dir/$version/incomplete"
+    if std.sys.Fs.exists("${dirs.state}/incomplete-installs/$marker") ?? true { return false }
+    if !(std.sys.Fs.exists("${dirs.state}/incomplete-installs/.migrated") ?? false) {
+        if std.sys.Fs.exists("${dirs.cache}/$marker") ?? true { return false }
+    }
+    true
+}
+
+priv fn runtime_alias(path: str) -> bool needs { std.sys.Fs } {
+    let target = std.sys.Fs.read_link(path) ?? ""
+    target.starts_with("./")
+}
+
+priv fn unprefixed(s: str) -> str {
+    if s.len() > 1 && (s.starts_with("v") || s.starts_with("V")) && std.text.is_ascii_digit(s.byte(1)) {
+        return s[1..s.len()].clone()
+    }
+    s.clone()
+}
+
+priv fn compare_versions(a: str, b: str) -> Ordering {
+    let l = (try semver.Version.parse(unprefixed(a))).ok()
+    let r = (try semver.Version.parse(unprefixed(b))).ok()
+    if l is .Some(left) {
+        if r is .Some(right) {
+            let order = semver.Version.cmp_precedence(left, right)
+            if !(order is .Equal) { return order }
+        } else { return .Greater }
+    } else if r.is_some() { return .Less }
+    std.text.cmp(a, b)
+}
+
+priv fn matches(spec: str, version: str) -> bool {
+    if spec == version { return true }
+    let v = unprefixed(version)
+    let prefix = unprefixed(std.text.strip_prefix(spec, "prefix:") ?? spec.clone())
+    if spec == "latest" || prefix == "*" || v.starts_with("$prefix.") || v == prefix {
+        let parsed = semver.Version.parse(v) catch { semver.Error { .. } => return !v.contains("-") }
+        return !parsed.is_prerelease()
+    }
+    false
+}
+
+priv fn versions(dirs: Roots, name: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let list: Vec<str> = []
+    let dir = folder(name)
+    let path = "${dirs.installs}/$dir"
+    if !installed_dir(path) { return list }
+    for entry in std.sys.Fs.list(path)? {
+        if !valid_version(entry.name) { continue }
+        let full = "$path/${entry.name}"
+        if entry.kind is .Symlink {
+            if runtime_alias(full) || !installed_dir(full) { continue }
+        } else if !(entry.kind is .Dir) {
+            continue
+        }
+        if complete(dirs, dir, entry.name) { list.push(entry.name.clone()) }
+    }
+    list.sort_by { a, b => compare_versions(a, b) }
+    list
+}
+
+priv fn best(dirs: Roots, name: str, spec: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let candidates = versions(dirs, name)?
+    let selected = ""
+    for version in candidates {
+        if version == spec { return version.clone() }
+        if matches(spec, version) { selected = version.clone() }
+    }
+    selected
+}
+
+priv fn bin_dirs(path: str, backend: str) -> Vec<str> needs { std.sys.Fs } {
+    if installed_dir("$path/.mise-bins") { return ["$path/.mise-bins"] }
+    let paths: Vec<str> = []
+    if backend.starts_with("npm:") && installed_dir("$path/node_modules/.bin") {
+        paths.push("$path/node_modules/.bin")
+    }
+    if installed_dir("$path/bin") { paths.push("$path/bin") }
+    if paths.is_empty() && !backend.starts_with("core:") { paths.push(path.clone()) }
+    paths
+}
+
+// A lockfile can name several versions of one tool. Match the request that
+// produced the entry; a missing pinned install must never float to a newer one.
+priv fn select_pin(pins_for_tool: Vec<Pin>, spec: str) -> Option<Pin> {
+    for pin in pins_for_tool {
+        if pin.specs.contains(spec) || pin.version == spec { return .Some(pin.clone()) }
+    }
+    for pin in pins_for_tool {
+        if pin.specs.is_empty() && matches(spec, pin.version) { return .Some(pin.clone()) }
+    }
+    .None
+}
+
+priv fn resolve_version(
+    dirs: Roots, name: str, request: str, source: str, pinned: Option<Pin>, python: str = "",
+) -> Option<Version> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let backend = guess_backend(name)
+    let spec = request.clone()
+    if spec.starts_with("path:") {
+        let path = std.text.strip_prefix(spec, "path:") ?? ""
+        if path.is_empty() || (!std.path.is_abs(path) && !std.path.is_abs(source)) { return .None }
+        let absolute = std.path.normalize(std.path.join(std.path.parent(source) ?? "", path))
+        if absolute.contains(":") || absolute.contains("{{") { return .None }
+        let installed = installed_dir(absolute)
+        return .Some(Version {
+            name: name.clone(), version: "path:$absolute", requested: "path:$absolute",
+            source: source.clone(), backend: backend.clone(), install_path: absolute.clone(),
+            installed, bins: if installed { bin_dirs(absolute, backend) } else { [] },
+        })
+    }
+    let dir = folder(name)
+    let root = "${dirs.installs}/$dir"
+    let version = std.text.strip_prefix(spec, "prefix:") ?? spec.clone()
+    if !valid_version(version) || version.contains("{{") { return .None }
+    let label = ""
+    if pinned is .Some(pin) {
+        if !valid_version(pin.version) { return .None }
+        version = pin.version.clone()
+        let .Some(extra) = suffix(pin, dirs, python) else { return .None }
+        label = extra
+        if valid_name(pin.backend) { backend = pin.backend.clone() }
+    } else if version != "system" {
+        let candidate = "$root/$version"
+        if spec.starts_with("prefix:") || version == "latest" || !installed_dir(candidate) || runtime_alias(candidate) {
+            let installed = best(dirs, name, spec)?
+            if !installed.is_empty() { version = installed }
+        }
+    }
+    let path = "$root/$version$label"
+    let system = version == "system"
+    let installed = system || (installed_dir(path) && !runtime_alias(path) && complete(dirs, dir, "$version$label"))
+    let linked = installed && !system && (try std.sys.Fs.read_link(path)).is_ok()
+    let bins: Vec<str> = if installed && !system { bin_dirs(path, backend) } else { [] }
+    .Some(Version {
+        name: name.clone(), version, requested: spec, source: source.clone(), backend,
+        install_path: path, installed, bins, linked,
+    })
+}
+
+priv fn effective_requests(c: Catalog) -> Map<str, Request> needs { std.sys.Env } {
+    let out: Map<str, Request> = Map.new()
+    for name in c.requests.keys_view() {
+        let .Some(req) = c.requests.lookup(name) else { continue }
+        if req.cli { out.insert(name.clone(), req) }
+    }
+    for (key, value) in std.sys.Env.vars() {
+        if !key.starts_with("MISE_") || !key.ends_with("_VERSION") || key.len() <= 13 { continue }
+        if key == "MISE_INSTALL_VERSION" || key == "MISE_TOOL_VERSION" { continue }
+        let name = unalias(folder(key[5..key.len() - 8]))
+        if !valid_name(name) || out.contains(name) { continue }
+        let versions = std.text.split_whitespace(value)
+        if !versions.is_empty() { out.insert(name, Request { source: key.clone(), versions }) }
+    }
+    Map.union_with(move out, c.requests.clone()) { move override, move _declared => override }
+}
+
+pub fn resolve(c: Catalog) -> Resolved needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let dirs = roots()
+    let r = Resolved { roots: dirs.clone(), unsupported: c.unsupported.clone() }
+    let identity = if std.sys.Env.var("MISE_INSTALL_LAYOUT") is .Some(layout) {
+        layout == "identity"
+    } else { c.identity }
+    if identity {
+        r.unsupported.push("identity layout requires the original mise resolver")
+        return r
+    }
+    if !std.path.is_abs(dirs.installs) || dirs.installs.contains(":") {
+        r.unsupported.push("MISE_INSTALLS_DIR must be one absolute directory")
+        return r
+    }
+    let disabled = if std.sys.Env.var_non_empty("MISE_DISABLE_TOOLS") is .Some(value) {
+        value.split(",")
+    } else { c.disabled.clone() }
+    let locks: Map<str, Map<str, Vec<Pin>>> = Map.new()
+    let requests = effective_requests(c)
+    for key in requests.keys_view() {
+        if disabled.contains(key) { continue }
+        let .Some(req) = requests.lookup(key) else { continue }
+        let owner = c.requests.lookup(key) ?? req.clone()
+        let source = if owner.lock_owner.is_empty() { owner.source.clone() } else { owner.lock_owner.clone() }
+        let table: Vec<Pin> = []
+        let python = ""
+        if req.versions.is_empty() {
+            r.inactive.insert(key.clone(), req)
+            continue
+        }
+        if std.path.is_abs(source) {
+            let path = lock_path(source)
+            if !locks.contains(path) { locks.insert(path.clone(), pins(path)?) }
+            if locks.get_view(path) is .Some(lock) {
+                table = lock.lookup(key) ?? []
+                if (table.any { pin => pin.graph == "uv" }) {
+                    if requests.get_view("python") is .Some(py) {
+                        let spec = py.versions.get(0) ?? ""
+                        if select_pin(lock.lookup("python") ?? [], spec) is .Some(interpreter) {
+                            if interpreter.backend == "core:python" { python = interpreter.version.clone() }
+                        }
+                    }
+                }
+            }
+        }
+        for spec in req.versions {
+            let pinned = select_pin(table, spec)
+            let .Some(v) = resolve_version(dirs, key, spec, req.source, pinned, python)? else {
+                r.unsupported.push("unsupported version request for $key")
+                continue
+            }
+            if !v.installed { r.missing.push("$key@${v.version}") }
+            for path in v.bins {
+                if !r.paths.contains(path) { r.paths.push(path.clone()) }
+            }
+            r.selected.push(v)
+        }
+    }
+    r
+}

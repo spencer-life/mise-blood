@@ -37,7 +37,8 @@ priv fn numeric(s: str) -> u64 fails { Problem } {
     }
 }
 
-priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random } fails { Problem, std.sys.IoError } {
+priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random,
+    std.sys.Process, std.sys.ProcSys, std.sys.Signals, std.os.EpollSys, std.os.Libc, std.sys.Clock } fails { Problem, std.sys.IoError } {
     let cli = options(args)?
     if cli.verb == "version" {
         output("mise-blood 0.1.0 (mise 2026.12.19 compatibility target)\n")?
@@ -52,9 +53,24 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         show_sources(p, cli.rest)?
         return 0
     }
+    match cli.verb {
+        "env" | "exec" | "bin-paths" | "where" | "current" | "which" | "ls" | "list" | "tool" => {
+            return with_environment(p, cli)?
+        }
+        _ => {}
+    }
     let b = task_book(p, cli)?
-    if cli.verb != "tasks" { fail unsupported(cli.verb) }
-    if (cli.rest.get_cloned(0) ?? "") == "info" {
+    if cli.verb == "run" { return run_tasks(p, cli, b, cli.rest)? }
+    if cli.verb != "tasks" {
+        if !b.tasks.contains(canonical_name(b, cli.verb)) { fail unsupported(cli.verb) }
+        let rest = cli.rest.clone()
+        rest.insert(0, cli.verb.clone()) ?? return 2
+        return run_tasks(p, cli, b, rest)?
+    }
+    let sub = cli.rest.get_cloned(0) ?? ""
+    if sub == "deps" || sub == "validate" {
+        show_dependencies(b, cli.rest)?
+    } else if sub == "info" {
         print_info(b, cli.rest, p.cwd)?
     } else {
         list_tasks(b, cli.rest, p.cwd)?
@@ -63,9 +79,18 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
-        dispatch(std.os.args()) catch {
-            Problem { message, .. } => {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.EpollSys, std.os.Libc } {
+        let args = std.os.args()
+        let fallback = std.sys.Env.var_non_empty("MISE_BLOOD_FALLBACK") ?? ""
+        if (args.get_cloned(0) ?? "") == "--upstream" {
+            return upstream(args.slice(1, args.len()), fallback)
+        }
+        dispatch(args) catch {
+            Problem { message, unsupported: can_delegate } => {
+                if can_delegate && !fallback.is_empty() {
+                    std.sys.Stdio.eprintln("mise-blood: $message")
+                    return upstream(args, fallback)
+                }
                 std.sys.Stdio.eprintln("mise-blood: $message")
                 1
             }

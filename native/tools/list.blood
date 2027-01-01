@@ -1,0 +1,198 @@
+namespace mbl.tools
+
+// The JSON shape depends on the presence of a positional tool argument.
+@derive(std.Json)
+priv struct Listing {
+    pub version: str,
+    @std.Json(omit_empty)
+    pub requested_version: str,
+    pub install_path: str,
+    @std.Json(omit_empty)
+    pub source: Map<str, str>,
+    @std.Json(omit_empty)
+    pub symlinked_to: str,
+    pub installed: bool,
+    pub active: bool,
+}
+
+priv struct ListOptions {
+    pub current: bool = false,
+    pub installed: bool = false,
+    pub missing: bool = false,
+    pub json: bool = false,
+    pub names: Vec<str> = [],
+    pub prefix: str = "",
+}
+
+priv fn list_options(args: Vec<str>) -> Option<ListOptions> {
+    let o = ListOptions {}
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        match a {
+            "-c" | "--current" => { o.current = true },
+            "-i" | "--installed" => { o.installed = true },
+            "-m" | "--missing" => { o.missing = true },
+            "-J" | "--json" => { o.json = true },
+            "--no-header" | "--no-headers" | "--offline" | "-o" => (),
+            "--prefix" => {
+                i += 1
+                if i >= args.len() { return .None }
+                o.prefix = args[i].clone()
+            },
+            _ => {
+                if !valid_name(a) { return .None }
+                o.names.push(unalias(a))
+            },
+        }
+        i += 1
+    }
+    if (o.installed && o.missing) || (!o.prefix.is_empty() && o.names.is_empty()) { return .None }
+    .Some(o)
+}
+
+priv fn source_of(source: str, requested: str) -> Map<str, str> {
+    let m: Map<str, str> = Map.new()
+    if requested.is_empty() { return m }
+    if source.starts_with("MISE_") {
+        m.insert("type", "environment")
+        m.insert("key", source.clone())
+        m.insert("value", requested.clone())
+    } else if source.is_empty() {
+        m.insert("type", "argument")
+    } else {
+        let kind = if source.ends_with("/.tool-versions") { ".tool-versions" } else { "mise.toml" }
+        m.insert("type", kind)
+        m.insert("path", source.clone())
+    }
+    m
+}
+
+priv fn listing(v: Version) -> Listing {
+    Listing {
+        version: v.version.clone(),
+        requested_version: v.requested.clone(),
+        install_path: v.install_path.clone(),
+        source: source_of(v.source, v.requested),
+        symlinked_to: if v.linked { v.install_path.clone() } else { "" },
+        installed: v.installed,
+        active: v.installed && !v.requested.is_empty(),
+    }
+}
+
+// Legacy manifests identify a backend's original spelling. Keep scanning
+// local directories independent of manifest presence and never rewrite them.
+priv fn inventory_names(r: Resolved) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root = r.roots.installs.clone()
+    if !installed_dir(root) { return [] }
+    let known: Map<str, str> = Map.new()
+    let meta = "$root/.mise-installs.toml"
+    if std.sys.Fs.exists(meta)? {
+        if read_toml(meta)? is .Table(entries) {
+            for entry in entries {
+                let .Some(name) = entry.value.get_str("short") else { continue }
+                if valid_name(name) && entry.key == folder(name) { known.insert(entry.key.clone(), name) }
+            }
+        }
+    }
+    for v in r.selected { known.insert(folder(v.name), v.name.clone()) }
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(root)? {
+        if !(entry.kind is .Dir) || !valid_name(entry.name) { continue }
+        if !known.contains(entry.name) && guess_backend(entry.name).is_empty() { continue }
+        let name = known.lookup(entry.name) ?? entry.name.clone()
+        names.push(name)
+    }
+    names
+}
+
+priv fn rows(r: Resolved, o: ListOptions) -> Vec<Version> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let list: Vec<Version> = []
+    let seen: Set<str> = Set.new()
+    for v in r.selected {
+        if !o.names.is_empty() && !o.names.contains(v.name) { continue }
+        if !v.version.starts_with(o.prefix) || (v.installed && o.missing) || (!v.installed && o.installed) { continue }
+        if !v.installed && v.version == "latest" { continue }
+        if seen.insert(v.install_path.clone()) { list.push(v.clone()) }
+    }
+    if !o.current && !o.missing {
+        let names = if o.names.is_empty() { inventory_names(r)? } else { o.names.clone() }
+        for name in names {
+            let root = "${r.roots.installs}/${folder(name)}"
+            for version in versions(r.roots, name)? {
+                if !version.starts_with(o.prefix) { continue }
+                let path = "$root/$version"
+                if !seen.insert(path.clone()) { continue }
+                let linked = (try std.sys.Fs.read_link(path)).is_ok()
+                list.push(Version {
+                    name: name.clone(), version: version.clone(), install_path: path, installed: true, linked,
+                })
+            }
+        }
+    }
+    list.sort_by { a, b =>
+        if a.name == b.name { compare_versions(a.version, b.version) } else { std.text.cmp(a.name, b.name) }
+    }
+    list
+}
+
+priv fn json_rows(list: Vec<Version>, filtered: bool) -> str {
+    if filtered {
+        let items: Vec<Listing> = list.map { v => listing(v) }
+        return std.json.encode_pretty(items)
+    }
+    let groups: Map<str, Vec<Listing>> = Map.new()
+    for v in list { groups.push_entry(v.name.clone(), listing(v)) }
+    std.json.encode_pretty(groups)
+}
+
+priv fn display_source(source: str, requested: str) -> str needs { std.sys.Env } {
+    if source.starts_with("MISE_") { return "${source}=${requested}" }
+    if std.sys.home_dir() is .Some(home) {
+        if source.starts_with("$home/") { return "~${source[home.len()..source.len()]}" }
+    }
+    source.clone()
+}
+
+priv fn text_rows(list: Vec<Version>) -> Vec<str> needs { std.sys.Env } {
+    let left: u64 = 0
+    let middle: u64 = 0
+    let right: u64 = 0
+    let versions_text: Vec<str> = []
+    let sources: Vec<str> = []
+    for v in list {
+        let ver = if v.installed { v.version.clone() } else { "${v.version} (missing)" }
+        let source = display_source(v.source, v.requested)
+        left = std.num.max(left, v.name.len())
+        middle = std.num.max(middle, ver.len())
+        right = std.num.max(right, source.len())
+        versions_text.push(ver)
+        sources.push(source)
+    }
+    let lines: Vec<str> = []
+    for i in 0..list.len() {
+        let v = list[i]
+        let line = v.name.clone()
+        line.push(std.text.repeat(" ", left + 2 - v.name.len()))
+        line.push(versions_text[i])
+        if !v.source.is_empty() {
+            line.push(std.text.repeat(" ", middle + 2 - versions_text[i].len()))
+            line.push(sources[i])
+            line.push(std.text.repeat(" ", right + 2 - sources[i].len()))
+            line.push(v.requested)
+        }
+        lines.push(line)
+    }
+    lines
+}
+
+priv fn list_versions(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(o) = list_options(args) else { return reject("invalid or unsupported ls options") }
+    let list = rows(r, o)?
+    if o.json {
+        std.sys.Stdio.write_out("${json_rows(list, !o.names.is_empty())}\n")?
+    } else {
+        print_lines(text_rows(list))?
+    }
+    0
+}

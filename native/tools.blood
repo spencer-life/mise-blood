@@ -1,0 +1,202 @@
+namespace mbl.tools
+
+// One request per tool, in configuration order. A nearer file replaces the
+// entire version list. CLI requests take precedence over environment overrides.
+pub struct Request {
+    pub source: str,
+    pub lock_owner: str = "",
+    pub versions: Vec<str>,
+    pub cli: bool = false,
+    pub excluded: Vec<str> = [],
+}
+
+pub struct Catalog {
+    pub requests: Map<str, Request> = Map.new(),
+    pub unsupported: Vec<str> = [],
+    pub disabled: Vec<str> = [],
+    pub identity: bool = false,
+}
+
+pub struct Version {
+    pub name: str,
+    pub version: str,
+    pub requested: str = "",
+    pub source: str = "",
+    pub backend: str = "",
+    pub install_path: str,
+    pub installed: bool,
+    pub bins: Vec<str> = [],
+    pub linked: bool = false,
+}
+
+pub struct Roots {
+    pub installs: str = "",
+    pub state: str = "",
+    pub cache: str = "",
+}
+
+pub struct Resolved {
+    pub paths: Vec<str> = [],
+    pub missing: Vec<str> = [],
+    pub unsupported: Vec<str> = [],
+    pub selected: Vec<Version> = [],
+    pub roots: Roots = Roots {},
+    pub inactive: Map<str, Request> = Map.new(),
+}
+
+pub fn is_empty(c: Catalog) -> bool {
+    c.requests.is_empty() && c.unsupported.is_empty()
+}
+
+priv fn unalias(name: str) -> str {
+    let key = std.text.strip_prefix(name, "core:") ?? name.clone()
+    match key {
+        "nodejs" => "node",
+        "golang" => "go",
+        "dotnet-core" => "dotnet",
+        _ => key,
+    }
+}
+
+// Never interpret a backend URL, embedded options, control bytes, or a
+// filesystem path as an install directory. Use an explicit path: request.
+priv fn valid_name(name: str) -> bool {
+    if name.is_empty() || name.contains("..") || name.contains("//") || name.contains(":/") { return false }
+    if !std.text.is_ascii_alnum(name.byte(0)) { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != ':' &&
+            b != '.' && b != '/' && b != '@' && b != '+' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn valid_version(v: str) -> bool {
+    if v.is_empty() || v.starts_with(".") || v.contains("/") || v.contains("\\") || v.contains(":") { return false }
+    for i in 0..v.len() {
+        let b = v.byte(i)
+        if b < 32 || b == 127 { return false }
+    }
+    true
+}
+
+// Match mise's legacy directory labels (e.g. aqua:BurntSushi/ripgrep).
+priv fn folder(name: str) -> str {
+    let buf = std.bytes.Bytes.new()
+    let dash = false
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) {
+            dash = true
+            continue
+        }
+        if std.text.is_ascii_upper(b) && i > 0 {
+            let last = name.byte(i - 1)
+            let lower_next = i + 1 < name.len() && std.text.is_ascii_lower(name.byte(i + 1))
+            if std.text.is_ascii_lower(last) || (std.text.is_ascii_upper(last) && lower_next) { dash = true }
+        }
+        if dash && !buf.is_empty() { buf.push_byte('-') }
+        dash = false
+        buf.push_byte(std.text.ascii_lower(b))
+    }
+    buf.to_str() ?? ""
+}
+
+priv fn spec_from(v: toml.Value) -> str {
+    if v is .Str(s) { return s.clone() }
+    if v.get_str("version") is .Some(s) { return s }
+    if v.get_str("prefix") is .Some(s) { return "prefix:$s" }
+    if v.get_str("path") is .Some(s) { return "path:$s" }
+    ""
+}
+
+priv fn include_version(v: toml.Value) -> bool {
+    let .Some(os) = v.get_array("os") else { return true }
+    for item in os {
+        if item is .Str(s) {
+            if s == "linux" { return true }
+        }
+    }
+    false
+}
+
+pub fn load(mut c: Catalog, doc: toml.Value, source: str) {
+    if doc.get_table("settings") is .Some(settings) {
+        if settings.get_str("install_layout") is .Some(layout) { c.identity = layout == "identity" }
+        if settings.get_array("disable_tools") is .Some(disabled) {
+            c.disabled.clear()
+            for item in disabled {
+                if item is .Str(name) { c.disabled.push(unalias(name)) }
+            }
+        }
+    }
+    let .Some(table) = doc.get("tools") else { return }
+    let .Table(entries) = table else {
+        c.unsupported.push("expected a [tools] table in $source")
+        return
+    }
+    let layer: Map<str, Request> = Map.new()
+    for entry in entries {
+        let key = unalias(entry.key)
+        if !valid_name(key) {
+            c.unsupported.push("unsupported tool name in $source")
+            continue
+        }
+        let versions: Vec<str> = []
+        let excluded: Vec<str> = []
+        if entry.value is .Array(items) {
+            for item in items {
+                if include_version(item) { versions.push(spec_from(item)) }
+                else { excluded.push(spec_from(item)) }
+            }
+        } else if include_version(entry.value) {
+            versions.push(spec_from(entry.value))
+        } else {
+            excluded.push(spec_from(entry.value))
+        }
+        layer.insert(key, Request { source: source.clone(), versions, excluded })
+    }
+    merge(mut c, move layer)
+}
+
+// Nearer files go first on PATH, even when the tool was declared in a
+// previous layer. A later layer replaces the whole list for a matching key.
+priv fn merge(mut c: Catalog, move layer: Map<str, Request>) {
+    let old = std.mem.replace(mut c.requests, Map.new())
+    c.requests = Map.union_with(move layer, move old) { move nearer, move _older => nearer }
+}
+
+pub fn asdf(mut c: Catalog, text: str, source: str) {
+    let layer: Map<str, Request> = Map.new()
+    for line in text.lines() {
+        let clean = std.text.splitn(line, "#", 2)
+        let fields = std.text.split_whitespace(clean[0])
+        if fields.is_empty() { continue }
+        let key = unalias(fields[0])
+        if !valid_name(key) || fields.len() < 2 {
+            c.unsupported.push("invalid version request in $source")
+            continue
+        }
+        layer.insert(key, Request { source: source.clone(), versions: fields.slice(1, fields.len()) })
+    }
+    merge(mut c, move layer)
+}
+
+// The first @ in npm:@scope/pkg is part of the name.
+priv fn split_spec(spec: str) -> (str, str) {
+    let pair = std.text.rsplit_once(spec, "@") catch { NotFound => return (unalias(spec), "") }
+    if pair.before.ends_with(":") { return (unalias(spec), "") }
+    (unalias(pair.before), pair.after)
+}
+
+pub fn set_request(mut c: Catalog, spec: str) -> bool {
+    let (name, version) = split_spec(spec)
+    if !valid_name(name) || spec.ends_with("@") { return false }
+    if version.is_empty() && c.requests.contains(name) { return true }
+    let requested = if version.is_empty() { "latest" } else { version }
+    let source = if c.requests.get_view(name) is .Some(prior) { prior.source.clone() } else { "" }
+    c.requests.insert(name, Request { source: "", lock_owner: source, versions: [requested], cli: true })
+    true
+}

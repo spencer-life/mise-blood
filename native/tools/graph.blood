@@ -1,0 +1,39 @@
+namespace mbl.tools
+
+// The legacy layout appends the first 16 hex digits of a graph label to
+// package versions. This is only a directory name, never an integrity or
+// authenticity check. Payload verification remains the installer's job.
+priv fn valid_label(digest: str) -> bool {
+    if digest.len() != 71 || !digest.starts_with("sha256:") { return false }
+    for i in 7..71 {
+        if !std.text.is_ascii_hexdigit(digest.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn graph_suffix(graph: str, label: str) -> str {
+    let key = std.enc.hex_str(std.crypto.sha256(label))
+    "~$graph~${key[0..16]}"
+}
+
+// mise records the cutoff-independent graph identity for uv sidecars in a
+// release-specific cache. Read it without modifying it or loading sidecars
+// referenced by paths from the lockfile.
+priv fn uv_label(dirs: Roots, digest: str) -> str needs { std.sys.Fs } {
+    let cache = "${dirs.cache}/uv-install-identity/2026.12.19/${digest[7..digest.len()]}"
+    let data = std.sys.Fs.read_regular_bounded_nofollow(cache, 71) catch { std.sys.IoError { .. } => return digest.clone() }
+    let label = data.to_str() ?? ""
+    if valid_label(label) { label } else { digest.clone() }
+}
+
+priv fn suffix(pin: Pin, dirs: Roots, python: str) -> Option<str> needs { std.sys.Fs } {
+    if pin.graph.is_empty() { return .Some("") }
+    if !valid_label(pin.digest) { return .None }
+    if pin.graph == "aube" {
+        return .Some(graph_suffix("aube", "${pin.digest}\n"))
+    }
+    if !valid_version(python) || python == "system" { return .None }
+    let label = uv_label(dirs, pin.digest)
+    let interpreter = "core:python:$python:${dirs.installs}/python/$python"
+    .Some(graph_suffix("uv", "$label\n$interpreter\n"))
+}

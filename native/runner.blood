@@ -1,0 +1,368 @@
+namespace mbl.runner
+
+/// Commands already hold their working directory, argument vector and environment.
+/// Dependency indices point to earlier jobs in the caller's topological order.
+pub struct Job {
+    pub name: str,
+    pub deps: Vec<u64> = [],
+    pub commands: Vec<std.sys.Command> = [],
+    pub cwd: str = ".",
+    pub sources: Vec<str> = [],
+    pub outputs: Vec<str> = [],
+    pub quiet: bool = false,
+    pub silent: bool = false,
+    /// Absolute paths of defining configuration and file tasks, for freshness.
+    pub definitions: Vec<str> = [],
+    /// Human-readable labels, separate from the potentially sensitive argv.
+    pub display: Vec<str> = [],
+}
+
+@derive(Copy)
+pub struct Options {
+    pub jobs: u64 = 4,
+    pub quiet: bool = false,
+    pub silent: bool = false,
+    pub dry_run: bool = false,
+    pub force: bool = false,
+    pub continue_on_error: bool = false,
+    pub equal_mtime_is_fresh: bool = false,
+}
+
+priv struct Schedule {
+    priv pending: Vec<u64>,
+    priv dependents: Vec<Vec<u64>>,
+    priv ready: std.BinaryHeap<std.Reverse<u64>>,
+    priv step: Vec<u64>,
+    priv changed: Vec<bool>,
+}
+
+// Validate the entire plan before a malformed edge could allow partial execution.
+priv fn schedule(jobs: Vec<Job>) -> Option<Schedule> {
+    let n = jobs.len()
+    let plan = Schedule {
+        pending: Vec.filled(n, 0),
+        dependents: Vec.filled(n, []),
+        ready: std.BinaryHeap.new(),
+        step: Vec.filled(n, 0),
+        changed: Vec.filled(n, false),
+    }
+    for i in 0..n {
+        for d in jobs[i].deps {
+            if d >= i { return .None }
+            plan.dependents[d].push(i)
+        }
+        plan.pending[i] = jobs[i].deps.len()
+        if plan.pending[i] == 0 { plan.ready.push(std.Reverse.new(i)) }
+    }
+    .Some(plan)
+}
+
+priv fn finish(mut plan: Schedule, id: u64, ran: bool) {
+    for d in plan.dependents[id] {
+        if ran || plan.changed[id] { plan.changed[d] = true }
+        plan.pending[d] -= 1
+        if plan.pending[d] == 0 { plan.ready.push(std.Reverse.new(d)) }
+    }
+}
+
+priv struct Active {
+    priv id: u64,
+    priv child: std.sys.IoChild,
+    priv deadline: u64,
+}
+
+@derive(Copy)
+priv struct Completion {
+    priv index: u64,
+    priv status: u8,
+    priv expired: bool = false,
+}
+
+priv fn child_mask() -> std.sys.SigSet {
+    let mask = std.sys.SigSet { words: [0; 16] }
+    mask.words[0] = 1 << (std.os.SIGCHLD - 1).to_u64()
+    mask
+}
+
+priv fn restore(mask: std.sys.SigSet) needs { std.sys.ProcSys } {
+    let before = mask
+    let ignored = mask
+    let _ = std.sys.ProcSys.sigmask(std.sys.SIG_SETMASK, mut before, mut ignored)
+}
+
+// Linux signalfd lets the caller block for either child completion or a
+// cancellation signal without periodic wakeups. Hold SIGCHLD only during the
+// wait so the next child inherits the original mask. Check for exits after
+// blocking SIGCHLD to close the launch-to-wait race.
+priv fn completed(active: Vec<Active>, fd: i32) -> Result<Completion, u8> needs {
+    std.sys.ProcSys, std.os.EpollSys, std.sys.Stdio, std.os.Libc, std.sys.Clock,
+} {
+    let blocked = child_mask()
+    let saved = blocked
+    if std.sys.ProcSys.sigmask(std.sys.SIG_BLOCK, mut blocked, mut saved) != 0 {
+        std.sys.Stdio.eprintln("mise-blood could not block SIGCHLD")
+        return .Err(1)
+    }
+    defer restore(saved)
+    let next: u64 = 0
+    for i in 1..active.len_linear() {
+        if active[i].deadline < active[next].deadline { next = i }
+    }
+    let limit = active[next].deadline
+    loop {
+        for i in 0..active.len_linear() {
+            let ready = std.sys.peek_child_exit(active[i].child.pid().to_i32()) catch {
+                e => { return .Err(failure("waitid", e)) }
+            }
+            if ready is .Some(outcome) {
+                return .Ok(Completion { index: i, status: exit_code(outcome) })
+            }
+        }
+        if limit != std.u64.MAX {
+            let now = std.sys.Clock.now()
+            if now >= limit { return .Ok(Completion { index: next, status: 1, expired: true }) }
+            let ms = std.sys.poll_timeout_ms(.Some(limit - now))
+            let rc = std.os.term_poll(fd, std.os.POLLIN, ms)
+            if rc == 0 || rc == -std.os.EINTR { continue }
+            if rc < 0 { return .Err(failure("poll", std.sys.io_of(-rc, "signalfd"))) }
+        }
+        let event = std.os.SignalfdSiginfo { words: [0; 32] }
+        let bytes = std.os.EpollSys.signalfd_read(fd, mut event, 128) catch {
+            std.os.Errno { code } if code == std.os.EINTR => continue,
+            e => { return .Err(failure("signalfd", std.sys.io_of(e.code, "read"))) }
+        }
+        if bytes != 128 { return .Err(1) }
+        if event.words[0] != std.os.SIGCHLD.to_u32() { return .Err(128 + event.words[0].to_u8()) }
+    }
+}
+
+priv fn launch(
+    job: Job, step: u64, opts: Options, stdin: std.sys.StdinMode,
+) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let silent = job.silent || opts.silent
+    std.sys.spawn_io(job.commands[step], std.sys.SpawnOptions {
+        stdin,
+        stdout: if silent { .Null } else { .Inherit },
+        stderr: if silent { .Null } else { .Inherit },
+        own_group: true,
+        reset_sigpipe: true,
+    })?
+}
+
+priv fn failure(name: str, e: std.sys.IoError) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("[$name] ${e.path} (${e.kind.message()})")
+    match e.kind {
+        .NotFound => 127,
+        .Denied | .NotPermitted => 126,
+        _ => 1,
+    }
+}
+
+priv fn exit_code(outcome: std.sys.Exit) -> u8 {
+    match outcome {
+        .Code(n) => n,
+        .Signal(n) => 128 + std.num.min(n, 127),
+        .Unknown => 1,
+    }
+}
+
+priv fn report(job: Job, step: u64) needs { std.sys.Stdio } {
+    let label = job.display.get(step) ?? job.commands[step].program.clone()
+    std.sys.Stdio.eprintln("[${job.name}] $$ $label")
+}
+
+priv fn execute(
+    jobs: Vec<Job>, opts: Options, mut plan: Schedule, mut active: Vec<Active>,
+    watch: std.sys.SignalWatcher, fd: i32,
+) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals,
+    std.os.EpollSys, std.os.Libc, std.sys.Clock,
+} {
+    let code: u8 = 0
+    // A child in its own process group cannot read its parent's controlling
+    // terminal. Inherit files and pipes, including redirected interactive input.
+    let stdin: std.sys.StdinMode = if std.sys.Stdio.is_tty(0) { .Null } else { .Inherit }
+    loop {
+        while active.len_linear() < opts.jobs {
+            let .Some(slot) = plan.ready.pop() else { break }
+            let interrupted = std.sys.Signals.try_recv(watch) catch { e => { return failure("signals", e) } }
+            if interrupted is .Some(sig) { return 128 + sig.number().to_u8() }
+            let id = slot.value
+            let step = plan.step[id]
+            let verbose = !(opts.quiet || opts.silent || jobs[id].quiet || jobs[id].silent)
+            if jobs[id].commands.is_empty() {
+                finish(mut plan, id, false)
+                continue
+            }
+            if step == 0 && !opts.force && !plan.changed[id] && fresh(jobs[id], opts) {
+                if verbose { std.sys.Stdio.eprintln("[${jobs[id].name}] sources up-to-date, skipping") }
+                finish(mut plan, id, false)
+                continue
+            }
+            if opts.dry_run {
+                if verbose {
+                    for s in 0..jobs[id].commands.len() { report(jobs[id], s) }
+                }
+                finish(mut plan, id, true)
+                continue
+            }
+            if verbose { report(jobs[id], step) }
+            let budget = jobs[id].commands[step].timeout_ns
+            let deadline = if budget == 0 { std.u64.MAX } else {
+                std.num.min(std.u64.saturating_add(std.sys.Clock.now(), budget), std.u64.MAX - 1)
+            }
+            let child = launch(jobs[id], step, opts, stdin) catch {
+                e => {
+                    let rc = failure(jobs[id].name, e)
+                    if !opts.continue_on_error { return rc }
+                    if code == 0 { code = rc }
+                    finish(mut plan, id, true)
+                    continue
+                }
+            }
+            active.push_linear(Active { id, child, deadline })
+        }
+        if active.is_empty_linear() { break }
+        let done = match completed(active, fd) {
+            .Ok(event) => event,
+            .Err(rc) => { return rc },
+        }
+        let result = active.swap_remove(done.index) catch { NotFound {} => { return 1 } }
+        let Active { id, child, .. } = move result
+        // waitid observed the leader without reaping it. On failure abort the
+        // whole group while its leader still pins the process group ID.
+        let rc = if done.status != 0 {
+            std.sys.IoChild.abort(move child)
+            if done.expired { std.sys.Stdio.eprintln("[${jobs[id].name}] ERROR timed out") }
+            done.status
+        } else {
+            let result = try std.sys.IoChild.close_exit(move child)
+            match result {
+                .Ok(status) => exit_code(status),
+                .Err(e) => failure(jobs[id].name, e),
+            }
+        }
+        if rc != 0 {
+            std.sys.Stdio.eprintln("[${jobs[id].name}] ERROR task failed")
+            if !opts.continue_on_error { return rc }
+            if code == 0 { code = rc }
+        }
+        plan.step[id] += 1
+        if rc == 0 && plan.step[id] < jobs[id].commands.len() {
+            plan.ready.push(std.Reverse.new(id))
+        } else {
+            finish(mut plan, id, true)
+        }
+    }
+    code
+}
+
+/// Run each task at most once, its commands in order. Never leave children
+/// behind when a different task fails or cannot be started.
+pub fn run(jobs: Vec<Job>, opts: Options) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals,
+    std.os.EpollSys, std.os.Libc, std.sys.Clock,
+} {
+    if opts.jobs == 0 {
+        std.sys.Stdio.eprintln("mise-blood requires at least one job")
+        return 2
+    }
+    let .Some(plan) = schedule(jobs) else {
+        std.sys.Stdio.eprintln("mise-blood received an invalid task dependency order")
+        return 1
+    }
+    let signals: Vec<std.sys.Signal> = [.Int, .Term, .Quit, .Hup]
+    let mask = child_mask()
+    for sig in signals { mask.words[0] |= 1 << (sig.number() - 1).to_u64() }
+    let fd = std.os.EpollSys.signalfd(-1, mask, std.os.SFD_CLOEXEC) catch {
+        e => { return failure("signalfd", std.sys.io_of(e.code, "open")) }
+    }
+    let owned = std.os.from_raw(fd)
+    defer std.os.close_quiet(move owned)
+    // Signals.open ensures spawned programs inherit the caller's original
+    // signal dispositions. The second descriptor above includes SIGCHLD.
+    let watch = std.sys.Signals.open(signals) catch { e => { return failure("signals", e) } }
+    let active = Vec.new_linear<Active>()
+    let rc = execute(jobs, opts, mut plan, mut active, watch, fd)
+    for task in move active {
+        let Active { child, .. } = move task
+        std.sys.IoChild.abort(move child)
+    }
+    std.sys.Signals.close(move watch) catch { e => { return failure("signals", e) } }
+    rc
+}
+
+priv fn fresh(job: Job, opts: Options) -> bool needs { std.sys.Fs } {
+    if job.sources.is_empty() || job.outputs.is_empty() { return false }
+    let latest: i64 = 0
+    for source in job.sources {
+        let .Some(time) = stamp(job.cwd, source, true) else { return false }
+        latest = std.num.max(latest, time)
+    }
+    for path in job.definitions {
+        let .Some(time) = file_time(path) else { return false }
+        latest = std.num.max(latest, time)
+    }
+    for output in job.outputs {
+        let .Some(time) = stamp(job.cwd, output, false) else { return false }
+        if time < latest || (time == latest && !opts.equal_mtime_is_fresh) { return false }
+    }
+    true
+}
+
+priv fn file_time(path: str) -> Option<i64> needs { std.sys.Fs } {
+    let info = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => { return .None } }
+    if !(info.kind is .File) || info.modified.ns <= 0 { return .None }
+    .Some(info.modified.ns)
+}
+
+// Keep the literal prefix out of the matcher. A shallow pattern such as
+// "*.c" should not walk unrelated build directories.
+priv fn matches(base: str, pattern: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let paths: Vec<str> = []
+    if !pattern.contains("/") && !pattern.contains("**") {
+        let listing = std.sys.Fs.list_lossless(base) catch { std.sys.IoError { .. } => { return .None } }
+        if !listing.invalid.is_empty() { return .None }
+        for entry in listing.entries {
+            if walk.glob_at(pattern, 0, entry.name, 0, .Sensitive) {
+                paths.push(std.path.join(base, entry.name))
+            }
+        }
+    } else {
+        let report = std.fs_ops.walk_dir_report(base) catch { std.sys.IoError { .. } => { return .None } }
+        if !report.skipped.is_empty() { return .None }
+        for entry in report.entries {
+            if !entry.is_dir && walk.glob_at(pattern, 0, std.path.relative(base, entry.path), 0, .Sensitive) {
+                paths.push(entry.path.clone())
+            }
+        }
+    }
+    .Some(paths)
+}
+
+// Every declared pattern must match. Unknown timestamps, missing files, links
+// and unreadable paths all cause a rebuild. Compare the newest input against
+// the oldest output, so a single current artifact cannot mask a stale sibling.
+priv fn stamp(cwd: str, pattern: str, newest: bool) -> Option<i64> needs { std.sys.Fs } {
+    if pattern.is_empty() || pattern.starts_with("!") { return .None }
+    let split: u64 = 0
+    let wildcard = for i in 0..pattern.len() {
+        let byte = pattern.byte(i)
+        if byte == '/' { split = i + 1 }
+        if byte == '*' || byte == '?' || byte == '[' || byte == '{' || byte == '\\' {
+            break true
+        }
+    } else { false }
+    let base = std.path.join(cwd, if wildcard { pattern[0..split].clone() } else { pattern.clone() })
+    let info = std.sys.Fs.stat(base) catch { std.sys.IoError { .. } => { return .None } }
+    if !wildcard && info.kind is .File && info.modified.ns > 0 { return .Some(info.modified.ns) }
+    if !(info.kind is .Dir) { return .None }
+    let glob = if wildcard { pattern[split..pattern.len()].clone() } else { "**/*" }
+    let paths = matches(base, glob)?
+    let result: i64 = 0
+    for path in paths {
+        let time = file_time(path)?
+        if result == 0 || (newest && time > result) || (!newest && time < result) { result = time }
+    }
+    if result == 0 { .None } else { .Some(result) }
+}
