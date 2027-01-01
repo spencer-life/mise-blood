@@ -477,6 +477,10 @@ def validate(name: str, fixture: Fixture, stdout: str, stderr: str):
     elif name == "info":
         row = json.loads(stdout)
         expect(row["name"], "start")
+        usage = row["usage_spec"]
+        expect((usage["name"], usage["bin"]), ("start", "start"))
+        expect(usage["cmd"]["help"], "Start the build")
+        expect(usage["cmd"]["aliases"], ["begin"])
         check_task(p, row)
     elif name == "graph":
         check_dot(stdout)

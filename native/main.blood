@@ -54,7 +54,8 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     }
     let sub = cli.rest.get_cloned(0) ?? ""
     let selecting = cli.verb == "use" || cli.verb == "unuse"
-    let editing = selecting || cli.verb == "set" || cli.verb == "unset" || cli.verb == "fmt" ||
+    let reading_values = cli.verb == "vars" || (cli.verb == "set" && !(cli.rest.any { s => s.contains("=") }))
+    let editing = selecting || (cli.verb == "set" && !reading_values) || cli.verb == "unset" || cli.verb == "fmt" ||
         (cli.verb == "config" && (sub == "get" || sub == "set" || sub == "unset"))
     if editing && cli.verb == "fmt" && (cli.rest.contains("-s") || cli.rest.contains("--stdin")) {
         return mbl.editor.run("", args_for(cli), [])?
@@ -63,6 +64,14 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     check_policy(p)?
     task_settings(mut cli, p.hidden_layers)?
     task_settings(mut cli, p.files)?
+    if reading_values {
+        read_values(p, cli)?
+        return 0
+    }
+    if cli.verb == "settings" {
+        read_settings(p, cli.rest)?
+        return 0
+    }
     if editing {
         if cli.global_only || !cli.profile.is_empty() || std.sys.Env.var_non_empty("MISE_CONFIG_FILE").is_some() ||
             std.sys.Env.var_non_empty("MISE_OVERRIDE_CONFIG_FILENAMES").is_some() ||
@@ -121,9 +130,11 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     if sub == "deps" || sub == "validate" {
         show_dependencies(b, cli.rest)?
     } else if sub == "info" {
-        print_info(b, cli.rest, p.cwd)?
+        print_info(b, cli.rest, p)?
+    } else if sub == "history" {
+        history(p, b, cli.rest)?
     } else {
-        list_tasks(b, cli.rest, p.cwd)?
+        list_tasks(b, cli.rest, p)?
     }
     0
 }

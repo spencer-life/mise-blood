@@ -63,6 +63,34 @@ class NativeTasks(unittest.TestCase):
             self.assertEqual(before, after, args)
         return after
 
+    def test_history_summaries_are_read_only_and_skip_bad_records(self):
+        self.config.write_text(
+            '[tasks.work]\nalias="w"\nrun="echo work"\n'
+            '[tasks.done]\ndepends=["work"]\nrun="echo done"\n'
+        )
+        self.compare("tasks", "info", "done", "--json")
+        self.compare("tasks", "history", "--summary", "--json")
+        self.call("run", "-q", "work", "private-test", binary=self.rust)
+        history = Path(self.env["MISE_STATE_DIR"]) / "task-history"
+        (record,) = history.rglob("*.json")
+        saved = record.read_bytes()
+        modified = record.stat().st_mtime_ns
+        summary = self.compare("tasks", "history", "--summary", "--json")
+        self.assertNotIn("private-test", summary)
+        self.assertEqual(json.loads(summary)[0]["runs"], 1)
+        self.compare("tasks", "history", "w", "--summary", "--json")
+        self.compare("tasks", "--json")
+        self.compare("tasks", "info", "work", "--json")
+        self.assertEqual(record.read_bytes(), saved)
+        self.assertEqual(record.stat().st_mtime_ns, modified)
+        record.write_text("{")
+        self.assertEqual(
+            json.loads(self.call("tasks", "history", "-s", "-J").stdout), []
+        )
+        self.compare("tasks", "--json")
+        record.unlink()
+        self.compare("tasks", "--json")
+
     def test_help_is_read_only_and_double_dash_stops_parsing(self):
         self.config.write_text(PROBE + "args = \"printf '<%s>\\\\n'\"\n")
         for flag in ("-h", "--help"):
@@ -254,6 +282,41 @@ later = { depends = ["explicit"], run = "touch marker" }
             self.config.write_text(block + task)
             p = self.call("run", "noisy")
             self.assertEqual((p.stdout, p.stderr), ("", ""))
+
+    def test_variable_and_explicit_setting_inspection(self):
+        self.config.write_text("""[vars]
+PROJECT = "demo"
+COUNT = 2
+[env]
+LOCAL = "{{vars.PROJECT}}"
+[settings]
+jobs = 3
+[settings.task]
+output = "interleave"
+""")
+        self.compare("vars", "PROJECT", "COUNT")
+        self.compare("vars", "--json")
+        self.compare("vars", "ls", "--json-extended")
+        self.compare("set", "LOCAL")
+        self.compare("settings", "--local", "--json")
+        self.compare("settings", "get", "task.output")
+        self.compare("vars", "MISSING", status=1)
+
+    def test_global_file_task_remains_global_on_ancestor_walk(self):
+        config = self.p / ".config/mise"
+        self.env["HOME"] = str(self.p)
+        self.env["MISE_CONFIG_DIR"] = str(config)
+        (config / "tasks").mkdir(parents=True)
+        script = config / "tasks/check"
+        script.write_text("#!/bin/sh\necho ok\n")
+        script.chmod(0o700)
+        for exe in (self.rust, self.blood):
+            rows = json.loads(
+                self.call("-C", str(config), "tasks", "--json", binary=exe).stdout
+            )
+            row = next(r for r in rows if r["name"] == "check")
+            self.assertTrue(row["global"])
+            self.assertEqual(row["source"], str(script))
 
     def test_expansion_defaults_and_literal_dollar_signs(self):
         self.config.write_text("""[env]

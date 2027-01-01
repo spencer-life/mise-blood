@@ -44,7 +44,7 @@ priv struct TaskInfo {
     run: Vec<str>,
     args: Vec<str> = [],
     file: Option<str>,
-    history: Option<str> = .None,
+    history: Option<RunSummary> = .None,
 }
 
 priv fn root_tokens(s: str, root: str, cwd: str) -> str {
@@ -90,7 +90,69 @@ priv fn info(t: Task, cwd: str) -> TaskInfo {
     }
 }
 
-priv fn print_info(b: Book, args: Vec<str>, cwd: str) needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+// A plain task has a usage command with its own name, aliases and help.
+// The full usage language needs upstream parsing, so never advertise an
+// empty argument schema for a task that actually declares one.
+@derive(std.Json)
+priv struct UsageCommand {
+    full_cmd: Vec<str> = [],
+    usage: str = "",
+    subcommands: Map<str, str> = Map.new(),
+    args: Vec<str> = [],
+    flags: Vec<str> = [],
+    mounts: Vec<str> = [],
+    unknown_flags: Option<bool> = .None,
+    hide: bool = false,
+    args_override_self: bool = true,
+    help: str,
+    name: str,
+    aliases: Vec<str>,
+    hidden_aliases: Vec<str> = [],
+    examples: Vec<str> = [],
+    headings: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct UsageConfig {
+    props: Map<str, str> = Map.new(),
+    sources: Map<str, str> = Map.new(),
+    files: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct Usage {
+    name: str,
+    bin: str,
+    cmd: Map<str, std.json.Value>,
+    config: UsageConfig = UsageConfig {},
+    usage: str = "",
+    complete: Map<str, str> = Map.new(),
+    unknown_flags: Option<bool> = .None,
+}
+
+priv fn detail_json(row: TaskInfo) -> str fails { Problem } {
+    if !row.usage.is_empty() { fail unsupported("task usage specification") }
+    for line in row.run {
+        if line.contains("arg(") || line.contains("option(") || line.contains("flag(") {
+            fail unsupported("task argument template")
+        }
+    }
+    let command = UsageCommand {
+        name: row.name.clone(), help: row.description.clone(), aliases: row.aliases.clone(),
+    }
+    let cmd: Map<str, std.json.Value> = std.json.decode(std.json.encode(command)) ?? fail invalid("invalid usage command")
+    if !row.depends.is_empty() {
+        cmd.insert("before_help_long", .Str("- Depends: ${std.text.join(row.depends, ", ")}"))
+    }
+    let usage = Usage { name: row.name.clone(), bin: row.name.clone(), cmd }
+    let detail: Map<str, std.json.Value> = std.json.decode(std.json.encode(row)) ?? fail invalid("invalid task metadata")
+    for key in ["usage", "args", "global", "timeout"] { let _ = detail.shift_remove(key) }
+    let spec = std.json.Value.parse(std.json.encode(usage)) ?? fail invalid("invalid task schema")
+    detail.insert("usage_spec", spec)
+    std.json.encode_pretty(detail)
+}
+
+priv fn print_info(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
     let name: str = ""
     for i in 1..args.len() {
         if args[i] == "--json" { continue }
@@ -100,7 +162,10 @@ priv fn print_info(b: Book, args: Vec<str>, cwd: str) needs { std.sys.Stdio } fa
     if name.is_empty() { fail invalid("tasks info expects a task name") }
     let .Some(t) = b.tasks.get_view(canonical_name(b, name)) else { fail invalid("unknown task: $name") }
     if args.contains("--json") {
-        output(std.json.encode_pretty(info(t, cwd)))?
+        let root = history_root(p)
+        let item = info(t, p.cwd)
+        item.history = prior(root, history_dir(root), t.name)
+        output(detail_json(item)?)?
         output("\n")?
         return
     }
@@ -117,7 +182,8 @@ priv fn pad(text: str, width: u64) -> str {
     "$text${std.text.repeat(" ", width - text.len() + 2)}"
 }
 
-priv fn list_tasks(b: Book, args: Vec<str>, cwd: str) needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+priv fn list_tasks(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { Problem, std.sys.IoError } {
+    let cwd = p.cwd
     let tags: Vec<str> = []
     let i: u64 = 0
     while i < args.len() {
@@ -156,11 +222,15 @@ priv fn list_tasks(b: Book, args: Vec<str>, cwd: str) needs { std.sys.Stdio } fa
         return
     }
     let rows: Vec<TaskInfo> = []
+    let root = history_root(p)
+    let dir: Option<str> = if json { history_dir(root) } else { .None }
     let text: str = ""
     for name in names {
         let .Some(t) = b.tasks.get_view(name) else { continue }
         if json {
-            rows.push(info(t, cwd))
+            let item = info(t, cwd)
+            item.history = prior(root, dir, t.name)
+            rows.push(item)
         } else {
             let line = pad(name, width)
             if extended {

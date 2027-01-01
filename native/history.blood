@@ -1,0 +1,151 @@
+namespace mbl
+
+// Only the fields needed by "tasks --json" are decoded. In particular,
+// neither arguments nor command output belong in a task summary.
+@derive(std.Json)
+priv struct PriorRun {
+    task: str,
+    status: str,
+    started_at: str,
+    duration_ms: u64,
+}
+
+@derive(std.Json)
+priv struct RunFile {
+    version: u64,
+    root: str,
+    runs: Vec<PriorRun>,
+}
+
+@derive(std.Json)
+priv struct RunSummary {
+    task: str,
+    runs: u64,
+    failures: u64,
+    median_ms: Option<u64>,
+    last_ms: u64,
+    last_status: str,
+    last_started_at: str,
+}
+
+// This truncated hash reproduces a directory label. The complete root and
+// task names in the file are checked separately before using its records.
+priv fn record_id(text: str) -> str {
+    let digest = std.enc.hex_str(std.crypto.sha256(text))
+    digest[0..16].clone()
+}
+
+priv fn summarize_file(file: RunFile) -> Option<RunSummary> {
+    if file.version != 1 || file.runs.is_empty() { return .None }
+    let last = file.runs[file.runs.len() - 1]
+    let times: Vec<u64> = []
+    let failures: u64 = 0
+    for run in file.runs {
+        if run.task != last.task { return .None }
+        match run.status {
+            "ok" => times.push(run.duration_ms)
+            "failed" => failures += 1
+            "cached" | "skipped" | "cancelled" => {}
+            _ => return .None
+        }
+    }
+    times.sort()
+    let n = times.len()
+    let mid: Option<u64> = .None
+    if n > 0 {
+        let lo = times[(n - 1) / 2]
+        mid = .Some(lo + (times[n / 2] - lo) / 2)
+    }
+    .Some(RunSummary {
+        task: last.task.clone(), runs: file.runs.len(), failures, median_ms: mid,
+        last_ms: last.duration_ms, last_status: last.status.clone(),
+        last_started_at: last.started_at.clone(),
+    })
+}
+
+priv fn history_root(p: Project) -> str {
+    let root = p.cwd.clone()
+    for layer in p.files {
+        if !layer.global { root = layer.root.clone() }
+    }
+    root
+}
+
+priv fn history_dir(root: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let state = if std.sys.Env.var_non_empty("MISE_STATE_DIR") is .Some(chosen) { chosen }
+        else {
+            let .Some(base) = std.sys.state_dir() else { return .None }
+            std.path.join(base, "mise")
+        }
+    if !std.path.is_abs(state) { return .None }
+    let dir = std.path.join(state, "task-history/${record_id(root)}")
+    if !(std.sys.Fs.exists(dir) ?? false) || (std.path.resolve(dir) ?? "") != dir { return .None }
+    .Some(dir)
+}
+
+priv fn prior_file(root: str, dir: str, filename: str) -> Option<RunSummary> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$dir/$filename", 4 * 1024 * 1024) ?? return .None
+    let data: RunFile = std.json.decode_bytes(bytes) ?? return .None
+    if data.root != root { return .None }
+    let .Some(summary) = summarize_file(data) else { return .None }
+    if filename != "${record_id(summary.task)}.json" { return .None }
+    .Some(summary)
+}
+
+priv fn prior(root: str, directory: Option<str>, task: str) -> Option<RunSummary> needs { std.sys.Fs } {
+    let .Some(dir) = directory else { return .None }
+    let summary = prior_file(root, dir, "${record_id(task)}.json")
+    if summary is .Some(row) && row.task == task { return summary.clone() }
+    .None
+}
+
+priv fn history(p: Project, b: Book, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let task = ""
+    let json = false
+    let summary = false
+    for i in 1..args.len() {
+        let s = args[i]
+        if s == "--json" || s == "-J" { json = true }
+        else if s == "--summary" || s == "-s" { summary = true }
+        else if s.starts_with("-") || !task.is_empty() { fail unsupported("task history options") }
+        else { task = canonical_name(b, s) }
+    }
+    if !summary { fail unsupported("full history records. Use tasks history --summary for timings") }
+    let root = history_root(p)
+    let directory = history_dir(root)
+    let rows: Vec<RunSummary> = []
+    if !task.is_empty() {
+        if prior(root, directory, task) is .Some(item) { rows.push(item) }
+    } else if directory is .Some(dir) {
+        for file in std.sys.Fs.list(dir)? {
+            if !(file.kind is .File) || file.name.len() != 21 || !file.name.ends_with(".json") { continue }
+            if prior_file(root, dir, file.name) is .Some(item) { rows.push(item) }
+        }
+        rows.sort_by { a, b => std.text.cmp(a.task, b.task) }
+    }
+    if json {
+        output(std.json.encode_pretty(rows))?
+        output("\n")?
+    } else {
+        for row in rows {
+            let mid = if row.median_ms is .Some(t) { "${t}ms" } else { "-" }
+            output("${row.task}  ${row.runs} runs  ${row.failures} failed  median $mid  last ${row.last_ms}ms (${row.last_status})\n")?
+        }
+    }
+}
+
+test "task history accepts upstream fields and ignores arguments" {
+    let sample = """
+    {"root":"/work","version":1,"runs":[
+        {"task":"demo","status":"ok","duration_ms":11,"args":["hidden"],"started_at":"t"},
+        {"task":"demo","status":"ok","duration_ms":20,"args":[],"started_at":"t"},
+        {"task":"demo","status":"failed","duration_ms":90,"args":[],"exit_code":1,"started_at":"t"}]}
+    """
+    let record: RunFile = std.json.decode(sample)?
+    let .Some(value) = summarize_file(record) else {
+        assert false
+        return
+    }
+    assert (value.median_ms ?? 0) == 15 && value.runs == 3 && value.failures == 1
+    assert !std.json.encode(value).contains("hidden")
+}

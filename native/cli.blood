@@ -7,6 +7,7 @@ Usage: mise-blood [-C DIR] [-E ENV] <command> [arguments]
   tasks [ls] [--name-only | --json]      List available tasks
   tasks info NAME [--json]               Inspect a task
   tasks deps [NAME] [--dot]              Show dependencies
+  tasks history --summary [--json]       Read local run counts and durations
   tasks validate                          Check tasks without running them
   run [-qnf] [-j N] TASK [-- ARGS]       Run tasks and their dependencies
   env [--json]                            Print the configured environment
@@ -17,6 +18,8 @@ Usage: mise-blood [-C DIR] [-E ENV] <command> [arguments]
   unuse --no-prune TOOL                   Remove a local pin only
   install [--dry-run] [TOOL@VERSION]      Check existing local installations
   link TOOL@VERSION PATH                  Register a trusted local tool
+  vars [NAME ... | --json]                Show config variables and sources
+  settings get KEY | ls --local           Show explicitly configured settings
   config ls [--json]                      List configuration sources
   config get | set | unset                Read or edit local mise.toml
   set KEY=VALUE | unset KEY               Update a local environment variable
