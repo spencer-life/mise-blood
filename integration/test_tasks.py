@@ -171,7 +171,17 @@ class NativeTasks(unittest.TestCase):
             for option in ["--help", "-h"]:
                 self.assertEqual(self.call(name, option).stdout, help_text)
         self.assertEqual(
-            self.call("--no-config", "exec", "--", "printf", "%s", "--help").stdout,
+            # Host printf implementations disagree on an argument named --help.
+            self.call(
+                "--no-config",
+                "exec",
+                "--",
+                "/bin/sh",
+                "-c",
+                'printf "%s" "$1"',
+                "child",
+                "--help",
+            ).stdout,
             "--help",
         )
         self.assertEqual(self.config.read_text(), "[invalid")
