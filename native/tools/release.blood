@@ -38,9 +38,14 @@ priv fn pinned_release(item: toml.Value) -> Release {
     }
     let record = flat ?? nested ?? return Release { reason: "no linux-x64 asset in lockfile" }
     let .Table(fields) = record else { return Release { reason: "invalid linux-x64 record" } }
+    let issue = lock_metadata_issue(record)
+    if !issue.is_empty() { return Release { reason: issue } }
+    let size = (record.get_int("size") ?? 0).to_u64()
+    if size > MAX_MEMBER { return Release { reason: "locked archive exceeds the size limit" } }
     for field in fields {
         match field.key {
-            "url" | "url_api" | "checksum" => {}
+            "url" | "url_api" | "checksum" | "checksum_source" | "size" | "github_attestations" |
+            "provenance_verified" => {}
             // A trusted lock may record a GitHub attestation together with
             // its verified digest. Re-verification policies are rejected in
             // check_download_policy. No online attestation check is implied.
@@ -54,7 +59,7 @@ priv fn pinned_release(item: toml.Value) -> Release {
     if !valid_sha256(value) { return Release { reason: "a pinned SHA-256 checksum is required" } }
     let url = record.get_str("url") ?? ""
     if url.is_empty() { return Release { reason: "missing download URL in lockfile" } }
-    Release { url, sha256: std.text.ascii_lower_str(value) }
+    Release { url, sha256: std.text.ascii_lower_str(value), size }
 }
 
 pub struct Asset {
@@ -145,9 +150,7 @@ pub fn plan_asset(v: Version, release: Release) -> Option<Asset> {
             let repo = std.text.strip_prefix(v.backend, "aqua:") ??
                 std.text.strip_prefix(v.backend, "github:") ?? return .None
             if !github_asset(repo, version, url) { return .None }
-            let binary = std.path.file_name(repo) ?? return .None
-            if v.name != v.backend && (binary != v.name || guess_backend(v.name) != v.backend) { return .None }
-            programs = if binary == "uv" { ["uv", "uvx"] } else { [binary] }
+            programs = github_programs(v.name, v.backend, repo) ?? return .None
         }
     }
     .Some(Asset { layout: Layout { tree, member, programs }, url, file, checksum: release.sha256.clone() })

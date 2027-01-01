@@ -25,6 +25,8 @@ priv fn lock_asset_problem(tool: str, platform: str, asset: toml.Value) -> str {
     let url = asset.get_str("url") ?? ""
     let label = "$tool on platform $platform"
     if url.is_empty() { return "No lockfile URL found for $label (--locked mode)" }
+    let metadata_issue = mbl.tools.lock_metadata_issue(asset)
+    if !metadata_issue.is_empty() { return "$label: $metadata_issue" }
     let address = std.text.strip_prefix(url, "https://") ?? ""
     let parts = std.text.splitn(address, "/", 2)
     if parts.len() < 2 || parts[0].is_empty() || parts[1].is_empty() || parts[0].contains("@") ||
