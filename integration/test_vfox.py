@@ -1,8 +1,13 @@
 """Vfox hooks run only from an approved link or exact Git checkout."""
 
+import hashlib
+import io
 import json
 import shutil
+import tarfile
+import tomllib
 import unittest
+import zipfile
 
 from integration import test_plugins as fixture
 
@@ -170,3 +175,175 @@ class Vfox(unittest.TestCase):
         shutil.rmtree(self.source / "bin")
         self.metadata.write_text(METADATA)
         c.active("latest", "moonbeam", code=1)
+
+    def installer(self, suffix="", name="moonbeam"):
+        c = self.case
+        program = b'#!/bin/sh\necho "moonbeam $1"\n'
+        self.asset = self.source / f"release{suffix}"
+        if suffix == ".tar.gz":
+            with tarfile.open(self.asset, "w:gz") as archive:
+                member = tarfile.TarInfo(f"moonbeam-release/bin/{name}")
+                member.size = len(program)
+                member.mode = 0o755
+                archive.addfile(member, io.BytesIO(program))
+        elif suffix == ".zip":
+            with zipfile.ZipFile(self.asset, "w") as archive:
+                archive.writestr(f"bin/{name}", program)
+        else:
+            self.asset.write_bytes(program)
+        self.digest = hashlib.sha256(self.asset.read_bytes()).hexdigest()
+        self.download = self.hooks / "pre_install.lua"
+        self.specification = f"""\
+function PLUGIN:PreInstall(ctx)
+    return {{ version = ctx.version, url = "{self.asset.as_uri()}",
+             sha256 = "{self.digest}" }}
+end
+"""
+        self.download.write_text(self.specification)
+        self.env_keys = self.hooks / "env_keys.lua"
+        self.env_keys.write_text(
+            "function PLUGIN:EnvKeys(ctx)\n"
+            '  return {{key = "PATH", '
+            'value = ctx.sdkInfo[PLUGIN.name].path .. "/bin"}}\n'
+            "end\n"
+        )
+        self.folder = c.data / "installs" / "moonbeam"
+        self.slot = self.folder / "1.5.0"
+        c.config.write_text('[tools]\nmoonbeam = "1.5.0"\n')
+        c.call("plugins", "link", str(self.source))
+
+    def test_checked_archive_is_reusable_without_lua_and_recoverable(self):
+        c = self.case
+        self.installer(".tar.gz")
+        c.active("install", "--dry-run")
+        c.call("install", code=1)
+        c.active("install", code=1, MISE_DISABLE_TOOLS="vfox:moonbeam")
+        c.active("install", code=1, MISEBLOOD_TRUSTED_CONFIG_PATHS="")
+        self.assertFalse(self.folder.exists())
+        c.active("install")
+        meta = tomllib.loads((self.slot / ".miseblood.toml").read_text())
+        self.assertEqual(
+            meta,
+            {
+                "short": "moonbeam",
+                "full": "vfox:moonbeam",
+                "version": "1.5.0",
+                "sha256": self.digest,
+            },
+        )
+        self.metadata.write_text("error('unavailable')")
+        self.assertEqual(c.call("exec", "--", "moonbeam", "ok").stdout, "moonbeam ok\n")
+        self.assertEqual(
+            c.call("which", "moonbeam").stdout.strip(), str(self.slot / "bin/moonbeam")
+        )
+        self.assertEqual(c.call("latest", "-i", "moonbeam").stdout, "1.5.0\n")
+        c.active("install")
+        c.call("plugins", "uninstall", "moonbeam")
+        c.call("use", "--pin", "moonbeam@1")
+        c.call(
+            "uninstall", "moonbeam@1.5.0", code=1, MISE_DISABLE_TOOLS="vfox:moonbeam"
+        )
+        c.call("uninstall", "--dry-run", "moonbeam@1.5.0")
+        self.assertTrue(self.slot.is_dir())
+        c.call("uninstall", "moonbeam@1.5.0")
+        self.assertFalse(self.slot.exists())
+        recovery = c.data / ".miseblood-removed/moonbeam/1.5.0/bin/moonbeam"
+        self.assertTrue(recovery.is_file())
+
+    def test_zip_prefix_selection_and_multiple_versions(self):
+        c = self.case
+        self.installer(".zip")
+        c.active("install", "moonbeam@1")
+        self.assertTrue(self.slot.is_dir())
+        c.active("install", "moonbeam@1.1.0-rc.1")
+        c.active("install", "moonbeam@2.0.0")
+        self.assertEqual(c.call("latest", "-i", "moonbeam").stdout, "2.0.0\n")
+        self.assertEqual(c.call("exec", "--", "moonbeam", "1").stdout, "moonbeam 1\n")
+        c.call("uninstall", "moonbeam@1.1.0-rc.1")
+        self.assertTrue(self.slot.is_dir())
+        self.assertTrue((self.folder / "2.0.0").is_dir())
+
+    def test_no_unsigned_invalid_or_changed_downloads(self):
+        c = self.case
+        self.installer()
+        url = self.asset.as_uri()
+        for before, after in [
+            (self.digest, "0" * 64),
+            (self.digest, "not-a-digest"),
+            ("sha256", "md5"),
+            ("ctx.version", '"9.9.9"'),
+            ("url =", 'headers = { test = "private" }, url ='),
+            ("url =", "attestation = {}, url ="),
+            (url, self.metadata.as_uri().replace("metadata.lua", "../release")),
+            (url, "http://example.invalid/asset"),
+            (url, "https://github.com/org/demo/releases/download/v3.0.0/file.zip"),
+            (url, "https://github.com/org/demo/releases/download/1.5.0/file?private"),
+        ]:
+            with self.subTest(after=after):
+                self.download.write_text(self.specification.replace(before, after))
+                result = c.active("install", code=1)
+                self.assertNotIn("private", result.stdout + result.stderr)
+                self.assertFalse(self.folder.exists())
+        self.download.write_text(self.specification)
+        original = self.asset.with_name("original")
+        self.asset.rename(original)
+        self.asset.symlink_to(original)
+        c.active("install", code=1)
+        self.asset.unlink()
+        self.asset.write_text("changed")
+        self.assertIn("SHA-256", c.active("install", code=1).stderr)
+        self.assertFalse(self.folder.exists())
+
+    def test_no_unimplemented_setup_actions_or_redirected_paths(self):
+        c = self.case
+        self.installer()
+        for extra in [
+            "PLUGIN.downloads = false",
+            "PLUGIN.systemDependencies = {{name = 'extra'}}",
+            "function PLUGIN:PostInstall() end",
+            "function PLUGIN:PreUse() end",
+        ]:
+            with self.subTest(extra=extra):
+                self.metadata.write_text(METADATA + "\n" + extra + "\n")
+                c.active("install", code=1)
+        self.metadata.write_text(METADATA)
+        post = self.hooks / "post_install.lua"
+        post.write_text("function PLUGIN:PostInstall() end")
+        c.active("install", code=1)
+        post.unlink()
+        self.env_keys.write_text(
+            'function PLUGIN:EnvKeys() return {{key = "PATH", value = "/bin"}} end'
+        )
+        c.active("install", code=1)
+        self.assertFalse(self.folder.exists())
+        self.env_keys.unlink()
+        c.active("install")
+        self.assertEqual(c.call("exec", "--", "moonbeam", "2").stdout, "moonbeam 2\n")
+
+    def test_missing_program_and_invalid_receipt(self):
+        c = self.case
+        self.installer(".zip", name="other")
+        c.active("install", code=1)
+        self.assertFalse(self.folder.exists())
+        self.asset.write_bytes(b"not an executable")
+        self.download.write_text(
+            self.specification.replace(
+                self.digest, hashlib.sha256(self.asset.read_bytes()).hexdigest()
+            )
+        )
+        c.active("install", code=1)
+        self.assertFalse(self.folder.exists())
+        self.asset = self.source / "moonbeam"
+        self.asset.write_bytes(b"#!/bin/sh\nexit 0\n")
+        self.download.write_text(
+            self.specification.replace("release.zip", "moonbeam").replace(
+                self.digest, hashlib.sha256(self.asset.read_bytes()).hexdigest()
+            )
+        )
+        c.active("install")
+        receipt = self.slot / ".miseblood.toml"
+        receipt.write_text(receipt.read_text().replace("vfox:", "asdf:"))
+        c.call("exec", "--", "moonbeam", code=1)
+        c.call("use", "--pin", "moonbeam@1", code=1)
+        c.call("uninstall", "moonbeam@1.5.0", code=1)
+        self.assertTrue(self.slot.exists())

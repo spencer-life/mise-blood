@@ -1,6 +1,6 @@
 namespace mbl
 
-// Only asdf-aware commands accept declarations. Validate them separately
+// Only plugin-aware commands accept declarations. Validate them separately
 // and retain every other management guard in the standard tool catalog.
 priv fn plugin_install_catalog(p: Project, c: mbl.tools.Catalog) -> mbl.tools.Catalog
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
@@ -47,17 +47,21 @@ priv fn refresh_plugin_tool(p: Project, cli: Cli, opts: Installation, v: mbl.too
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     v.installed && v.may_fetch && !v.linked && !v.graph_pin && v.release.is_none() &&
         !opts.dry && !opts.status && !opts.locked && !opts.offline && opts.local.is_empty() &&
-        !opts.specs.is_empty() && v.backend == "asdf:${v.name}" && plugin_selector(v.requested) &&
+        !opts.specs.is_empty() && (v.backend == "asdf:${v.name}" || v.backend == "vfox:${v.name}") &&
+        plugin_selector(v.requested) &&
         plugin_present(v.name)? && !plugin_offline(p, cli)?
 }
 
 priv fn plugin_tool(p: Project, cli: Cli, v: mbl.tools.Version) -> PluginTool
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let slot = approved_plugin(p, cli, v.name)?
-    if slot.record.kind != "asdf" { fail unsupported("Vfox tool installation") }
     let policy = plugin_version_policy(p, cli, v.name, "")?
-    if policy.offline { fail invalid("offline: cannot run asdf installation scripts") }
-    let target = if v.installed { v.clone() } else { mbl.tools.asdf_request(v, v.version)? }
+    if policy.offline { fail invalid("offline: cannot run plugin installation hooks") }
+    let target = if v.installed { v.clone() } else { mbl.tools.plugin_request(v, v.version, slot.record.kind)? }
+    if target.backend != "${slot.record.kind}:${v.name}" { fail invalid("installed backend differs from plugin") }
+    if slot.record.kind == "vfox" {
+        return PluginTool { slot, target, prerelease: policy.prerelease, download: false, bins: false }
+    }
     let root = slot.record.identity.path
     if !plugin_script(root, "install")? || !plugin_script(root, "list-all")? {
         fail invalid("missing required asdf plugin scripts")
@@ -75,17 +79,15 @@ priv fn resolve_plugin_tool(p: Project, cli: Cli, item: PluginTool) -> mbl.tools
     if !plugin_selector(v.requested) { return v }
     let spec = std.text.strip_prefix(v.requested, "prefix:") ?? v.requested.clone()
     let versions = list_plugin_versions(p, cli, item.slot, item.prerelease)?
-    let selected = plugin_newest(versions, spec) ?? fail invalid("no asdf release for ${v.name}@$spec")
-    if selected == "latest" { fail invalid("expected a concrete version from bin/list-all") }
+    let selected = plugin_newest(versions, spec) ?? fail invalid("no plugin release for ${v.name}@$spec")
+    if selected == "latest" { fail invalid("expected a concrete version from the plugin") }
     if v.installed && v.version == selected { return v }
     v.installed = false
-    mbl.tools.asdf_request(v, selected)?
+    mbl.tools.plugin_request(v, selected, item.slot.record.kind)?
 }
 
 priv fn stage_plugin_tool(p: Project, cli: Cli, item: PluginTool, target: mbl.tools.Version, work: str) -> Vec<str>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Problem, std.sys.IoError } {
-    std.sys.Fs.create_dir_mode(work, 0o700)?
-    for sub in ["payload", "downloads"] { std.sys.Fs.create_dir_mode("$work/$sub", 0o700)? }
     let version = target.version
     if item.download {
         let _ = run_plugin(p, cli, item.slot, "download", work, version)?
@@ -111,17 +113,20 @@ priv fn install_plugin_tools(p: Project, cli: Cli, opts: Installation, missing: 
     for v in missing { if plugin_present(v.name)? { plugins += 1 } }
     if plugins == 0 { return false }
     if opts.locked || opts.offline || !opts.local.is_empty() || plugins != missing.len() {
-        fail invalid("install missing asdf tools separately without --locked, --offline or --archive")
+        fail invalid("install missing plugin tools separately without --locked, --offline or --archive")
     }
     check_download_policy(p)?
     let data = plugin_store(p, cli)?
     if !separate_stores(data, true, p.files.map { layer => layer.source.clone() }) {
-        fail invalid("asdf installation requires separate miseblood data, cache and state directories")
+        fail invalid("plugin installation requires separate miseblood data, cache and state directories")
     }
     let tools: Vec<PluginTool> = []
     for v in missing { tools.push(plugin_tool(p, cli, v)?) }
+    if (tools.any { item => item.slot.record.kind != tools[0].slot.record.kind }) {
+        fail invalid("install asdf and Vfox tools in separate operations")
+    }
     let fresh = tools.filter { item => !item.target.installed }
-    mbl.tools.check_asdf_destinations(fresh.map { item => item.target.clone() })?
+    mbl.tools.check_plugin_destinations(fresh.map { item => item.target.clone() })?
     let pending: Vec<PluginTool> = []
     let versions: Vec<mbl.tools.Version> = []
     for item in tools {
@@ -134,19 +139,32 @@ priv fn install_plugin_tools(p: Project, cli: Cli, opts: Installation, missing: 
         versions.push(selected)
     }
     if pending.is_empty() { return true }
-    mbl.tools.check_asdf_destinations(versions)?
-    let stage = std.r#test.TempDir.new_in(data, "asdf-install")?
+    mbl.tools.check_plugin_destinations(versions)?
+    let stage = std.r#test.TempDir.new_in(data, "plugin-install")?
     defer std.r#test.TempDir.close_quiet(move stage)
     for i in 0..pending.len() {
-        let paths = stage_plugin_tool(p, cli, pending[i], versions[i], "${stage.path()}/$i")?
-        pending[i].paths = paths
+        let item = pending[i]
+        let work = "${stage.path()}/$i"
+        std.sys.Fs.create_dir_mode(work, 0o700)?
+        for sub in ["payload", "downloads"] { std.sys.Fs.create_dir_mode("$work/$sub", 0o700)? }
+        if item.slot.record.kind == "vfox" {
+            if approved_plugin(p, cli, item.target.name)? != item.slot { fail invalid("Vfox plugin changed") }
+            let root = item.slot.record.identity.path
+            let source = vfox_download(root, versions[i])?
+            let selected = mbl.tools.stage_vfox(work, root, versions[i], source)?
+            versions[i] = selected
+        } else {
+            let paths = stage_plugin_tool(p, cli, item, versions[i], work)?
+            pending[i].paths = paths
+        }
     }
     for i in 0..pending.len() {
         let item = pending[i]
         if approved_plugin(p, cli, item.target.name)? != item.slot { fail invalid("plugin changed during installation") }
+        if item.slot.record.kind == "vfox" { continue }
         let bins = mbl.tools.stage_asdf("${stage.path()}/$i", versions[i], item.paths)?
         versions[i].bins = bins
     }
-    mbl.tools.publish_asdf(stage.path(), versions, opts.quiet)?
+    mbl.tools.publish_plugin_tools(stage.path(), versions, opts.quiet)?
     true
 }

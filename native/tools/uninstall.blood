@@ -105,7 +105,7 @@ priv fn removal_receipt(slot: std.os.DirFd, request: Removal)
     owned_dir(bin)?
     let programs: Vec<str> = [request.program.clone()]
     if request.name == "go" { programs.push("gofmt") }
-    if request.program == "uv" { programs.push("uvx") }
+    if request.program == "uv" && !request.backend.starts_with("vfox:") { programs.push("uvx") }
     for program in programs { removal_program(bin, program)? }
 }
 
@@ -136,9 +136,9 @@ priv fn check_removal(dirs: Roots, request: Removal, parent: std.os.DirFd, slot:
         fail std.os.Errno { code: std.os.EAGAIN }
     }
     if !writable_directory(parent) { fail std.os.Errno { code: std.os.EACCES } }
-    // Use a fresh cursor on each check. Only asdf supports a matching
-    // per-tool sidecar and exact non-semver version directories.
-    let plugin = request.backend == "asdf:${request.name}"
+    // Use a fresh cursor on each check. Plugins have a matching per-tool
+    // sidecar and can use exact non-semver version directories.
+    let plugin = request.backend == "asdf:${request.name}" || request.backend == "vfox:${request.name}"
     let listing = parent.open_dir_at_nofollow(".")?
     defer std.os.DirFd.close_quiet(move listing)
     let cursor = std.os.DirCursor.new()
@@ -215,6 +215,10 @@ priv fn retire(dirs: Roots, request: Removal, data: str, destination: str, sourc
 pub fn uninstall(c: Catalog, args: Vec<str>, sources: Vec<str>, asdf: bool = false) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, Publish } fails { std.sys.IoError } {
     let .Some(request) = removal_request(args, asdf) else { return reject("expected uninstall [--dry-run] TOOL@X.Y.Z for a supported native release") }
+    if asdf && installed_backend(roots(), request.name) == "vfox:${request.name}" {
+        request.backend = "vfox:${request.name}"
+        request.program = request.name.clone()
+    }
     if !removal_allowed(c, request) { return reject("unsupported layout, selection override or tool configuration for uninstall") }
     let dirs = roots()
     let data = store_data(dirs)?

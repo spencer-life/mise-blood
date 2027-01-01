@@ -10,23 +10,30 @@ pub fn selectable_asdf(name: str) -> bool needs { std.sys.Env, std.sys.Fs, std.o
     let tool = mbl.store_directory("${dirs.installs}/$name", false) ?? return false
     defer std.os.DirFd.close_quiet(move tool)
     if (try owned_dir(tool)).is_err() { return false }
-    (try asdf_file(tool, ASDF_BACKEND, asdf_metadata(name))).is_ok()
+    (try asdf_file(tool, ASDF_BACKEND, plugin_metadata(name, "asdf:$name"))).is_ok() ||
+        (try asdf_file(tool, ASDF_BACKEND, plugin_metadata(name, "vfox:$name"))).is_ok()
 }
 
 priv fn asdf_choice(name: str, selector: str) -> str
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     let catalog = Catalog {}
     if !selectable_asdf(name) || !set_request(mut catalog, "$name@$selector") {
-        fail std.sys.io(.Invalid, "invalid asdf tool selection")
+        fail std.sys.io(.Invalid, "invalid plugin tool selection")
     }
     let resolved = resolve(catalog, false)?
     if !resolved.unsupported.is_empty() || resolved.selected.len() != 1 || !resolved.missing.is_empty() {
-        fail std.sys.io(.Denied, "expected an installed asdf tool")
+        fail std.sys.io(.Denied, "expected an installed plugin tool")
     }
     let v = resolved.selected[0]
     if v.name != name || !v.installed || v.linked || v.bins.is_empty() ||
         !stable_triple(v.version) || (stable_triple(selector) && v.version != selector) {
-        fail std.sys.io(.Denied, "expected a stable asdf installation")
+        fail std.sys.io(.Denied, "expected a stable plugin installation")
+    }
+    if v.backend == "vfox:$name" {
+        let dir = mbl.store_directory(v.install_path, false) ?? fail std.sys.io(.Denied, "invalid Vfox install directory")
+        defer std.os.DirFd.close_quiet(move dir)
+        check_vfox_slot(dir, v) ?? fail std.sys.io(.Denied, "invalid native Vfox receipt")
+        return v.version.clone()
     }
     let bins = verify_asdf_record(resolved.roots, v) ?? fail std.sys.io(.Denied, "invalid native asdf receipt")
     if bins != v.bins { fail std.sys.io(.Denied, "asdf executable directories changed") }

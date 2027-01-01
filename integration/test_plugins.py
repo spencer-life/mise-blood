@@ -630,7 +630,7 @@ class Plugins(unittest.TestCase):
                 result = self.active("install", "moonbeam@2.0.0", code=1)
                 self.assertNotIn("hidden", result.stderr)
                 self.assertFalse((store / "2.0.0").exists())
-        self.assertFalse(any(self.data.glob(".asdf-install*")))
+        self.assertFalse(any(self.data.glob(".plugin-install*")))
         self.assertTrue((store / "1.0.0/bin/mbcolor").is_file())
         self.installer()
         script(binary / "list-bin-paths", "#!/bin/sh\necho ../external\n")

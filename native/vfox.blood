@@ -44,7 +44,9 @@ priv fn vfox_hook(root: str, hook: str, context: VfoxContext = VfoxContext {}) -
     vm.set_global("requested_version", lua.Value.from_str(context.version)) ?? fail invalid("invalid Vfox version")
     vm.set_global("version_path", lua.Value.from_str(context.install)) ?? fail invalid("invalid Vfox version directory")
     let runtime = """
-RUNTIME = { osType = "linux", archType = "amd64", version = "0.6.0", pluginDirPath = provider_root }
+OS_TYPE = "linux"
+ARCH_TYPE = "amd64"
+RUNTIME = { osType = OS_TYPE, archType = ARCH_TYPE, version = "0.6.0", pluginDirPath = provider_root }
 os = { getenv = function(_) return nil end }
 """
     let _ = vm.eval(runtime) ?? fail invalid("invalid Vfox runtime")
@@ -57,7 +59,11 @@ os = { getenv = function(_) return nil end }
     }
     let call = match hook {
         "available" => "return PLUGIN:Available({})"
-        "pre_install" => "return PLUGIN:PreInstall({ version = requested_version, args = {} })"
+        "pre_install" => """
+if PLUGIN.PostInstall or PLUGIN.PreUse or PLUGIN.PreUninstall or PLUGIN.downloads == false
+    or PLUGIN.systemDependencies then error("unsupported Vfox actions") end
+return PLUGIN:PreInstall({ version = requested_version, args = {} })
+"""
         "env_keys" => """
 if not PLUGIN.EnvKeys then return {{key = "PATH", value = version_path .. "/bin"}} end
 local entry = { version = requested_version, path = version_path }
@@ -101,4 +107,30 @@ priv fn vfox_versions(slot: PluginSlot, prerelease: bool) -> Vec<PluginRelease>
     }
     versions.reverse()
     versions
+}
+
+// The supported profile has one download, a strong digest and one PATH
+// entry. Reject additional requests, headers and verification steps.
+priv fn vfox_download(root: str, v: mbl.tools.Version) -> mbl.tools.Release
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    for hook in ["post_install", "pre_use", "pre_uninstall"] {
+        if status_stat("$root/hooks/$hook.lua")?.is_some() { fail unsupported("Vfox $hook hooks") }
+    }
+    let context = VfoxContext { version: v.version.clone(), install: v.install_path.clone() }
+    let info = vfox_hook(root, "pre_install", context)?
+    let .Table(fields) = info else { fail invalid("invalid Vfox download record") }
+    for field in fields {
+        let key = field.key.to_str() ?? fail invalid("expected Vfox download fields")
+        if key != "url" && key != "version" && key != "sha256" && key != "note" {
+            fail unsupported("additional Vfox download settings")
+        }
+    }
+    if vfox_field(info, "version")? != v.version { fail invalid("Vfox returned a different tool version") }
+    let keys = vfox_items(vfox_hook(root, "env_keys", context)?)?
+    if keys.len() != 1 || vfox_field(keys[0], "key")? != "PATH" ||
+        vfox_field(keys[0], "value")? != "${v.install_path}/bin" {
+        fail unsupported("Vfox environment other than the tool bin directory")
+    }
+    if keys[0] is .Table(entry) && entry.len() != 2 { fail unsupported("Vfox PATH modifiers") }
+    mbl.tools.Release { url: vfox_field(info, "url")?, sha256: vfox_field(info, "sha256")? }
 }

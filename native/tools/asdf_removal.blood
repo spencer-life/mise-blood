@@ -6,13 +6,18 @@ pub fn asdf_removal(args: Vec<str>) -> bool
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     let .Some(item) = removal_request(args, true) else { return false }
     let path = "${roots().installs}/${item.folder}/${item.version}/$ASDF_RECEIPT"
-    mbl.status_stat(path)?.is_some()
+    mbl.status_stat(path)?.is_some() || installed_backend(roots(), item.name) == "vfox:${item.name}"
 }
 
 priv fn asdf_removal_receipt(parent: std.os.DirFd, slot: std.os.DirFd, request: Removal, path: str)
     needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    asdf_file(parent, ASDF_BACKEND, plugin_metadata(request.name, request.backend))?
+    if request.backend == "vfox:${request.name}" {
+        if !absent("$path/$ASDF_RECEIPT") { fail bad_archive() }
+        removal_receipt(slot, request)?
+        return
+    }
     if !absent("$path/.miseblood.toml") { fail bad_archive() }
-    asdf_file(parent, ASDF_BACKEND, asdf_metadata(request.name))?
     let paths = asdf_read_paths(slot, request.name, request.version)?
     asdf_programs(slot, paths)?
 }

@@ -56,7 +56,8 @@ pub fn latest_installed(name: str, prefix: str, prerelease: bool, before: i64 = 
             !raw.starts_with("$requested.") { continue }
         last = .Some(version.clone())
         if !prerelease {
-            if marked.contains(candidate) || (backend.starts_with("asdf:") && mbl.plugin_prerelease(version)) { continue }
+            let plugin = backend.starts_with("asdf:") || backend.starts_with("vfox:")
+            if marked.contains(candidate) || (plugin && mbl.plugin_prerelease(version)) { continue }
             if (!prefix.is_empty() || recorded) && !matches("latest", version) { continue }
             if !prefix.is_empty() && (name == "python" || name.starts_with("pipx:")) && python_prerelease(raw) {
                 continue

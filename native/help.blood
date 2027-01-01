@@ -158,8 +158,9 @@ A stub uses its own project's lockfile and runs in the caller's directory.
 install [OPTIONS] [TOOL@VERSION ...]
 Install missing tools. Direct releases include Node, Go, Bun, Deno and
 selected CPython builds. Approved asdf plugins run install scripts in a
-separate batch. A named, locked cargo:NAME request compiles reviewed crates
-and may run build scripts. Other tools need a trusted Linux x64 lock entry.
+separate batch. Vfox plugins can install a checksummed standalone program.
+A named, locked cargo:NAME request compiles reviewed crates and may run
+build scripts. Other tools need a trusted Linux x64 lock entry.
 
   --locked          Require a matching lock for missing installations
   --archive PATH    Verify one archive or a directory of locked wheels or crates
@@ -203,7 +204,7 @@ stays outside the managed store and never replaces user files, even with -y.
         "uninstall" => """
 uninstall [--dry-run|-n] TOOL@X.Y.Z
 Move one exact native Node, Go, Bun, Deno, supported Aqua/GitHub release or
-asdf installation into private recovery. Prints the destination. No permanent
+plugin installation into private recovery. Prints the destination. No permanent
 deletion, dependency pruning or edits to configuration. Requires the
 original native install receipt and separate stores.
 """
@@ -214,7 +215,7 @@ and MISEBLOOD_CACHE_DIR explicitly. Existing installations are never replaced.
 """
         "use" | "u" => """
 use [OPTIONS] TOOL[@VERSION] ...
-Select stable core or installed asdf versions in the local mise.toml.
+Select stable core or installed plugin versions in the local mise.toml.
 Supported missing core releases can be installed. Bare names prefer the newest
 installed version.
 

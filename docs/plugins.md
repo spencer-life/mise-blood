@@ -183,6 +183,28 @@ Plugin downloads carry no CLI-verified archive digest. Installed tools work
 in tasks, `exec` and `reshim` without running the plugin again. Removing
 the plugin preserves those tools and their receipts.
 
+## Installing a standalone Vfox tool
+
+Use the same short-name commands as for asdf. The approved provider must
+return the selected version, a URL and a SHA-256 digest from `PreInstall`.
+The URL must point to a public GitHub release with the selected tag
+(`1.2.3` or `v1.2.3`), or to a regular file directly inside the reviewed
+plugin directory. Development plugins can construct the latter with
+`"file://" .. RUNTIME.pluginDirPath .. "/demo.tar.gz"`.
+
+The installer verifies the digest before extraction. It accepts a raw
+Linux x64 executable or script, optionally gzip-compressed, or one named
+program inside a ZIP, TAR or gzip-compressed TAR archive. For a plugin
+named `demo`, the resulting program is `bin/demo`. The ordinary archive
+receipt `.miseblood.toml` records the verified digest. The backend record
+identifies `vfox:demo`.
+
+An optional `EnvKeys` hook must expose only the installed `bin` directory
+on PATH. Plugins that require other environment changes, setup or removal
+hooks, system dependencies, HTTP headers or extra verification steps are
+unsupported. Install Vfox and asdf tools in separate operations. Installed
+programs work without running Lua again.
+
 ## Retiring one installed tool version
 
 Use the exact installed label. The preview and the move both validate the
