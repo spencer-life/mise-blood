@@ -171,7 +171,7 @@ priv fn project_env(p: Project) -> Changes needs { std.sys.Env, std.sys.Fs } fai
 }
 
 priv fn tool_catalog(p: Project) -> mbl.tools.Catalog needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
-    let c = mbl.tools.Catalog { trusted_lock_roots: p.trusted.clone() }
+    let c = mbl.tools.Catalog { cwd: p.cwd.clone(), trusted_lock_roots: p.trusted.clone() }
     for f in p.files {
         if f.doc.get("tools").is_some() || !f.asdf.is_empty() || f.doc.get("settings").is_some() || f.doc.get("tool_config").is_some() {
             require_trust(p, f.source)?

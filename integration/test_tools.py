@@ -592,6 +592,86 @@ class ToolCompatibility(unittest.TestCase):
         self.assertEqual(list(Path(cache).iterdir()), [])
         self.assertFalse(os.path.lexists(self.installs / "node/26.22.0"))
 
+    def test_chdir_affects_environment_path_tools_but_not_explicit_cli_paths(self):
+        vendor = self.local_tools()
+        nested = self.project / "sub/vendor/bin"
+        nested.mkdir(parents=True)
+        script(nested / "child-only", ECHO)
+        (nested / "node").symlink_to("child-only")
+        self.config.write_text('[tasks.demo]\nrun = "child-only task"\n')
+        self.env["MISE_NODE_VERSION"] = "path:./vendor"
+        root = ("-C", "sub")
+        self.assertEqual(self.compare(*root, "where", "node"), f"{nested.parent}\n")
+        self.assertEqual(self.compare(*root, "which", "node"), f"{nested}/node\n")
+        self.compare(*root, "current", "node")
+        self.compare(*root, "bin-paths")
+        self.compare(*root, "env", "--paths")
+        self.compare(*root, "exec", "--", "child-only", "ok")
+        self.assertEqual(self.compare(*root, "run", "-q", "demo"), "task\n")
+        spec = "node@path:./vendor"
+        self.assertEqual(self.compare(*root, "where", spec), f"{vendor}\n")
+        self.compare(*root, "which", "vendor-only", "--tool", spec)
+        self.compare(*root, "exec", spec, "--", "vendor-only", "ok")
+
+    def test_link_rejects_untrusted_and_stale_executables_before_any_write(self):
+        vendor = self.local_tools()
+        outside = self.project.with_name("outside")
+        outside.mkdir()
+        script(outside / "node", ECHO)
+        filtered = vendor / ".mise-bins"
+        filtered.mkdir()
+        (filtered / "node").symlink_to("../bin/node")
+        args = ("link", "node@26.22.0", "./vendor")
+        slot = self.installs / "node/26.22.0"
+        cache = Path(self.env["MISE_CACHE_DIR"])
+        for program, target in (
+            (vendor / "bin/node", outside / "node"),
+            (filtered / "node", outside / "node"),
+            (filtered / "node", vendor / "bin/missing"),
+        ):
+            with self.subTest(program=program, target=target):
+                original = program.readlink()
+                program.unlink()
+                program.symlink_to(target)
+                self.assert_refused(*args)
+                self.assertFalse(os.path.lexists(slot))
+                self.assertEqual(list(cache.iterdir()), [])
+                self.assertEqual(program.readlink(), target)
+                program.unlink()
+                program.symlink_to(original)
+
+    def test_link_rechecks_executables_after_registration_even_through_alias(self):
+        vendor = self.local_tools()
+        args = ("link", "node@26.22.0", "./vendor")
+        self.config.write_text(
+            '[tools]\nnode = "26"\n[tasks.demo]\nrun = "node unsafe"\n'
+        )
+        result = self.invoke(self.blood, *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        slot = self.installs / "node/26.22.0"
+        (slot.parent / "26").symlink_to("./26.22.0")
+        self.compare("which", "node")
+        outside = self.project.with_name("outside")
+        outside.mkdir()
+        script(outside / "node", ECHO)
+        program = vendor / "bin/node"
+        program.unlink()
+        program.symlink_to(outside / "node")
+        self.env["MISE_BLOOD_FALLBACK"] = str(self.rust)
+        self.assert_refused(*args)
+        self.assert_refused("which", "node")
+        self.assert_refused("bin-paths")
+        self.assert_refused("exec", "--", "node", "unsafe")
+        self.assert_refused("run", "--skip-tools", "-q", "demo")
+        self.assertEqual(slot.readlink(), vendor)
+        self.assertEqual(program.readlink(), outside / "node")
+        self.config.write_text('[tools]\nnode = "system"\n')
+        self.assert_refused("which", "node", "--tool=node@26.22.0")
+        self.assert_refused("exec", "node@26.22.0", "--", "node", "unsafe")
+        self.config.write_text('[tools]\nnode = "26.22.0"\n')
+        self.env["MISE_TRUSTED_CONFIG_PATHS"] += os.pathsep + str(outside)
+        self.assertEqual(self.compare("exec", "--", "node", "ok"), "ok\n")
+
     def test_link_honors_the_original_version_lock(self):
         # Rust derives its lock name from the cache and version, independent
         # of the installation root. Hold its actual files across a second store.

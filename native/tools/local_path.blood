@@ -21,6 +21,8 @@ priv fn tool_path(raw: str, origin: PathOrigin, home: str) -> str
     }
     let base = if std.path.is_abs(raw) { "/" }
         else if raw == "~" || raw.starts_with("~/") { home.clone() }
+        // Environment selections see -C, explicit CLI selectors retain the original cwd.
+        else if origin.source.starts_with("MISE_") && !origin.root.is_empty() { origin.root.clone() }
         else if !std.path.is_abs(origin.source) { std.path.resolve(".")? }
         else if fragment || origin.root.is_empty() { parent }
         else { origin.root.clone() }
@@ -53,6 +55,17 @@ priv fn check_local_dir(dirs: Roots, path: str) needs { std.sys.Fs } fails { std
     }
 }
 
+// A command or task shell may search every entry exposed on PATH.
+// Verify each link before exposing a directory or registering an install.
+priv fn check_local_bin(dirs: Roots, bin: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    check_local_dir(dirs, bin)?
+    for entry in std.sys.Fs.list(bin)? {
+        if !(entry.kind is .Symlink) { continue }
+        let target = trusted_target(dirs, "$bin/${entry.name}")?
+        let _ = std.sys.Fs.stat(target)?
+    }
+}
+
 priv fn local_path_version(dirs: Roots, name: str, spec: str, backend: str, origin: PathOrigin) -> Version
     needs { std.sys.Fs } fails { std.sys.IoError } {
     if backend.is_empty() { fail std.sys.io(.Invalid, "unknown tool backend for a local path") }
@@ -62,16 +75,7 @@ priv fn local_path_version(dirs: Roots, name: str, spec: str, backend: str, orig
     check_local_dir(dirs, path)?
     let bins = bin_dirs(path, backend)
     if bins.is_empty() { fail std.sys.io(.NotFound, "local tool executable directory") }
-    // A command or task shell may search every entry exposed on PATH.
-    // Validate every symlink in each selected executable directory.
-    for bin in bins {
-        check_local_dir(dirs, bin)?
-        for entry in std.sys.Fs.list(bin)? {
-            if !(entry.kind is .Symlink) { continue }
-            let target = trusted_target(dirs, "$bin/${entry.name}")?
-            let _ = std.sys.Fs.stat(target)?
-        }
-    }
+    for bin in bins { check_local_bin(dirs, bin)? }
     let display = if home.is_empty() || !nested(home, path) { path.clone() }
         else { "~${path[home.len()..path.len()]}" }
     let label = "path:$display"

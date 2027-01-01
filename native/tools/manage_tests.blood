@@ -93,9 +93,54 @@ test "a trusted native link is idempotent and cannot replace a version" {
             let path = "$root/data/installs/node/26.15.0"
             assert std.sys.Fs.read_link(path)? == "$project/vendor"
             assert set_request(mut c, "node@26.15.0")
+            assert (try resolve(c)).is_err()
+            c.trusted_lock_roots = trusted.clone()
             let r = resolve(c)?
             assert r.selected[0].linked
             assert r.paths == ["$path/bin"]
         }
+    }
+}
+
+test "link checks both executable directories and requires current trust on selection" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
+        std.sys.Fs.make_dir_all("/tools/node")?
+        std.sys.Fs.make_dir_all("/project/vendor/bin")?
+        std.sys.Fs.make_dir_all("/project/vendor/.mise-bins")?
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.write_text("/project/vendor/bin/local", "local")?
+        std.sys.write_text("/outside/node", "other")?
+        std.sys.Fs.symlink("local", "/project/vendor/bin/node")?
+        std.sys.Fs.symlink("../bin/node", "/project/vendor/.mise-bins/node")?
+        let dirs = Roots { trusted: ["/project"] }
+        assert safe_link_source(dirs, "/project/vendor")
+        std.sys.Fs.symlink("/project/vendor", "/tools/node/26.22.0")?
+        std.sys.Fs.symlink("./26.22.0", "/tools/node/26")?
+        let c = Catalog { trusted_lock_roots: dirs.trusted.clone() }
+        assert set_request(mut c, "node@26")
+        assert resolve(c)?.paths == ["/tools/node/26/.mise-bins"]
+        std.sys.Fs.symlink("/outside/node", "/project/vendor/bin/unpublished")?
+        assert !safe_link_source(dirs, "/project/vendor")
+        std.sys.Fs.symlink("../bin/unpublished", "/project/vendor/.mise-bins/other")?
+        assert (try resolve(c)).is_err()
+        c.trusted_lock_roots.push("/outside")
+        assert resolve(c)?.paths == ["/tools/node/26/.mise-bins"]
+    }
+}
+
+test "ordinary installs and backend-managed version links retain their own layout" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
+        std.sys.Fs.make_dir_all("/tools/node/26.15.0/bin")?
+        std.sys.Fs.make_dir_all("/tools/dotnet")?
+        std.sys.Fs.make_dir_all("/runtime/bin")?
+        std.sys.write_text("/runtime/bin/node", "managed")?
+        std.sys.Fs.symlink("/runtime/bin/node", "/tools/node/26.15.0/bin/node")?
+        std.sys.Fs.symlink("/runtime", "/tools/dotnet/10.0.0")?
+        let c = Catalog {}
+        assert set_request(mut c, "node@26.15.0")
+        assert set_request(mut c, "dotnet@10.0.0")
+        assert resolve(c)?.paths == ["/tools/node/26.15.0/bin", "/tools/dotnet/10.0.0/bin"]
     }
 }

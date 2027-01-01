@@ -12,6 +12,7 @@ pub struct Request {
 }
 
 pub struct Catalog {
+    pub cwd: str = "",
     pub requests: Map<str, Request> = Map.new(),
     pub unsupported: Vec<str> = [],
     pub disabled: Vec<str> = [],

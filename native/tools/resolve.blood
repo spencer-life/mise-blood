@@ -393,9 +393,20 @@ priv fn resolve_version(
     let path = "$root/$version$label"
     let system = version == "system"
     let installed = system || (installed_dir(path) && !runtime_alias(path) && complete(dirs, dir, "$version$label"))
-    let linked = !system && (if installed { (try std.sys.Fs.read_link(path)).is_ok() } else { broken_link(path) })
+    let linked = !system && (if installed { std.sys.Fs.lstat(path)?.kind is .Symlink } else { broken_link(path) })
     let runtime = if installed && !system && pinned.is_none() { runtime_dir(root, spec, path) } else { path.clone() }
     let bins: Vec<str> = if installed && !system { bin_dirs(runtime, backend) } else { [] }
+    // A user link can change after registration. Check its target on each
+    // selection, including through a runtime alias. Ordinary installed
+    // directories and backend-owned links use their existing resolver.
+    if installed && linked && selection_tool(dir) {
+        let destination = std.path.join(root, std.sys.Fs.read_link(path)?)
+        check_local_dir(dirs, destination)?
+        for bin in bins {
+            let suffix = std.text.strip_prefix(bin, runtime) ?? fail std.sys.io(.Denied, "linked tool path")
+            check_local_bin(dirs, "$destination$suffix")?
+        }
+    }
     let display = if version == spec { version } else { display_version(backend, version) }
     .Some(Version {
         name: name.clone(), version: display, requested: spec, source: source.clone(), backend,
@@ -415,7 +426,7 @@ priv fn effective_requests(c: Catalog) -> Map<str, Request> needs { std.sys.Env 
         let name = unalias(folder(key[5..key.len() - 8]))
         if !valid_name(name) || out.contains(name) { continue }
         let versions = std.text.split_whitespace(value)
-        if !versions.is_empty() { out.insert(name, Request { source: key.clone(), versions }) }
+        if !versions.is_empty() { out.insert(name, Request { source: key.clone(), root: c.cwd.clone(), versions }) }
     }
     Map.union_with(move out, c.requests.clone()) { move override, move _declared => override }
 }
