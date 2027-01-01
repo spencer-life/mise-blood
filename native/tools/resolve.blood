@@ -93,33 +93,43 @@ priv fn pins(path: str, dirs: Roots) -> Map<str, Vec<Pin>>
     parse_pins(path, dirs, doc)?
 }
 
-priv fn parse_pins(path: str, dirs: Roots, doc: toml.Value) -> Map<str, Vec<Pin>>
-    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
-    let map: Map<str, Vec<Pin>> = Map.new()
+// The lock editor and resolver share the same format and request binding rules.
+pub fn lock_revision(doc: toml.Value, path: str) -> i64 fails { std.sys.IoError } {
     let revision = if doc.get("lockfile_version").is_some() { doc.get_int("lockfile_version") ?? -1 } else { 0 }
     if revision < 0 || revision > 8 { fail std.sys.io(.Invalid, path) }
     if revision < 7 && doc.get("native-packages").is_some() { fail std.sys.io(.Invalid, path) }
     if revision < 5 && (doc.get("package-pins").is_some() || doc.get("package-pin-conflicts").is_some()) {
         fail std.sys.io(.Invalid, path)
     }
+    revision
+}
+
+pub fn lock_record(item: toml.Value, revision: i64, path: str) -> Pin fails { std.sys.IoError } {
+    if !lock_fields_supported(item, revision) { fail std.sys.io(.Invalid, path) }
+    let v = if item is .Str(label) { label.clone() } else { item.get_str("version") ?? "" }
+    if v.is_empty() { fail std.sys.io(.Invalid, path) }
+    let backend = item.get_str("backend") ?? ""
+    let specs: Vec<str> = []
+    if item.get("specifiers") is .Some(raw) {
+        let .Array(requested) = raw else { fail std.sys.io(.Invalid, path) }
+        for spec in requested {
+            let .Str(s) = spec else { fail std.sys.io(.Invalid, path) }
+            if revision > 0 { specs.push(s.clone()) }
+        }
+    }
+    Pin { version: v, backend, specs, versioned: revision > 0, release: pinned_release(item) }
+}
+
+priv fn parse_pins(path: str, dirs: Roots, doc: toml.Value) -> Map<str, Vec<Pin>>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    let map: Map<str, Vec<Pin>> = Map.new()
+    let revision = lock_revision(doc, path)?
     let .Some(table) = doc.get("tools") else { return map }
     let .Table(entries) = table else { fail std.sys.io(.Invalid, path) }
     for entry in entries {
         let .Array(items) = entry.value else { fail std.sys.io(.Invalid, path) }
         for item in items {
-            if !lock_fields_supported(item, revision) { fail std.sys.io(.Invalid, path) }
-            let v = if item is .Str(label) { label.clone() } else { item.get_str("version") ?? "" }
-            if v.is_empty() { fail std.sys.io(.Invalid, path) }
-            let backend = item.get_str("backend") ?? ""
-            let specs: Vec<str> = []
-            if item.get("specifiers") is .Some(raw) {
-                let .Array(requested) = raw else { fail std.sys.io(.Invalid, path) }
-                for spec in requested {
-                    let .Str(s) = spec else { fail std.sys.io(.Invalid, path) }
-                    if revision > 0 { specs.push(s.clone()) }
-                }
-            }
-            let pin = Pin { version: v, backend, specs, versioned: revision > 0, release: pinned_release(item) }
+            let pin = lock_record(item, revision, path)?
             for kind in ["aube", "uv"] {
                 if item.get(kind) is .Some(graph) {
                     let .Table(fields) = graph else { fail std.sys.io(.Invalid, path) }
@@ -364,22 +374,28 @@ priv fn lock_matches(spec: str, version: str) -> bool {
 
 // Bindings take precedence over unbound legacy rows. A missing pinned install
 // must never float to a different local version, even when the latter exists.
-priv fn select_pin(pins_for_tool: Vec<Pin>, spec: str, source: str) -> Option<Pin> fails { std.sys.IoError } {
-    let bound: Option<Pin> = .None
-    let fallback: Option<Pin> = .None
-    for pin in pins_for_tool {
+pub fn lock_index(pins_for_tool: Vec<Pin>, spec: str, source: str) -> Option<u64> fails { std.sys.IoError } {
+    let bound: Option<u64> = .None
+    let fallback: Option<u64> = .None
+    for i in 0..pins_for_tool.len() {
+        let pin = pins_for_tool[i]
         if pin.specs.contains(spec) {
             if bound.is_some() { fail std.sys.io(.Invalid, source) }
-            bound = .Some(pin.clone())
+            bound = .Some(i)
         } else if pin.specs.is_empty() && lock_matches(spec, pin.version) {
             if fallback is .Some(prior) {
                 if !pin.versioned && spec != "latest" { continue }
-                if !(compare_versions(pin.version, prior.version) is .Greater) { continue }
+                if !(compare_versions(pin.version, pins_for_tool[prior].version) is .Greater) { continue }
             }
-            fallback = .Some(pin.clone())
+            fallback = .Some(i)
         }
     }
     if bound.is_some() { bound } else { fallback }
+}
+
+priv fn select_pin(pins_for_tool: Vec<Pin>, spec: str, source: str) -> Option<Pin> fails { std.sys.IoError } {
+    let .Some(index) = lock_index(pins_for_tool, spec, source)? else { return .None }
+    .Some(pins_for_tool[index].clone())
 }
 
 pub fn rust_release(version: str) -> bool {

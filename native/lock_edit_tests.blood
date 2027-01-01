@@ -1,0 +1,59 @@
+namespace mbl
+
+priv fn interpreter_update(version: str, requested: str, previous: str = "") -> LockUpdate fails { Problem } {
+    LockUpdate { name: "python", requested: requested.clone(), previous: previous.clone(), version: version.clone(),
+        backend: "core:python", release: mbl.tools.python_build(version) ?? fail invalid("test interpreter") }
+}
+
+test "lock updates preserve siblings, comment text, CRLF and unchanged bindings" {
+    let update = interpreter_update("3.13.18", "3.13")?
+    let text = "# project\r\nlockfile_version = 3\r\n\r\n[[tools.node]]\r\nversion = '22.1.0' # keep\r\n"
+    let appended = updated_lock(text, [update.clone()])?
+    assert appended.starts_with(text)
+    assert !appended.replace("\r\n", "").contains("\n")
+    assert updated_lock(appended, [update.clone()])? == appended
+    let patched = updated_lock(appended, [interpreter_update("3.14.11", "3.14", "3.13")?])?
+    assert patched.starts_with(text)
+    assert patched.contains("version = \"3.14.11\"")
+    assert patched.contains("specifiers = [\"3.14\"]")
+    assert !patched.contains("3.13")
+    let extra = "[tools.python.\"platforms.macos-arm64\"]\r\nchecksum = 'other'\r\nurl = 'other'\r\n"
+    let mixed = "$appended$extra"
+    assert updated_lock(mixed, [update.clone()])? == mixed
+    let replacing = interpreter_update("3.14.11", "3.14", "3.13")?
+    assert (try updated_lock(mixed, [replacing])).is_err()
+}
+
+test "lock writes bind multiple tools and versions without ambiguous resolutions" {
+    let first = interpreter_update("3.13.18", "3.13")?
+    let second = interpreter_update("3.15.3", "3.15")?
+    let also = interpreter_update("3.15.3", "latest")?
+    let text = updated_lock("", [first, second, also])?
+    let doc = parsed(text, "mise.lock")?
+    assert lock_revision_number(doc)? == 5
+    let rows = lock_records(doc, "python")?
+    assert rows.len() == 2
+    assert rows[0].specs == ["3.13"]
+    assert rows[1].specs == ["3.15", "latest"]
+    let change = interpreter_update("3.14.11", "latest")?
+    assert (try updated_lock(text, [change])).is_err()
+    assert (try updated_lock("lockfile_version = 99", [interpreter_update("3.14.11", "3")?])).is_err()
+    assert (try updated_lock("", [interpreter_update("3.14.11", "3.1")?])).is_err()
+}
+
+test "locking repairs incomplete metadata without accepting a conflicting digest" {
+    let pinned = interpreter_update("3.13.18", "3.13")?
+    let head = "lockfile_version = 3\n[[tools.python]]\nversion = '3.13.18'\n"
+    let text = updated_lock(head, [pinned.clone()])?
+    assert text.contains("3.13.18")
+    let placeholder = "$head[tools.python.platforms.linux-x64]\nurl = '${pinned.release.url}' # keep\n"
+    let repaired = updated_lock(placeholder, [pinned.clone()])?
+    assert repaired.contains(" # keep\n") && repaired.contains(pinned.release.sha256)
+    assert !repaired.contains("\"platforms.linux-x64\"")
+    let conflicting = "${placeholder}checksum = 'sha256:changed'\n"
+    assert (try updated_lock(conflicting, [pinned.clone()])).is_err()
+    let foreign = "${head}backend = 'other'\n"
+    assert (try updated_lock(foreign, [pinned.clone()])).is_err()
+    let unknown = "${placeholder}tree = 'additional-check'\n"
+    assert (try updated_lock(unknown, [pinned])).is_err()
+}
