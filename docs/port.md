@@ -492,8 +492,9 @@ must have a SHA-256 digest. As with [mise's default attestation policy](https://
 a trusted lockfile can vouch for a GitHub attestation recorded alongside
 the digest. The installer checks the archive digest without fetching the
 attestation again. It refuses required re-verification, other provenance
-types, missing checksums and package graphs. The installer never runs a
-downloaded script or a postinstall hook.
+types and missing checksums. The installer never runs a downloaded
+script or a postinstall hook. Only the [Python application subset](#locked-python-applications)
+below can install a dependency graph.
 
 Use `install --locked --archive FILE TOOL` to verify and install one matching
 archive without network access. `--offline`, `MISE_OFFLINE=1` or
@@ -513,6 +514,26 @@ overwritten. This operation creates neither shims nor version aliases.
 Both installation and activation treat incomplete and pending postinstall
 markers in the cache or state directory as unfinished work, even after a
 state migration. Resolve stale markers with the installer that created them.
+
+### Locked Python applications
+
+For a project such as this repository, `install --locked` can install a
+`pipx:` console application with a pinned CPython interpreter. It accepts a
+single exact dependency with one universal pure-Python wheel from PyPI.
+The adjacent `uv.lock` must match the SHA-256 in the trusted `mise.lock`.
+The installer checks both the sidecar and the wheel using the system
+`sha256sum` before parsing or extracting them. To install one wheel offline
+after installing its interpreter, use
+`miseblood install --locked --archive FILE.whl pipx:NAME`.
+
+This subset supports uv lock format 1 revision 5, an exact three-part
+version, a simple Python minimum version, a package matching the distribution
+name and one matching console command. The generated launcher uses the
+selected interpreter in isolated mode, with user site packages and
+`PYTHONPATH` disabled. The tool store path is part of the launcher's identity.
+Install again in the new location if moving the store. Other dependency
+graphs, source builds, compiled extensions and postinstall hooks are
+unsupported.
 
 ## Trust and delegation
 
@@ -574,6 +595,10 @@ The repository was generated from version 1 of
 The initial trees matched at `1689d8d7f32ade7486c93fbf0cba3871ccede0e9`.
 After the owner made the project public it adopted the public Renovate
 configuration and retained the local CI workflow with isolated mise state.
-Dependency updates require review. No Git hooks are installed by this project.
+The Linux x64 Taplo 0.10.0 lock now uses the SHA-256 from
+[the matching upstream release entry](../bench/fixtures/large/mise.lock.in#L1200-L1203).
+The archive matched both the previous BLAKE3 and the SHA-256 pins. The URL
+and executable bytes are unchanged. Dependency updates require review.
+No Git hooks are installed by this project.
 
 See [the comparison method](../bench/README.md) and [the security policy](../SECURITY.md).

@@ -115,6 +115,13 @@ priv fn verify_record(v: Version) needs { std.sys.Fs } fails { std.sys.IoError }
         (meta.get_str("version") ?? "") != v.version || !valid_sha256(digest) {
         fail std.sys.io(.Denied, "installation metadata does not match the requested tool")
     }
+    if meta.get("uv_digest").is_some() {
+        let .Some(pin) = v.release else { fail std.sys.io(.Denied, "locked Python package needs its lockfile") }
+        let .Some(wheel) = pin.wheel else { fail std.sys.io(.Denied, "invalid Python package identity") }
+        if meta.get_str("uv_digest") != .Some(wheel.digest.clone()) || meta.get_str("python") != .Some(wheel.python.clone()) {
+            fail std.sys.io(.Denied, "Python package identity differs from the lockfile")
+        }
+    }
     if v.release is .Some(pin) && !pin.sha256.is_empty() && pin.sha256 != digest {
         fail std.sys.io(.Denied, "installation checksum does not match the lockfile")
     }

@@ -8,6 +8,7 @@ pub struct Pin {
     pub graph: str = "",
     pub digest: str = "",
     pub uv_file: str = "",
+    pub simple_uv: bool = false,
     pub release: Release = Release {},
 }
 
@@ -126,7 +127,10 @@ priv fn pins(path: str, dirs: Roots) -> Map<str, Vec<Pin>>
                     }
                     if kind == "uv" {
                         let file = std.path.join(std.path.parent(path) ?? "", "$sidecar/uv.lock")
-                        if approved(dirs, file) { pin.uv_file = file }
+                        if approved(dirs, file) {
+                            pin.uv_file = file
+                            pin.simple_uv = only_fields(item, ["version", "backend", "specifiers", "uv"])
+                        }
                     }
                     pin.graph = kind.clone()
                     pin.digest = digest
@@ -551,6 +555,11 @@ pub fn resolve(c: Catalog, use_environment: bool = true) -> Resolved needs { std
             v.may_fetch = c.installing && !locked && !strict && table.is_empty() && !req.source.starts_with("MISEBLOOD_TOOL_")
             if pinned is .Some(pin) {
                 let release = pin.release.clone()
+                if pin.simple_uv && pin.graph == "uv" && pin.backend == key && key.starts_with("pipx:") &&
+                    backend_python(python) && spec == pin.version && pin.specs == [spec.clone()] {
+                    let wheel = WheelPin { graph: pin.uv_file.clone(), digest: pin.digest.clone(), python: python.clone() }
+                    release = Release { wheel: .Some(wheel) }
+                }
                 if !valid_name(pin.backend) || pin.backend != v.backend || !pin.versioned ||
                     (!pin.specs.contains(spec) && spec != pin.version) {
                     release.reason = "install requires an explicit backend and matching locked version or specifier"
@@ -561,7 +570,8 @@ pub fn resolve(c: Catalog, use_environment: bool = true) -> Resolved needs { std
                 // Check both generations of markers before activating a
                 // runtime. The cache can still hold a postinstall token
                 // after state migration, even between two shell prompts.
-                if !v.graph_pin && !clean_slot(dirs, folder(key), v.version) {
+                let slot = std.path.file_name(v.install_path) ?? v.version.clone()
+                if !clean_slot(dirs, folder(key), slot) {
                     fail std.sys.io(.Denied, "incomplete installation for $key@${v.version}")
                 }
                 if !v.linked { verify_record(v)? }

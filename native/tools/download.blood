@@ -49,18 +49,21 @@ priv fn stage_install(stage: str, index: u64, item: Pending, local: str)
     let target = "$stage/payload-$index"
     let archive = "archive-$index"
     let path = "$stage/$archive"
+    let size = if item.version.release is .Some(pin) { pin.size } else { 0 }
+    let limit = if size > 0 { size } else { MAX_MEMBER }
     if local.is_empty() {
-        let _ = fetch_https(asset.url, stage, archive, MAX_MEMBER)?
+        let _ = fetch_https(asset.url, stage, archive, limit)?
     } else {
         let info = std.sys.Fs.lstat(local)?
-        if !(info.kind is .File) || info.len > MAX_MEMBER { fail std.sys.io(.Invalid, "invalid local archive") }
+        if !(info.kind is .File) || info.len > limit { fail std.sys.io(.Invalid, "invalid local archive") }
         let opts = std.sys.CopyOptions { overwrite: .FailIfExists, mode: .Default }
         let _ = std.sys.Fs.copy_file_with(local, path, opts)?
     }
     if checksum(stage, archive)? != asset.checksum { fail std.sys.io(.Invalid, "SHA-256 checksum mismatch") }
-    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_MEMBER)?
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, limit)?
+    if size > 0 && raw.len() != size { fail std.sys.io(.Invalid, "incorrect locked archive size") }
     std.sys.Fs.create_dir_mode(target, 0o700)?
-    unpack_release(target, asset.layout, asset.file, raw) catch {
+    unpack_asset(target, item, raw) catch {
         std.os.Errno { .. } => fail std.sys.io(.Invalid, "invalid, unsafe or unsupported archive")
     }
     for name in asset.layout.programs {

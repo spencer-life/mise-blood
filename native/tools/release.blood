@@ -7,6 +7,8 @@ pub struct Release {
     pub url: str = "",
     pub sha256: str = "",
     pub reason: str = "",
+    pub wheel: Option<WheelPin> = .None,
+    pub size: u64 = 0,
 }
 
 priv fn valid_sha256(value: str) -> bool {
@@ -82,7 +84,14 @@ pub fn plan_asset(v: Version, release: Release) -> Option<Asset> {
     let url = release.url.clone()
     let version = v.version.clone()
     if !release.reason.is_empty() || !valid_sha256(release.sha256) ||
-        !asset_label(version) || version == "latest" || v.linked || v.graph_pin { return .None }
+        !asset_label(version) || version == "latest" || v.linked { return .None }
+    if v.graph_pin {
+        let name = std.text.strip_prefix(v.backend, "pipx:") ?? return .None
+        let .Some(pin) = release.wheel else { return .None }
+        if pin.slot.is_empty() || v.name != v.backend || !wheel_name(name) || release.size == 0 { return .None }
+        let file = pyhost_file(url) ?? return .None
+        return .Some(Asset { layout: Layout { programs: [name.clone()] }, url, file, checksum: release.sha256.clone() })
+    }
     let file = std.path.file_name(url) ?? return .None
     if !asset_label(file) { return .None }
     let tree = ""

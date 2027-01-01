@@ -45,6 +45,9 @@ pub fn install_selection(c: Catalog, specs: Vec<str>) -> Vec<Version>
         let (name, _) = split_spec(spec)
         let requested = c.clone()
         requested.requests = Map.new()
+        if name.starts_with("pipx:") && c.requests.lookup("python") is .Some(interpreter) {
+            requested.requests.insert("python", interpreter)
+        }
         if c.requests.lookup(name) is .Some(req) {
             if req.versions.is_empty() { fail std.sys.io(.Invalid, "tool excluded on this platform") }
             requested.requests.insert(name.clone(), req)
