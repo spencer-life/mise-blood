@@ -21,7 +21,7 @@ priv fn value_rows(values: Map<str, ValueSource>) needs { std.sys.Stdio } fails 
     }
 }
 
-priv fn read_values(p: Project, cli: Cli) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+priv fn read_values(p: Project, cli: Cli) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Problem, std.sys.IoError } {
     let vars = cli.verb == "vars"
     let field = if vars { "vars" } else { "env" }
     let names: Vec<str> = []

@@ -19,7 +19,7 @@ priv fn version_names(value: toml.Value) -> Vec<str> fails { Problem } {
 }
 
 priv fn version_settings(p: Project) -> VersionSettings
-    needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let cfg = VersionSettings {}
     for f in p.files {
         let .Some(s) = f.doc.get_table("settings") else { continue }
@@ -116,7 +116,7 @@ priv fn version_filenames(cfg: VersionSettings) -> Map<str, Vec<str>> {
 // The closest loaded mise config whose root contains this file owns its
 // lock. At the same depth a base config wins over profiles and local files.
 priv fn version_lock(p: Project, root: str, enabled: bool) -> mbl.tools.VersionFile
-    needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
     let lock = mbl.tools.VersionFile { use_lock: enabled }
     if !enabled { return lock }
     let depth: u64 = 0
@@ -135,7 +135,7 @@ priv fn version_lock(p: Project, root: str, enabled: bool) -> mbl.tools.VersionF
 }
 
 priv fn discover_versions(mut p: Project, project_start: u64)
-    needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let cfg = version_settings(p)?
     if cfg.enabled.is_empty() { return }
     let files = version_filenames(cfg)

@@ -85,7 +85,7 @@ priv fn write_history(root: str, jobs: Vec<mbl.runner.Job>, events: Vec<mbl.runn
     ok
 }
 
-priv fn recording_allowed(p: Project, root: str) -> bool needs { std.sys.Fs } {
+priv fn recording_allowed(p: Project, root: str) -> bool needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
     if !(authorized(p, root) ?? false) { return false }
     for layer in settings_layers(p) {
         if !(authorized(p, layer.source) ?? false) { return false }

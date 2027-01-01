@@ -74,7 +74,10 @@ priv fn apply_grants(mut p: Project, grants: Grants)
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
     for grant in grants.roots {
         // Do not probe other projects or mounts during ordinary discovery.
-        if !below(p.cwd, grant.path) && !below(p.config_dir, grant.path) { continue }
+        if !below(p.cwd, grant.path) && !below(p.config_dir, grant.path) {
+            p.other_grants.push(grant.clone())
+            continue
+        }
         let current = grant_identity(grant.path) ?? continue
         if current == grant { p.trusted.push(grant.path.clone()) }
     }
@@ -140,7 +143,9 @@ priv fn grant_command(cli: Cli) -> u8
     let base = std.path.join(cwd, cli.dir)
     let target = if requested.is_empty() { base.clone() } else { std.path.join(base, requested) }
     let path = std.path.normalize(target)
-    if path == "/" || std.text.escape_term_hazards(path) != path || std.path.resolve(target)? != path {
+    // Revocation removes only the saved spelling, even if the old target
+    // has been deleted or replaced by a symlink. Never follow its substitute.
+    if path == "/" || std.text.escape_term_hazards(path) != path || (!remove && std.path.resolve(target)? != path) {
         fail invalid("use a real, non-root project directory without symbolic links")
     }
     let isolated = std.sys.Env.var_bytes("MISE_TRUSTED_CONFIG_PATHS").is_some()

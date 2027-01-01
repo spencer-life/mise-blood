@@ -142,6 +142,37 @@ class Trust(unittest.TestCase):
         self.file.symlink_to(self.root / "moved" / "mise.toml")
         self.call("run", "-q", "probe", ok=False)
 
+    def test_cross_project_links_require_two_current_approvals(self):
+        shared = self.root / "shared"
+        shared.mkdir()
+        self.file.rename(shared / "mise.toml")
+        self.file.symlink_to(shared / "mise.toml")
+        self.call("trust")
+        self.call("run", "-q", "probe", ok=False)
+        self.call("trust", shared)
+        self.assertEqual(self.call("run", "-q", "probe"), "safe\n")
+        self.call("untrust")
+        self.call("run", "-q", "probe", ok=False)
+        self.call("trust")
+        shared.rename(self.root / "prior")
+        shared.mkdir()
+        (shared / "mise.toml").write_text('[tasks]\nprobe="echo stale"\n')
+        self.call("run", "-q", "probe", ok=False)
+
+    def test_remove_exact_approval_after_target_becomes_a_link(self):
+        other = self.root / "other"
+        other.mkdir()
+        self.call("trust", other)
+        self.call("trust")
+        moved = self.root / "moved"
+        other.rename(moved)
+        other.symlink_to(self.project, target_is_directory=True)
+        self.assertIn("removed exact", self.call("untrust", other))
+        other.unlink()
+        moved.rename(other)
+        self.assertTrue(self.call("trust", "--show", other).startswith("untrusted:"))
+        self.assertTrue(self.call("trust", "--show").startswith("trusted:"))
+
     def test_restrictive_umask_preserves_private_records(self):
         self.call("trust")
         other = self.root / "second"

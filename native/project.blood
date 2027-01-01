@@ -16,6 +16,7 @@ priv struct Project {
     roots: Vec<str> = [],
     files: Vec<Layer> = [],
     trusted: Vec<str> = [],
+    other_grants: Vec<Grant> = [],
     unfiltered: Vec<Layer> = [],
     config_dir: str,
 }
@@ -30,7 +31,7 @@ priv fn below(path: str, root: str) -> bool {
     !root.is_empty() && (root == "/" || path == root || path.starts_with("$root/"))
 }
 
-priv fn authorized(p: Project, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn authorized(p: Project, path: str) -> bool needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
     let resolved = std.path.resolve(path)?
     let logical = std.path.normalize(path)
     let target_ok = false
@@ -39,16 +40,29 @@ priv fn authorized(p: Project, path: str) -> bool needs { std.sys.Fs } fails { s
         if below(resolved, root) { target_ok = true }
         if below(logical, root) { origin_ok = true }
     }
-    target_ok && origin_ok
+    if target_ok && origin_ok { return true }
+    // Verify other roots only when an include or a symlink actually needs
+    // them. Consent applies to both the logical path and its current target.
+    for grant in p.other_grants {
+        let destination = !target_ok && below(resolved, grant.path)
+        let origin = !origin_ok && below(logical, grant.path)
+        if !destination && !origin { continue }
+        let current = grant_identity(grant.path) ?? continue
+        if current != grant { continue }
+        target_ok = target_ok || destination
+        origin_ok = origin_ok || origin
+        if target_ok && origin_ok { return true }
+    }
+    false
 }
 
-priv fn require_trust(p: Project, file: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+priv fn require_trust(p: Project, file: str) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
     if !authorized(p, file)? {
         fail invalid("untrusted configuration $file. After reviewing the directory, use mise-blood trust DIR or set MISE_TRUSTED_CONFIG_PATHS")
     }
 }
 
-priv fn add_source(mut p: Project, path: str, root: str, global: bool, asdf: bool) needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+priv fn add_source(mut p: Project, path: str, root: str, global: bool, asdf: bool) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, Problem } {
     if !std.sys.Fs.exists(path)? { return }
     for prev in p.files {
         if prev.source == path { return }
@@ -74,7 +88,7 @@ priv fn suffixes(profiles: Vec<str>) -> Vec<str> {
     out
 }
 
-priv fn fragments(mut p: Project, dir: str, root: str, global: bool, suffix: str) needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+priv fn fragments(mut p: Project, dir: str, root: str, global: bool, suffix: str) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, Problem } {
     if !std.sys.Fs.exists(dir)? { return }
     let path = std.path.resolve(dir)?
     if !(std.sys.Fs.stat(path)?.kind is .Dir) { return }
@@ -94,7 +108,7 @@ priv fn fragments(mut p: Project, dir: str, root: str, global: bool, suffix: str
     for name in folders { add_source(mut p, "$dir/$name/mise$suffix.toml", root, global, false)? }
 }
 
-priv fn global_layers(mut p: Project, dir: str, root: str, file: Option<str>, profiles: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+priv fn global_layers(mut p: Project, dir: str, root: str, file: Option<str>, profiles: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, Problem } {
     if file is .Some(selected) {
         let path = std.path.join(p.cwd, selected)
         add_source(mut p, path, root, true, false)?
@@ -106,7 +120,7 @@ priv fn global_layers(mut p: Project, dir: str, root: str, file: Option<str>, pr
     }
 }
 
-priv fn project_layers(mut p: Project, root: str, profiles: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+priv fn project_layers(mut p: Project, root: str, profiles: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, Problem } {
     for suffix in suffixes(profiles) {
         for base in [".config/mise", ".mise", "mise"] {
             let dir = std.path.join(root, base)

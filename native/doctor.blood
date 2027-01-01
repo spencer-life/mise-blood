@@ -143,7 +143,7 @@ priv fn doctor_project(mut report: DoctorReport, cli: Cli) needs { std.sys.Fs, s
     doctor_tools(mut report, p, mut changes)
 }
 
-priv fn doctor_tools(mut report: DoctorReport, p: Project, mut changes: Changes) needs { std.sys.Env, std.sys.Fs } {
+priv fn doctor_tools(mut report: DoctorReport, p: Project, mut changes: Changes) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
     report.tools = "error"
     let selection: Option<mbl.tools.Catalog> = try tool_catalog(p)
     let .Some(catalog) = selection else {

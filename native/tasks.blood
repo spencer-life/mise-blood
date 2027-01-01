@@ -217,7 +217,7 @@ priv fn task_dirs(p: Project, global: bool) -> Vec<str> {
     ["mise-tasks", ".mise-tasks", ".mise/tasks", ".config/mise/tasks", "mise/tasks"]
 }
 
-priv fn tasks_at(mut b: Book, p: Project, root: str, global: bool) needs { std.sys.Fs, std.sys.Env } fails { Problem, std.sys.IoError } {
+priv fn tasks_at(mut b: Book, p: Project, root: str, global: bool) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
     let boundary = b.excluded.len()
     let custom = false
     let includes = task_dirs(p, global)
@@ -252,7 +252,7 @@ priv fn tasks_at(mut b: Book, p: Project, root: str, global: bool) needs { std.s
     }
 }
 
-priv fn task_book(p: Project, cli: Cli) -> Book needs { std.sys.Fs, std.sys.Random, std.sys.Env } fails { Problem, std.sys.IoError } {
+priv fn task_book(p: Project, cli: Cli) -> Book needs { std.sys.Fs, std.sys.Random, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
     let b = Book { tasks: std.SecureMap.new()?, aliases: std.SecureMap.new()? }
     if cli.no_config { return b }
     load_exclusions(mut b, p)?

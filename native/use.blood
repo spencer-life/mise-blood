@@ -2,7 +2,7 @@ namespace mbl
 
 // Re-run discovery after releasing the project lock. A parent, global,
 // profile, alternate or newly untrusted configuration invalidates the edit.
-priv fn use_scope(p: Project) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+priv fn use_scope(p: Project) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
     if !p.roots.contains(p.cwd) || !p.unfiltered.is_empty() {
         fail invalid("use requires discovery of the local configuration")
     }

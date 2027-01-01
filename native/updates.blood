@@ -62,7 +62,7 @@ priv fn current_order(current: str, next: str) -> Ordering fails { Problem } {
 
 priv fn update_candidate(p: Project, o: UpdateOptions, v: mbl.tools.Version, policy: Listing,
     prefix: str, mut report: Report) -> Release
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
     fails { Problem, std.sys.IoError } {
     let name = v.name
     let cutoff = release_cutoff(policy.age, std.sys.Clock.wall().ns)?
@@ -100,7 +100,7 @@ priv fn update_candidate(p: Project, o: UpdateOptions, v: mbl.tools.Version, pol
 
 priv fn check_request(p: Project, o: UpdateOptions, v: mbl.tools.Version,
     original: mbl.tools.Catalog, mut report: Report)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
     fails { Problem, std.sys.IoError } {
     if v.linked || v.requested == "system" || v.requested.starts_with("path:") {
         fail invalid("externally managed")
@@ -159,7 +159,7 @@ priv fn check_request(p: Project, o: UpdateOptions, v: mbl.tools.Version,
 }
 
 priv fn update_report(p: Project, cli: Cli) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.os.Libc }
     fails { Problem, std.sys.IoError } {
     let .Some(o) = update_options(p, cli)? else {
         std.sys.Stdio.eprintln("usage: outdated [--json] [--bump] [TOOL...] or upgrade --dry-run [--bump] [TOOL...]")

@@ -84,7 +84,7 @@ priv fn scalar(v: toml.Value) -> str fails { Problem } {
     }
 }
 
-priv fn dotenv(mut changes: Changes, project: Project, file: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+priv fn dotenv(mut changes: Changes, project: Project, file: str) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
     require_trust(project, file)?
     let data = text_file(file)?
     let entries = config.dotenv.parse(data, file) catch {
@@ -93,7 +93,7 @@ priv fn dotenv(mut changes: Changes, project: Project, file: str) needs { std.sy
     for e in entries { assign(mut changes, e.key, e.value)? }
 }
 
-priv fn env_directives(mut changes: Changes, value: toml.Value, p: Project, root: str) needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+priv fn env_directives(mut changes: Changes, value: toml.Value, p: Project, root: str) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let .Table(fields) = value else { fail unsupported("environment directives") }
     for f in fields {
         if f.key != "file" && f.key != "path" { fail unsupported("env._.${f.key}") }
@@ -114,7 +114,7 @@ priv fn env_directives(mut changes: Changes, value: toml.Value, p: Project, root
     }
 }
 
-priv fn apply_env(mut changes: Changes, value: toml.Value, p: Project, root: str) needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+priv fn apply_env(mut changes: Changes, value: toml.Value, p: Project, root: str) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let .Table(pairs) = value else { fail unsupported("environment array") }
     for e in pairs {
         if e.key == "_" || e.key == "mise" {
@@ -131,7 +131,7 @@ priv fn apply_env(mut changes: Changes, value: toml.Value, p: Project, root: str
     }
 }
 
-priv fn project_env(p: Project) -> Changes needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+priv fn project_env(p: Project) -> Changes needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let changes = Changes {}
     for layer in p.files {
         if layer.doc.get_table("settings") is .Some(settings) {
@@ -179,7 +179,7 @@ priv fn project_env(p: Project) -> Changes needs { std.sys.Env, std.sys.Fs } fai
     changes
 }
 
-priv fn tool_catalog(p: Project) -> mbl.tools.Catalog needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+priv fn tool_catalog(p: Project) -> mbl.tools.Catalog needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
     let c = mbl.tools.Catalog { cwd: p.cwd.clone(), trusted_lock_roots: p.trusted.clone() }
     for f in p.files {
         if f.doc.get("tools").is_some() || !f.asdf.is_empty() || f.doc.get("settings").is_some() || f.doc.get("tool_config").is_some() {

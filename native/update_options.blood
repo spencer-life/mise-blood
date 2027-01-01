@@ -111,7 +111,7 @@ priv fn update_options(p: Project, cli: Cli) -> Option<UpdateOptions>
 }
 
 priv fn update_catalog(p: Project, o: UpdateOptions) -> mbl.tools.Catalog
-    needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
     let scoped = p.clone()
     if o.global || o.local {
         for f in p.files {

@@ -48,7 +48,7 @@ priv fn merge_settings(base: toml.Value, next: toml.Value, mut rows: Vec<Setting
     .Table(entries)
 }
 
-priv fn read_settings(p: Project, cli: Cli) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+priv fn read_settings(p: Project, cli: Cli) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { Problem, std.sys.IoError } {
     let local = false
     let json = false

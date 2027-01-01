@@ -37,7 +37,7 @@ priv fn command_line(text: str, shell: str, args: Vec<str>, env: Changes, cwd: s
 }
 
 priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catalog: mbl.tools.Catalog, resolved: mbl.tools.Resolved) -> mbl.runner.Job
-    needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, Problem } {
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, Problem } {
     require_trust(p, t.source)?
     if !t.template_source.is_empty() { require_trust(p, t.template_source)? }
     if !t.blocked.is_empty() { fail unsupported(t.blocked) }
@@ -148,16 +148,17 @@ priv struct TaskScope {
 
 // Parent tasks use their defining project's environment. Resolve each distinct
 // scope once so a large fan-out does not reparse dotenv files or tool locks.
-priv fn scope_for(p: Project, root: str, cli: Cli) -> TaskScope needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+priv fn scope_for(p: Project, root: str, cli: Cli) -> TaskScope needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     if root == p.cwd { return active_scope(p, cli)? }
-    let layers = Project { cwd: p.cwd.clone(), trusted: p.trusted.clone(), config_dir: p.config_dir.clone() }
+    let layers = Project { cwd: p.cwd.clone(), trusted: p.trusted.clone(),
+        other_grants: p.other_grants.clone(), config_dir: p.config_dir.clone() }
     for f in p.files {
         if f.global || below(root, f.root) { layers.files.push(f.clone()) }
     }
     active_scope(layers, cli)?
 }
 
-priv fn active_scope(layers: Project, cli: Cli) -> TaskScope needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+priv fn active_scope(layers: Project, cli: Cli) -> TaskScope needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let base = project_env(layers)?
     let catalog = tool_catalog(layers)?
     request_tools(mut catalog, cli.tools)?

@@ -14,7 +14,7 @@ priv fn public_backend(value: str) -> bool {
 }
 
 priv fn discover_tools(p: Project, cli: Cli) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Problem } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError, Problem } {
     let catalog = tool_catalog(p)?
     let opts = mbl.registry.Options { disabled: catalog.disabled.clone() }
     if std.sys.Env.var_non_empty("MISE_DISABLE_TOOLS") is .Some(s) { opts.disabled = s.split(",") }

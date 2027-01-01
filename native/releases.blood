@@ -119,7 +119,7 @@ priv fn newest(releases: Vec<Release>, prefix: str, order: str, include_pre: boo
 }
 
 priv fn list_releases(p: Project, tool: mbl.registry.Tool, offline: bool, age: str, prerelease: bool, direct: bool)
-    -> Vec<Release> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+    -> Vec<Release> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
     fails { Problem, std.sys.IoError } {
     let policy = release_policy(p, tool.canonical, offline)?
     let limit = if age.is_empty() { policy.age } else { age.clone() }
@@ -130,7 +130,7 @@ priv fn list_releases(p: Project, tool: mbl.registry.Tool, offline: bool, age: s
 }
 
 priv fn latest_release(p: Project, name: str, prefix: str, offline: bool = false) -> Option<str>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem, std.sys.IoError } {
     let .Some(tool) = mbl.registry.lookup(name) else { fail invalid("unknown public tool") }
     newest(list_releases(p, tool, offline, "", false, false)?, prefix, tool.order)
 }
@@ -141,7 +141,7 @@ priv fn release_usage() -> u8 needs { std.sys.Stdio } {
 }
 
 priv fn release_query(p: Project, cli: Cli) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.os.Libc }
     fails { Problem, std.sys.IoError } {
     let latest = cli.verb == "latest"
     let installed = false

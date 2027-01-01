@@ -53,7 +53,7 @@ test "remote listing accepts a canonical public feed and no user-defined URL" {
 }
 
 test "offline and source policies stop the versions host before a process or file lookup" {
-    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed } {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, std.os.Libc } {
         let p = Project { cwd: "/src", config_dir: "/config" }
         assert latest_release(p, "node", "24", true)?.is_none()
         std.sys.Env.Test.set("MISE_OFFLINE", "true")

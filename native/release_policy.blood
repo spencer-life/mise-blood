@@ -11,7 +11,7 @@ priv struct Listing {
 // Only a public, bundled shorthand can become an outbound request. Reject
 // overrides that could change the source or weaken a restrictive setting.
 priv fn release_policy(p: Project, name: str, offline: bool) -> Listing
-    needs { std.sys.Fs, std.sys.Env } fails { Problem, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
     let policy = Listing { offline: offline || flag_env("MISE_OFFLINE")? }
     let names: Vec<str> = [name.clone()]
     if name == "node" { names.push("nodejs") }

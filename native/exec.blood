@@ -59,7 +59,7 @@ priv fn run_external(argv: Vec<str>, changes: Changes, cwd: str, inherited: Opti
 }
 
 priv fn with_environment(p: Project, cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 needs {
-    std.sys.Env, std.sys.Fs, ExecDir, std.sys.ProcSys, std.sys.Stdio
+    std.sys.Env, std.sys.Fs, ExecDir, std.sys.ProcSys, std.sys.Stdio, std.os.Libc
 } fails { Problem, std.sys.IoError } {
     let catalog = tool_catalog(p)?
     let argv: Vec<str> = []
