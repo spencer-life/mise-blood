@@ -73,6 +73,7 @@ class CacheMaintenance(unittest.TestCase):
             self.file("node/1.0/postinstall-token", 40),
             self.file("node/active.lock", 40),
             self.file("locks/busy", 40),
+            self.file("miseblood-artifacts-v1/preserved", 40),
             self.file("linked", 40),
             self.file("upstream", 40, root=self.upstream),
         ]

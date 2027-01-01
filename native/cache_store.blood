@@ -7,7 +7,7 @@ priv fn cache_reserved(name: str) -> bool {
     if name.is_empty() || name.starts_with(".") || name.ends_with(".lock") { return true }
     match name {
         "lock" | "locks" | "incomplete" | "postinstall-token" | "task-artifacts" |
-        "invocation-downloads" | "lock-scratch" | "incomplete-installs" => true
+        "invocation-downloads" | "lock-scratch" | "incomplete-installs" | "miseblood-artifacts-v1" => true
         _ => false
     }
 }
