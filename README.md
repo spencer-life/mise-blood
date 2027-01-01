@@ -25,6 +25,18 @@ python3 scripts/blood_cli.py build
 ./build/mise-blood --help
 ```
 
+To use `mise-blood` from other directories in this shell, run
+`export PATH="$PWD/build:$PATH"`. This leaves `mise` in place.
+
+For a standalone archive with a [quickstart](docs/binary.md), example project
+and license notices, run the following from this checkout. The binary needs
+a compatible Linux system with glibc. It runs without the compiler or Rust mise.
+
+```sh
+python3 scripts/blood_cli.py package
+(cd build && sha256sum -c mise-blood-0.1.0-linux-x86_64.tar.gz.sha256)
+```
+
 ## Try an existing mise project
 
 Review [the example](examples/hello/mise.toml), then run these commands from

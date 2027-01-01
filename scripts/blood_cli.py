@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import os
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -29,12 +31,17 @@ def compiler() -> Path:
     if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
         raise SystemExit("This port targets Linux x86-64 (including WSL2).")
     folder = STATE / f"blood-{VERSION}"
+    if folder.is_symlink():
+        raise SystemExit("Expected a local Blood compiler directory")
     if not folder.exists():
         with tempfile.TemporaryDirectory(dir=STATE) as location:
             archive = Path(location) / ARCHIVE
             subprocess.run(
                 [
                     "curl",
+                    "--disable",
+                    "--proto-redir",
+                    "=https",
                     "--proto",
                     "=https",
                     "--fail",
@@ -82,7 +89,7 @@ def native_tool(name: str) -> Path | None:
     return None
 
 
-def build_env() -> dict[str, str]:
+def build_env(linker_dir: Path) -> dict[str, str]:
     env = os.environ.copy()
     env["XDG_CACHE_HOME"] = str(STATE / "cache")
     env.pop("BLOOD_DB", None)
@@ -102,8 +109,7 @@ def build_env() -> dict[str, str]:
             and not Path("/lib64/libm.so.6").exists()
             and (multiarch / "libm.so").is_file()
         ):
-            wrapper = STATE / "linker/ld.lld"
-            wrapper.parent.mkdir(parents=True, exist_ok=True)
+            wrapper = linker_dir / "ld.lld"
             wrapper.write_text(
                 f'#!/bin/sh\nexec {shlex.quote(str(linker))} -L{multiarch} "$@"\n'
             )
@@ -113,14 +119,67 @@ def build_env() -> dict[str, str]:
     return env
 
 
+def package(exe: Path, compiler_dir: Path, destination: Path) -> Path:
+    """Bundle only the release binary, quickstart, example and required notices."""
+    if exe.is_symlink() or not exe.is_file() or compiler_dir.is_symlink():
+        raise ValueError("Expected regular build inputs")
+    line = subprocess.check_output(
+        [exe, "--version"], text=True, env={"PATH": "/usr/bin:/bin"}
+    )
+    match = re.fullmatch(r"mise-blood (\d+\.\d+\.\d+) \([^\n]+\)\n", line)
+    if not match:
+        raise ValueError("Unexpected mise-blood release label")
+    name = f"mise-blood-{match[1]}-linux-x86_64"
+    files = {
+        "mise-blood": exe,
+        "README.md": ROOT / "docs/binary.md",
+        "example/mise.toml": ROOT / "examples/hello/mise.toml",
+        "LICENSE": ROOT / "LICENSE",
+        "licenses/aqua-registry-LICENSE": ROOT / "licenses/aqua-registry-LICENSE",
+    }
+    for notice in ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"):
+        files[f"licenses/blood/{notice}"] = compiler_dir / notice
+
+    dest = destination / f"{name}.tar.gz"
+    with tempfile.TemporaryDirectory(dir=destination) as tmp:
+        staged = Path(tmp) / dest.name
+        with (
+            staged.open("xb") as raw,
+            gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz,
+            tarfile.open(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as out,
+        ):
+            for relative, source in files.items():
+                if source.is_symlink() or not source.is_file():
+                    raise ValueError(f"Invalid package input for {relative}")
+                with source.open("rb") as stream:
+                    item = tarfile.TarInfo(f"{name}/{relative}")
+                    item.size = os.fstat(stream.fileno()).st_size
+                    item.mode = 0o755 if relative == "mise-blood" else 0o644
+                    out.addfile(item, stream)
+        with staged.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        checksum = staged.with_suffix(".gz.sha256")
+        checksum.write_text(f"{digest}  {dest.name}\n", encoding="ascii")
+        staged.replace(dest)
+        checksum.replace(destination / checksum.name)
+    return dest
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("setup", "build", "check", "test", "ci"))
+    parser.add_argument(
+        "action", choices=("setup", "build", "package", "check", "test", "ci")
+    )
     args = parser.parse_args()
+    if STATE.is_symlink() or EXE.parent.is_symlink() or EXE.is_symlink():
+        raise SystemExit("Expected local build and state directories without links")
     STATE.mkdir(exist_ok=True)
     binary = compiler()
-    env = build_env()
+    with tempfile.TemporaryDirectory(dir=STATE) as tmp:
+        run(args, binary, build_env(Path(tmp)))
 
+
+def run(args: argparse.Namespace, binary: Path, env: dict[str, str]) -> None:
     def blood(*argv: str | Path) -> None:
         subprocess.run([binary, *argv], cwd=NATIVE, env=env, check=True)
 
@@ -135,10 +194,12 @@ def main() -> None:
         blood("--frozen", "lint")
     if args.action in ("test", "ci"):
         blood("--frozen", "test", "--release")
-    if args.action in ("build", "test", "ci"):
+    if args.action in ("build", "package", "test", "ci"):
         EXE.parent.mkdir(exist_ok=True)
         blood("--frozen", "build", "-o", EXE)
         print(EXE, flush=True)
+    if args.action == "package":
+        print(package(EXE, binary.parent, EXE.parent), flush=True)
     if args.action in ("test", "ci"):
         before = shutil.which("mise")
         if not before:

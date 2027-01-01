@@ -62,6 +62,10 @@ run = "python scripts/blood_cli.py setup"
 description = "Compile the release CLI to build/mise-blood"
 run = "python scripts/blood_cli.py build"
 
+[tasks."blood:package"]
+description = "Build the Linux binary archive and its SHA-256 checksum"
+run = "python scripts/blood_cli.py package"
+
 [tasks."blood:ci"]
 description = "Check, lint, release-test, build and compare native commands with Rust"
 run = "python scripts/blood_cli.py ci"
