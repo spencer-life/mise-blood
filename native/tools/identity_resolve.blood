@@ -71,7 +71,7 @@ priv fn identity_version(dirs: Roots, tool: InstalledTool, spec: str, source: st
             if version.is_empty() || compare_versions(key.version, version) is .Greater { version = key.version.clone() }
         }
     }
-    if legacy && version == logical { return .None }
+    if legacy && version == logical && pin.is_none() { return .None }
     let candidates: Vec<IdentityEntry> = []
     let locked = ""
     if pin is .Some(bound) { locked = bound.release.sha256.clone() }
@@ -83,6 +83,12 @@ priv fn identity_version(dirs: Roots, tool: InstalledTool, spec: str, source: st
         candidates.push(item.clone())
     }
     if candidates.is_empty() {
+        if legacy && version == logical {
+            if variants && !locked.is_empty() && absent("$path/.miseblood.toml") {
+                fail std.sys.io(.Denied, "unverified legacy installation conflicts with a locked identity")
+            }
+            return .None
+        }
         if variants && !locked.is_empty() {
             // A different pinned artifact can be installed alongside this one.
             return .Some(Version {
@@ -97,6 +103,10 @@ priv fn identity_version(dirs: Roots, tool: InstalledTool, spec: str, source: st
         return .None
     }
     let selected = candidates[0].clone()
+    if locked.is_empty() && !absent(identity_selection(dirs.installs, selected.key)) &&
+        !(candidates.any { item => item.view.selected }) {
+        fail std.sys.io(.Denied, "missing or invalid selection for $name@$version")
+    }
     if candidates.len() > 1 {
         let choices = candidates.filter { item =>
             if locked.is_empty() { item.view.selected } else {

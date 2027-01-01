@@ -116,6 +116,11 @@ class InstallInto(unittest.TestCase):
         self.assertFalse((self.c.data / "out").exists())
         self.assertFalse(self.target.exists())
 
+    def test_destinations_cannot_shadow_a_native_shims_directory(self):
+        self.c.f.env["MISE_SHIMS_DIR"] = str(self.target / "shims")
+        self.cli(*self.args, "output", status=1)
+        self.assertFalse(self.target.exists())
+
     def test_policy_and_lock_failures_before_publication(self):
         self.target.mkdir()
         for args in (

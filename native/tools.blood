@@ -7,6 +7,7 @@ pub struct Request {
     pub root: str = "",
     pub lock_owner: str = "",
     pub versions: Vec<str>,
+    pub identity_options: bool = false,
     pub cli: bool = false,
     pub excluded: Vec<str> = [],
 }
@@ -233,22 +234,27 @@ pub fn load(mut c: Catalog, doc: toml.Value, source: str, root: str = "", retiri
         }
         let versions: Vec<str> = []
         let excluded: Vec<str> = []
+        let identity_options = false
         if entry.value is .Array(items) {
             for item in items {
                 if !valid_request_shape(item) { c.unsupported.push("invalid tool selectors for $key") }
                 if !local_spec(item, retiring) { c.management_unsupported = true }
-                if include_version(item) { versions.push(spec_from(item)) }
+                if include_version(item) {
+                    if item is .Table(_) && !local_spec(item, true) { identity_options = true }
+                    versions.push(spec_from(item))
+                }
                 else { excluded.push(spec_from(item)) }
             }
         } else if !valid_request_shape(entry.value) {
             c.unsupported.push("invalid tool selectors for $key")
         } else if include_version(entry.value) {
             if !local_spec(entry.value, retiring) { c.management_unsupported = true }
+            if entry.value is .Table(_) && !local_spec(entry.value, true) { identity_options = true }
             versions.push(spec_from(entry.value))
         } else {
             excluded.push(spec_from(entry.value))
         }
-        layer.insert(key, Request { source: source.clone(), root: root.clone(), versions, excluded })
+        layer.insert(key, Request { source: source.clone(), root: root.clone(), versions, excluded, identity_options })
     }
     merge(mut c, move layer)
 }
@@ -296,6 +302,7 @@ pub fn set_request(mut c: Catalog, spec: str, explicit_owner: str = "") -> bool 
     let source = if c.requests.get_view(name) is .Some(prior) {
         if prior.lock_owner.is_empty() { prior.source.clone() } else { prior.lock_owner.clone() }
     } else if named { explicit_owner.clone() } else { "" }
-    c.requests.insert(name, Request { source: "", lock_owner: source, versions: [requested], cli: true })
+    let identity_options = c.requests.get_view(name) is .Some(prior) && prior.identity_options
+    c.requests.insert(name, Request { source: "", lock_owner: source, versions: [requested], cli: true, identity_options })
     true
 }

@@ -138,7 +138,7 @@ priv fn commit_identity_selection(dirs: Roots, expected: IdentityEntry)
     else { move_slot(selections, temp, selections, choice)? }
 }
 
-pub fn select_identity(path: str, cwd: str, sources: Vec<str>) -> str
+pub fn select_identity(path: str, cwd: str, sources: Vec<str>, disabled: Vec<str>) -> str
     needs { std.sys.Fs, std.sys.Env, std.os.Libc, Publish } fails { std.sys.IoError } {
     let dirs = roots()
     let name = std.path.file_name(path) ?? fail std.sys.io(.Invalid, "invalid installation")
@@ -147,6 +147,8 @@ pub fn select_identity(path: str, cwd: str, sources: Vec<str>) -> str
         std.path.normalize(std.path.join(cwd, path)) != "${dirs.installs}/$name") { fail std.sys.io(.Invalid, message) }
     let item = identity_entry(dirs.installs, name) ?? fail std.sys.io(.Invalid, message)
     let tool = item.view.requested_as.clone() ?? fail std.sys.io(.Invalid, message)
+    let blocked = disabled_names(disabled)
+    if blocked.contains(tool) || blocked.contains(item.key.backend) { fail std.sys.io(.Denied, "tool disabled") }
     let _ = identity_physical(dirs, item, tool, item.key.version, "")?
     identity_destinations(sources, true)?
     commit_identity_selection(dirs, item) ?? fail std.sys.io(.Denied, "cannot safely change the identity selection")

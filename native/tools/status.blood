@@ -88,6 +88,7 @@ pub fn status_tools(c: Catalog, globals: Vec<str>) -> Vec<ToolStatus>
     for name in c.requests.keys_view() {
         let .Some(req) = c.requests.get_view(name) else { continue }
         if req.versions.is_empty() || disabled.contains(name) { continue }
+        if dirs.identity && req.identity_options { fail std.sys.io(.Invalid, "identity options") }
         let owner = req.source.clone()
         if c.version_files.get_view(owner) is .Some(meta) {
             owner = if meta.use_lock { meta.owner.clone() } else { "" }

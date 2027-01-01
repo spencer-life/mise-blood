@@ -553,6 +553,10 @@ pub fn resolve(c: Catalog, use_environment: bool = true) -> Resolved needs { std
         if disabled.contains(key) { continue }
         let .Some(req) = requests.lookup(key) else { continue }
         let owner = c.requests.lookup(key) ?? req.clone()
+        if dirs.identity && owner.identity_options {
+            r.unsupported.push("identity selection with custom install options for $key")
+            continue
+        }
         let source = if owner.lock_owner.is_empty() { owner.source.clone() } else { owner.lock_owner.clone() }
         if c.version_files.get_view(source) is .Some(meta) {
             if !meta.use_lock && !c.require_lock { source = "" }

@@ -31,9 +31,8 @@ priv fn installs(p: Project, cli: Cli) -> u8
         "ls" | "list" => output(mbl.tools.list_identities(args)?)?
         "select" if args.len() == 1 => {
             let policy = identity_management(p, cli)?
-            if !policy.disabled.is_empty() { fail unsupported("select with disabled tools") }
             let sources = p.files.map { layer => layer.source.clone() }
-            output(mbl.tools.select_identity(args[0], p.cwd, sources)?)?
+            output(mbl.tools.select_identity(args[0], p.cwd, sources, policy.disabled)?)?
         }
         "migrate" => {
             let policy = identity_management(p, cli)?

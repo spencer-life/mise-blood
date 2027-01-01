@@ -317,3 +317,53 @@ class Installs(unittest.TestCase):
         self.assertFalse(self.logical.is_symlink())
         self.assertEqual(list(self.logical.iterdir()), [])
         self.assertFalse(self.installed()[0]["selected"])
+        # A real directory at the link's former path is never a replacement
+        # for an exact, usable pinned identity.
+        self.assertEqual(self.invoke("where", "node").strip(), row["dir"])
+
+    def test_selection_respects_tool_policies_and_rejects_other_options(self):
+        self.install()
+        row = self.installed()[0]
+        self.invoke(
+            "installs", "select", row["name"], MISE_DISABLE_TOOLS="node", status=None
+        )
+        self.invoke("installs", "select", row["name"], MISE_DISABLE_TOOLS="python")
+        self.c.config.write_text('[tools]\nnode={version="1",build="other"}\n')
+        for args in (
+            ("where", "node"),
+            ("exec", "--", "node"),
+            ("status", "--json"),
+            ("install", "--locked"),
+        ):
+            self.invoke(*args, status=None)
+
+    def test_broken_selection_cannot_implicitly_activate_another_variant(self):
+        self.install()
+        row = self.installed()[0]
+        self.invoke("installs", "select", row["dir"])
+        selection = next((self.installs / ".mise/selections").glob("*.toml"))
+        selection.write_text("[broken")
+        self.assertEqual(self.invoke("where", "node").strip(), row["dir"])
+        self.c.lock.unlink()
+        self.invoke("exec", "--", "node", status=None)
+        self.invoke("installs", "select", row["name"], status=None)
+        self.assertEqual(selection.read_text(), "[broken")
+
+    def test_archive_backend_with_configured_identity_layout_and_lockfile(self):
+        tool = "github:acme/example"
+        self.c.release(
+            fixture.PROGRAM,
+            tool=tool,
+            url="https://github.com/acme/example/releases/download/1.2.3/example",
+        )
+        self.c.config.write_text(
+            '[settings]\nexperimental=true\ninstall_layout="identity"\nlockfile=true\n'
+            + self.c.config.read_text()
+        )
+        del self.env["MISE_EXPERIMENTAL"], self.env["MISE_INSTALL_LAYOUT"]
+        self.invoke("install", "--archive", "release", tool)
+        row = self.installed()[0]
+        self.assertEqual(row["backend"], tool)
+        self.assertTrue(row["name"].startswith("example-"))
+        self.assertEqual(self.invoke("where", tool).strip(), row["dir"])
+        self.assertEqual(self.invoke("exec", "--", "example", "ok"), "tool:ok\n")

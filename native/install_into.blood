@@ -7,6 +7,11 @@ priv fn standalone_path(p: Project, raw: str) -> str needs { std.sys.Env, std.sy
     let path = std.path.normalize(std.path.join(p.cwd, raw))
     let protected = p.files.map { layer => layer.source.clone() }
     protected.push(mbl.layout.data_dir())
+    // A standalone destination can never contain even a conventionally
+    // named native store. The common store check allows its own children.
+    for key in ["MISEBLOOD_SHIMS_DIR", "MISEBLOOD_DOWNLOADS_DIR"] {
+        protected.push((std.sys.Env.var_strict(key) ?? fail invalid("invalid native store path")) ?? "")
+    }
     let cwd = std.path.resolve(".") ?? fail invalid("cannot resolve the working directory")
     if below(cwd, path) || below(p.cwd, path) || !separate_stores(path, false, protected) {
         fail invalid("destination overlaps a working directory, configuration or managed store")
