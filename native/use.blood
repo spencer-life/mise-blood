@@ -1,0 +1,50 @@
+namespace mbl
+
+// Re-run discovery after releasing the project lock. A parent, global,
+// profile, alternate or newly untrusted configuration invalidates the edit.
+priv fn use_scope(p: Project) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if !p.roots.contains(p.cwd) || !p.unfiltered.is_empty() {
+        fail invalid("use requires discovery of the local configuration")
+    }
+    let target = std.path.join(p.cwd, "mise.toml")
+    require_trust(p, target)?
+    for layer in p.files {
+        if layer.global || layer.source != target { fail invalid("use requires a single local mise.toml") }
+    }
+}
+
+priv fn use_tools(p: Project, cli: Cli, args: Vec<str>) -> u8
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    use_scope(p)?
+    check_tree_policy(p)?
+    let offline = flag_env("MISE_OFFLINE")? || flag_env("MISE_PREFER_OFFLINE")?
+    let plan = mbl.editor.Selection { prepare: true, offline: cli.offline || offline }
+    if std.sys.Env.var_non_empty("MISE_PIN").is_some() { plan.pin = .Some(flag_env("MISE_PIN")?) }
+    let argv: Vec<str> = []
+    for arg in args {
+        if arg == "--offline" { plan.offline = true } else { argv.push(arg.clone()) }
+    }
+    let code = mbl.editor.run_with_plan(p.cwd, argv, p.trusted, mut plan)?
+    if code != 0 || plan.pending.is_empty() { return code }
+
+    let command = Cli { verb: "install", rest: plan.pending.clone(), quiet: plan.quiet, offline: plan.offline }
+    let opts = install_options(p, command)?
+    if opts.offline {
+        fail invalid("offline: no complete local installation for ${std.text.join(plan.pending, ", ")}")
+    }
+    let versions = mbl.tools.install_selection(mbl.tools.Catalog { installing: true }, plan.pending)?
+    for v in versions {
+        if v.installed || !direct_request(v) { fail invalid("cannot install selected tool. Retry with a supported stable version") }
+    }
+    let installed = install_missing(p, opts, versions, p.cwd)?
+    for id in installed { plan.confirmed.push(id.clone()) }
+    plan.pending.clear()
+    plan.prepare = false
+
+    let current = discover(cli)?
+    check_policy(current)?
+    use_scope(current)?
+    if current.cwd != p.cwd { fail invalid("project changed during installation. Retry the command") }
+    mbl.editor.run_with_plan(current.cwd, argv, current.trusted, mut plan)?
+}

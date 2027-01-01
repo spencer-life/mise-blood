@@ -1,0 +1,68 @@
+namespace mbl.tools
+
+// Check the exact bytes passed to the parser using the system verifier.
+// Cached identities are usable for lookup only. Recompute the final slot
+// from the verified lock whenever we are going to publish a new install.
+priv fn review_wheel(v: Version, pin: WheelPin, dirs: Roots) -> Release
+    needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let name = std.text.strip_prefix(v.name, "pipx:") ?? fail std.sys.io(.Invalid, "invalid Python tool")
+    if !v.graph_pin || v.backend != v.name || !valid_label(pin.digest) || !backend_python(pin.python) ||
+        pin.graph.is_empty() || (std.sys.Fs.resolve(pin.graph) ?? "") != pin.graph {
+        fail std.sys.io(.Denied, "invalid Python lock or interpreter")
+    }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(pin.graph, 1048576)?
+    let body = raw.to_str() ?? fail std.sys.io(.Invalid, "invalid UTF-8 in uv lockfile")
+    let work = std.r#test.TempDir.new_in("/tmp", "miseblood-uv")?
+    defer std.r#test.TempDir.close_quiet(move work)
+    std.sys.write_text(work.join("uv.lock")?, body)?
+    if "sha256:${checksum(work.path(), "uv.lock")?}" != pin.digest {
+        fail std.sys.io(.Denied, "uv lockfile checksum mismatch")
+    }
+    let app = PythonApp { name, version: v.version.clone(), python: pin.python.clone() }
+    let release = pinned_wheel(body, app) ??
+        fail std.sys.io(.Invalid, "expected a single locked, dependency-free PyPI wheel")
+    let text = body.replace("\r\n", "\n")
+    let checked = pin.clone()
+    checked.identity = graph_label(uv_without_cutoff(text) ?? text.clone())
+    checked.slot = wheel_slot(dirs, v.version, checked)
+    if v.install_path != "${dirs.installs}/${folder(v.name)}/${checked.slot}" {
+        fail std.sys.io(.Denied, "uv installation identity differs from the lockfile")
+    }
+    release.wheel = .Some(checked)
+    release
+}
+
+// All requested interpreters must be ready before a dependent launcher is
+// published. The ordinary installer stages and verifies the whole batch first.
+pub fn prepare_wheels(input: Vec<Version>) -> Vec<Version>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
+    let plain: Vec<Version> = []
+    let wheels: Vec<Version> = []
+    let dirs = roots()
+    for v in input {
+        if v.release is .Some(source) && source.wheel is .Some(pin) {
+            let slot = "${dirs.installs}/python/${pin.python}"
+            let included = input.any { py => py.backend == "core:python" && py.name == "python" && py.version == pin.python &&
+                py.install_path == slot && py.release.is_some() && !py.linked && !py.graph_pin }
+            if !included && (!canonical(slot) || !clean_slot(dirs, "python", pin.python) || !verify_program(slot, "python3")) {
+                fail std.sys.io(.NotFound, "install the locked Python interpreter first")
+            }
+            let item = v.clone()
+            item.release = .Some(review_wheel(v, pin, dirs)?)
+            wheels.push(item)
+        } else {
+            plain.push(v.clone())
+        }
+    }
+    for wheel in wheels { plain.push(wheel.clone()) }
+    plain
+}
+
+priv fn publication_slot(v: Version) -> str {
+    if !v.graph_pin { return v.version.clone() }
+    if v.release is .Some(source) && source.wheel is .Some(pin) &&
+        pin.slot != v.version && display_version(v.backend, pin.slot) == v.version {
+        return pin.slot.clone()
+    }
+    ""
+}

@@ -1,0 +1,49 @@
+namespace mbl.runner
+
+/// A rendered script, its private scratch parent and the reserved argv slot
+/// for its filename. Planning and dry runs never create a file.
+pub struct Script {
+    pub body: str,
+    pub base: str,
+    pub base_id: Option<std.sys.FileId>,
+    pub arg: u64,
+    pub identity: std.sys.Stat,
+}
+
+priv fn remove_script(dir: str) needs { std.sys.Fs, std.sys.Stdio } {
+    if dir.is_empty() { return }
+    std.sys.Fs.remove_tree(dir) catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("miseblood: could not remove temporary task script")
+    }
+}
+
+// A private directory also keeps Python's script import path out of /tmp.
+// Create both entries exclusively and close the writer before spawning.
+priv fn write_script(script: Script, mut command: std.sys.Command) -> str
+    needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    // A dependency might replace the selected interpreter before this step.
+    let current = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(command.program))?
+    if current != script.identity { fail std.sys.io(.Invalid, "changed inline shebang interpreter") }
+    let base = std.sys.Fs.stat(script.base)?
+    if script.base_id.is_none() || base.file_id() != script.base_id ||
+        ((base.mode & 0o022u16) != 0 && (base.mode & 0o1000u16) == 0) {
+        fail std.sys.io(.Denied, "changed inline script temporary directory")
+    }
+    let (pid, seed) = std.sys.Fs.temp_seed("miseblood")
+    let dir = std.os.temp_name(script.base, "miseblood", pid, seed)
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+    errdefer remove_script(dir)
+    let path = std.path.join(dir, "script")
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o700)?
+    {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, script.body)?
+    }
+    std.sys.Fs.close(move fd)?
+    // Preserve Linux execution permissions, including a noexec mount.
+    let parent = std.os.DirFd.open_dir_nofollow(dir) ?? fail std.sys.io(.Denied, dir)
+    defer std.os.DirFd.close_quiet(move parent)
+    if !parent.access_bytes("script", std.os.X_OK) { fail std.sys.io(.Denied, path) }
+    command.args[script.arg] = path
+    dir
+}

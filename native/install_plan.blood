@@ -1,0 +1,53 @@
+namespace mbl
+
+// Selection is read-only. Do not inspect a payload, invoke a downloader or
+// promise that a missing runtime has a supported release on the current host.
+@derive(std.Json)
+priv struct InstallPlan {
+    schema_version: u64 = 1,
+    missing_count: u64 = 0,
+    tools: Vec<InstallSelection> = [],
+}
+
+@derive(std.Json)
+priv struct InstallSelection {
+    name: str,
+    version: Option<str>,
+    source: str,
+    installed: bool,
+}
+
+priv fn installation_plan(versions: Vec<mbl.tools.Version>) -> InstallPlan {
+    let report = InstallPlan {}
+    for v in versions {
+        let path = v.version.starts_with("path:")
+        let source = if path { "path" } else if v.version == "system" { "system" }
+            else if v.release.is_some() { "lockfile" } else { "request" }
+        let version: Option<str> = if path { .None } else { .Some(v.version.clone()) }
+        report.tools.push(InstallSelection { name: v.name.clone(), version, source, installed: v.installed })
+        if !v.installed { report.missing_count += 1 }
+    }
+    report
+}
+
+priv fn show_install_plan(versions: Vec<mbl.tools.Version>, status: bool) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let report = installation_plan(versions)
+    output(std.json.encode_pretty(report))?
+    output("\n")?
+    if status && report.missing_count > 0 { 1 } else { 0 }
+}
+
+test "installation previews hide local paths and keep the selection order" {
+    let here = mbl.tools.Version {
+        name: "node", version: "path:/private/runtime", install_path: "/private/runtime", installed: true,
+    }
+    let next = mbl.tools.Version {
+        name: "go", version: "1.22", install_path: "/private/go/1.22", installed: false,
+    }
+    let report = installation_plan([here, next])
+    assert report.missing_count == 1 && report.tools.len() == 2
+    assert report.tools[0].name == "node" && report.tools[0].version.is_none()
+    assert report.tools[1].name == "go" && report.tools[1].version == .Some("1.22")
+    assert !std.json.encode(report).contains("private")
+}

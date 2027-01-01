@@ -1,0 +1,183 @@
+namespace mbl
+
+priv const HISTORY_BYTES: u64 = 4 * 1024 * 1024
+
+priv fn history_dir(root: str, native: bool, create: bool) -> std.os.DirFd
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let names: Vec<str> = if native { ["miseblood", "task-history", record_id(root)] }
+        else { ["task-history", record_id(root)] }
+    state_dir(names, native, create)?
+}
+
+priv fn history_file(dir: std.os.DirFd, filename: str, native: bool) -> Option<RunFile>
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let bytes = state_bytes(dir, filename, native, HISTORY_BYTES)? ?? return .None
+    let data: RunFile = std.json.decode_bytes(bytes) ?? fail std.os.Errno { code: std.os.EINVAL }
+    .Some(data)
+}
+
+// Only the v1 fields needed for timing and outcomes are decoded. In particular,
+// neither arguments nor command output belong in a task summary.
+@derive(std.Json)
+priv struct PriorRun {
+    task: str,
+    status: str,
+    started_at: str,
+    duration_ms: u64,
+    @std.Json(omit_empty)
+    exit_code: Option<i32> = .None,
+}
+
+@derive(std.Json)
+priv struct RunFile {
+    version: u64,
+    root: str,
+    runs: Vec<PriorRun>,
+}
+
+@derive(std.Json)
+priv struct RunSummary {
+    task: str,
+    runs: u64,
+    failures: u64,
+    median_ms: Option<u64>,
+    last_ms: u64,
+    last_status: str,
+    last_started_at: str,
+}
+
+// This truncated hash reproduces a directory label. The complete root and
+// task names in the file are checked separately before using its records.
+priv fn record_id(text: str) -> str {
+    let digest = std.enc.hex_str(std.crypto.sha256(text))
+    digest[0..16].clone()
+}
+
+priv fn summarize_file(file: RunFile) -> Option<RunSummary> {
+    if file.version != 1 || file.runs.is_empty() { return .None }
+    let last = file.runs[file.runs.len() - 1]
+    let times: Vec<u64> = []
+    let failures: u64 = 0
+    for run in file.runs {
+        if run.task != last.task { return .None }
+        match run.status {
+            "ok" => times.push(run.duration_ms)
+            "failed" => failures += 1
+            "cached" | "skipped" | "cancelled" => {}
+            _ => return .None
+        }
+    }
+    times.sort()
+    let n = times.len()
+    let mid: Option<u64> = .None
+    if n > 0 {
+        let lo = times[(n - 1) / 2]
+        mid = .Some(lo + (times[n / 2] - lo) / 2)
+    }
+    .Some(RunSummary {
+        task: last.task.clone(), runs: file.runs.len(), failures, median_ms: mid,
+        last_ms: last.duration_ms, last_status: last.status.clone(),
+        last_started_at: last.started_at.clone(),
+    })
+}
+
+priv fn history_root(p: Project) -> str {
+    let root = p.cwd.clone()
+    for layer in p.files {
+        if !layer.global { root = layer.root.clone() }
+    }
+    root
+}
+
+// Prefer the native summary for each task. When only Rust has a record,
+// retain read-only compatibility without combining two independent samples.
+priv fn prior_file(root: str, dir: std.os.DirFd, filename: str, native: bool) -> Option<RunSummary>
+    needs { std.sys.Fs, std.os.Libc } {
+    // A concurrent writer can have atomically replaced a file between the
+    // metadata check and open. Retry once using the same pinned directory.
+    let file = history_file(dir, filename, native) catch {
+        std.os.Errno { code } if code == std.os.EAGAIN => history_file(dir, filename, native) ?? .None,
+        std.os.Errno { .. } => return .None,
+    }
+    let .Some(data) = file else { return .None }
+    if data.root != root { return .None }
+    let .Some(summary) = summarize_file(data) else { return .None }
+    if filename != "${record_id(summary.task)}.json" { return .None }
+    .Some(summary)
+}
+
+priv fn history_index(root: str, names: Vec<str>, source: str) -> std.BTreeMap<str, RunSummary>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+    let index: std.BTreeMap<str, RunSummary> = std.BTreeMap.new()
+    for native in [true, false] {
+        if (native && source == "upstream") || (!native && source == "native") { continue }
+        if !names.is_empty() && index.len() == names.len() { break }
+        let dir = history_dir(root, native, false) ?? continue
+        defer std.os.DirFd.close_quiet(move dir)
+        if !names.is_empty() {
+            for name in names {
+                if index.contains(name) { continue }
+                let .Some(item) = prior_file(root, dir, "${record_id(name)}.json", native) else { continue }
+                if item.task == name { index.insert(name.clone(), item) }
+            }
+        } else {
+            for entry in dir.list_dir() ?? [] {
+                if !(entry.kind is .File) || entry.name.len() != 21 || !entry.name.ends_with(".json") { continue }
+                let .Some(item) = prior_file(root, dir, entry.name, native) else { continue }
+                if !index.contains(item.task) { index.insert(item.task.clone(), item) }
+            }
+        }
+    }
+    index
+}
+
+priv fn history(p: Project, b: Book, args: Vec<str>)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let names: Vec<str> = []
+    let json = false
+    let summary = false
+    let source = ""
+    let i: u64 = 1
+    while i < args.len() {
+        let s = args[i]
+        if s == "--json" || s == "-J" { json = true }
+        else if s == "--summary" || s == "-s" { summary = true }
+        else if s == "--source" || s.starts_with("--source=") {
+            if !source.is_empty() { fail invalid("expected one history source") }
+            source = if s == "--source" { option_value(args, mut i)? } else { s[9..].clone() }
+            if source != "native" && source != "upstream" { fail invalid("expected --source native|upstream") }
+        }
+        else if s.starts_with("-") || !names.is_empty() { fail unsupported("task history options") }
+        else { names.push(canonical_name(b, s)) }
+        i += 1
+    }
+    if !summary { fail unsupported("full history records. Use tasks history --summary for timings") }
+    let index = history_index(history_root(p), names, source)
+    let rows = std.BTreeMap.into_values(move index)
+    if json {
+        output(std.json.encode_pretty(rows))?
+        output("\n")?
+    } else {
+        for row in rows {
+            let mid = if row.median_ms is .Some(t) { "${t}ms" } else { "-" }
+            let name = std.text.escape_term_hazards(row.task)
+            output("$name  ${row.runs} runs  ${row.failures} failed  median $mid  last ${row.last_ms}ms (${row.last_status})\n")?
+        }
+    }
+}
+
+test "task history accepts upstream fields and ignores arguments" {
+    let sample = """
+    {"root":"/work","version":1,"runs":[
+        {"task":"demo","status":"ok","duration_ms":11,"args":["hidden"],"started_at":"t"},
+        {"task":"demo","status":"ok","duration_ms":20,"args":[],"started_at":"t"},
+        {"task":"demo","status":"failed","duration_ms":90,"args":[],"exit_code":1,"started_at":"t"}]}
+    """
+    let record: RunFile = std.json.decode(sample)?
+    let .Some(value) = summarize_file(record) else {
+        assert false
+        return
+    }
+    assert (value.median_ms ?? 0) == 15 && value.runs == 3 && value.failures == 1
+    assert !std.json.encode(value).contains("hidden")
+}

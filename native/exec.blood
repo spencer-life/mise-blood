@@ -1,0 +1,133 @@
+namespace mbl
+
+priv fn executable(program: str, env: Changes, cwd: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Problem } {
+    if program.is_empty() || program.contains("\0") { fail invalid("invalid program name") }
+    if program.contains("/") {
+        return std.path.join(cwd, program)
+    }
+    for dir in std.path.split_paths(lookup(env, "PATH") ?? "") {
+        // Never add a new implicit current-directory search.
+        if dir.is_empty() { continue }
+        let file = std.path.join(std.path.join(cwd, dir), program)
+        if std.sys.which(file, .BinaryOnly) is .Some(path) { return path }
+    }
+    fail invalid("command not found: $program")
+}
+
+priv fn selected_env(changes: Changes, inherited: Option<std.sys.EnvMap>) -> std.sys.EnvMap needs { std.sys.Env } fails { Problem } {
+    let patch = std.sys.EnvPatch.new()
+    for name in changes.remove.items_view() {
+        patch = std.sys.EnvPatch.unset(move patch, name)
+    }
+    for key in changes.set.keys_view() {
+        let .Some(value) = changes.set.get_view(key) else { continue }
+        patch = std.sys.EnvPatch.set(move patch, key, value) ?? fail invalid("invalid child environment")
+    }
+    std.sys.EnvMap.apply(inherited.clone() ?? std.sys.Env.snapshot(), patch)
+}
+
+// std.sys.exec_replace has no directory parameter. Only the exec path
+// changes this process's working directory, immediately before replacement.
+priv extern service ExecDir {
+    fn enter(path: std.ffi.CStr) -> i32 = "chdir"
+}
+
+priv fn run_external(argv: Vec<str>, changes: Changes, cwd: str, inherited: Option<std.sys.EnvMap>) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.ProcSys, ExecDir, std.sys.Stdio
+} fails { Problem, std.sys.IoError } {
+    if argv.is_empty() { fail invalid("exec expects -- and a command") }
+    let path = executable(argv[0], changes, cwd) catch {
+        Problem { message, .. } => {
+            std.sys.Stdio.eprintln("miseblood: $message")
+            return 127
+        }
+    }
+    let selected = selected_env(changes, inherited)?
+    if cwd != std.path.resolve(".")? {
+        provide { std.mem.Arena } {
+            let dest = std.ffi.CStr.from_str(cwd) ?? fail invalid("invalid working directory")
+            if ExecDir.enter(dest) != 0 { fail invalid("cannot enter $cwd") }
+        }
+    }
+    std.sys.exec_replace(path, argv, selected) catch {
+        std.os.Errno { code } => {
+            std.sys.Stdio.eprintln("miseblood: cannot execute $path")
+            return if code == std.os.ENOENT { 127 } else { 126 }
+        }
+    }
+    126
+}
+
+priv fn with_environment(p: Project, cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 needs {
+    std.sys.Env, std.sys.Fs, ExecDir, std.sys.ProcSys, std.sys.Stdio, std.os.Libc
+} fails { Problem, std.sys.IoError } {
+    let catalog = tool_catalog(p)?
+    let argv: Vec<str> = []
+    if cli.verb == "exec" {
+        let i: u64 = 0
+        while i < cli.rest.len() && cli.rest[i] != "--" {
+            if cli.rest[i].starts_with("-") { fail unsupported("exec ${cli.rest[i]}") }
+            i += 1
+        }
+        if i + 1 >= cli.rest.len() {
+            std.sys.Stdio.eprintln("miseblood: exec expects -- and a command")
+            return 2
+        }
+        request_tools(mut catalog, cli.rest.slice(0, i))?
+        argv = cli.rest.slice(i + 1, cli.rest.len())
+    }
+    let project_list = (cli.verb == "ls" || cli.verb == "list") && cli.rest.contains("--project")
+    let resolved = mbl.tools.resolve(catalog, !project_list)?
+    if cli.verb != "env" && cli.verb != "exec" {
+        let args = cli.rest.clone()
+        args.insert(0, cli.verb.clone()) ?? return 2
+        if cli.verb == "which" || cli.verb == "bin-paths" {
+            mbl.tools.query_rustup(mut resolved, args)?
+            if (resolved.selected.any { tool => shared_runtime(tool) }) {
+                runtime_paths(mut resolved, p, project_env(p)?)?
+            }
+        }
+        return mbl.tools.query(resolved, args, inspection(p, cli.verb, catalog)?)?
+    }
+    let changes = if cli.no_env { Changes {} } else { project_env(p)? }
+    runtime_paths(mut resolved, p, changes)?
+    if cli.verb == "env" && cli.rest.contains("--dotenv") {
+        if !resolved.unsupported.is_empty() { fail unsupported(resolved.unsupported[0]) }
+        backend_env(mut changes, resolved, p)?
+        print_env(changes, cli.rest, resolved)?
+        return 0
+    }
+    let _ = changes.remove.remove("PATH")
+    let _ = changes.set.remove("PATH")
+    activate(mut changes, resolved, p)?
+    if cli.verb == "env" {
+        print_env(changes, cli.rest, resolved)?
+        return 0
+    }
+    child_profiles(mut changes, cli)?
+    run_external(argv, changes, p.cwd, inherited)?
+}
+
+/// Only explicitly opted-in invocations may enter another implementation.
+/// This replaces the process, preserving the original arguments and status.
+priv fn upstream(args: Vec<str>, path: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.ProcSys, std.sys.Stdio } {
+    if !std.path.is_abs(path) || path.contains("\0") {
+        std.sys.Stdio.eprintln("miseblood: set MISEBLOOD_FALLBACK to the absolute path of the Rust mise executable")
+        return 2
+    }
+    let same = (std.path.resolve(path) ?? "") == (std.path.resolve("/proc/self/exe") ?? "")
+    if same || std.sys.Env.var("MISEBLOOD_DELEGATED").is_some() {
+        std.sys.Stdio.eprintln("miseblood: refusing recursive upstream invocation")
+        return 2
+    }
+    let argv = args.clone()
+    argv.insert(0, path.clone()) ?? return 2
+    let env = std.sys.EnvMap.set(std.sys.Env.snapshot(), "MISEBLOOD_DELEGATED", "1") ?? return 2
+    std.sys.exec_replace(path, argv, env) catch {
+        std.os.Errno { .. } => {
+            std.sys.Stdio.eprintln("miseblood: cannot launch upstream binary")
+            return 126
+        }
+    }
+    126
+}

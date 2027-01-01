@@ -1,0 +1,274 @@
+namespace mbl
+
+priv fn timeout_ns(s: str) -> u64 fails { Problem } {
+    if s.is_empty() { return 0 }
+    let i: u64 = 0
+    while i < s.len() && std.text.is_ascii_digit(s.byte(i)) { i += 1 }
+    let factor: u64 = match s[i..] {
+        "ms" => 1000000
+        "s" | "" => 1000000000
+        "m" => 60000000000
+        "h" => 3600000000000
+        "d" => 86400000000000
+        _ => fail unsupported("timeout unit")
+    }
+    let count = numeric(s[0..i])?
+    if count == 0 || count > std.u64.MAX / factor { fail invalid("invalid timeout") }
+    count * factor
+}
+
+priv fn command_line(text: str, shell: str, args: Vec<str>, env: Changes, cwd: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let script = text.clone()
+    for arg in args {
+        script.push(" ")
+        script.push(std.os.shell_quote(arg))
+    }
+    if shell.is_empty() {
+        let command = std.sys.command("/bin/sh")
+        command.args = ["-e", "-c", script]
+        return command
+    }
+    let words = split_words(shell)?
+    if words.is_empty() { fail invalid("empty shell") }
+    let cmd = std.sys.command(executable(words[0], env, cwd)?)
+    cmd.args = words.slice(1, words.len())
+    cmd.args.push(script)
+    cmd
+}
+
+priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catalog: mbl.tools.Catalog, resolved: mbl.tools.Resolved) -> mbl.runner.Job
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, Problem } {
+    if !t.blocked.is_empty() { fail unsupported(t.blocked) }
+    if (t.spec.get_bool("interactive") ?? false) || (t.spec.get_bool("raw") ?? false) {
+        fail unsupported("interactive terminal task")
+    }
+    let raw_args = t.spec.get_bool("raw_args") ?? false
+    let env = base.clone()
+    if t.spec.get("vars") is .Some(items) {
+        let .Table(entries) = items else { fail invalid("expected task variables") }
+        for e in entries {
+            let value = task_render(scalar(e.value)?, t.root, p.cwd, env, raw_args)?
+            env.vars.insert(e.key.clone(), value)
+        }
+    }
+    if t.spec.get("env") is .Some(values) { apply_env(mut env, values, p, t.root)? }
+    if t.spec.get("tools").is_some() {
+        let scoped = catalog.clone()
+        mbl.tools.load(mut scoped, t.spec, t.source, t.root)
+        request_tools(mut scoped, cli.tools)?
+        let local = mbl.tools.resolve(scoped)?
+        runtime_paths(mut local, p, env)?
+        if cli.skip_tools { local.missing.clear() }
+        activate(mut env, local, p)?
+    } else {
+        activate(mut env, resolved, p)?
+    }
+    let cwd = if !cli.task_dir.is_empty() { std.path.join(p.cwd, cli.task_dir) }
+        else if t.spec.get_str("dir") is .Some(path) { env_path(path, t.root, p.cwd, env)? }
+        else if t.global { p.cwd.clone() }
+        else { t.root.clone() }
+    if !(std.sys.Fs.stat(cwd)?.kind is .Dir) { fail invalid("invalid task directory: $cwd") }
+    let file = if t.file.is_empty() { t.source.clone() } else { t.file.clone() }
+    child_profiles(mut env, cli)?
+    // Let a nested CLI call use the same runner even with a minimal PATH.
+    assign(mut env, "MISEBLOOD_EXE", std.sys.Fs.read_link("/proc/self/exe")?)?
+    assign(mut env, "MISE_ORIGINAL_CWD", std.path.resolve(".")?)?
+    assign(mut env, "MISE_PROJECT_ROOT", t.root)?
+    assign(mut env, "MISE_TASK_NAME", task_label(t))?
+    assign(mut env, "MISE_TASK_FILE", file)?
+    assign(mut env, "MISE_TASK_DIR", std.path.parent(file) ?? t.root.clone())?
+    let job = mbl.runner.Job {
+        name: std.text.escape_term_hazards(task_label(t)), history_key: t.name.clone(), cwd: cwd.clone(),
+        quiet: t.spec.get_bool("quiet") ?? false, silent: t.spec.get_bool("silent") ?? false,
+        definitions: [t.source.clone()],
+    }
+    for source in t.extra_sources { job.definitions.push(source.clone()) }
+    for path in t.sources { job.sources.push(render(path, t.root, p.cwd, env)?) }
+    for path in t.outputs { job.outputs.push(render(path, t.root, p.cwd, env)?) }
+    let timeout = timeout_ns(t.spec.get_str("timeout") ?? "")?
+    let shell = t.spec.get_str("shell") ?? cli.shell.clone()
+    let spec = t.usage.clone()
+    if !t.file.is_empty() {
+        if !t.run.is_empty() || !shell.is_empty() { fail unsupported("combined file and shell task") }
+        require_direct_script(p)?
+        require_trust(p, file)?
+        if std.sys.which(file, .BinaryOnly).is_none() { fail invalid("task file is not executable: $file") }
+        if file != t.source {
+            if !spec.is_empty() { fail invalid("combined file and inline usage specifications") }
+            if !raw_args { spec = file_usage(file)? }
+            job.definitions.push(file.clone())
+        }
+    }
+    let arguments = task_arguments(spec, call.args, env, raw_args)?
+    if !cli.force && t.spec.get_str("skip_if") is .Some(guard) {
+        let condition = task_render(guard, t.root, p.cwd, env, raw_args)?
+        if condition.trim().is_empty() { fail invalid("task ${t.name} skip_if must not be empty") }
+        // skip_if is a shell probe, not an executable script in mise.
+        if expr_trim(condition, "trim_start").starts_with("#!") { fail unsupported("shebang in skip_if") }
+        job.condition = true
+        job.commands.push(command_line(condition, shell, [], env, cwd)?)
+        job.display.push(guard.clone())
+    }
+    if !t.file.is_empty() {
+        let cmd = std.sys.command(file)
+        cmd.args = call.args.clone()
+        job.commands.push(cmd)
+        job.display.push(file)
+    } else if has_declarations(t.run) {
+        if declarations_disabled(p)? { fail invalid("task argument declarations disabled by settings.task.disable_spec_from_run_scripts") }
+        let plan = collect_declarations(t.run, spec, shell)?
+        for command in declared_commands(plan, call.args, env, raw_args, mut arguments)? {
+            job.commands.push(command.clone())
+        }
+        for script in t.run { job.display.push(script.clone()) }
+    } else {
+        let empty: Vec<str> = []
+        for i in 0..t.run.len() {
+            // Trim the source before rendering. Only leading whitespace is
+            // discarded from a rendered script, preserving any final value.
+            let source = expr_trim(t.run[i], "trim")
+            let text = task_render(source, t.root, p.cwd, env, raw_args)?
+            let args = if arguments.forward && i + 1 == t.run.len() { call.args } else { empty }
+            let script = if text.contains("#!") { expr_trim(text, "trim_start") } else { "" }
+            let cmd = if script.starts_with("#!") {
+                shebang_command(mut job, script, args, env, p, cli.dry)?
+            } else { command_line(text, shell, args, env, cwd)? }
+            job.commands.push(cmd)
+            job.display.push(t.run[i].clone())
+        }
+    }
+    for cmd in mut job.commands {
+        cmd.env = .Some(arguments.env.clone())
+        cmd.cwd = cwd.clone()
+        cmd.stdout = .Inherit
+        cmd.stderr = .Inherit
+        cmd.timeout_ns = timeout
+    }
+    job
+}
+
+priv struct TaskScope {
+    base: Changes,
+    catalog: mbl.tools.Catalog,
+    resolved: mbl.tools.Resolved,
+}
+
+// Parent tasks use their defining project's environment. Resolve each distinct
+// scope once so a large fan-out does not reparse dotenv files or tool locks.
+priv fn scope_for(p: Project, root: str, cli: Cli) -> TaskScope needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if root == p.cwd { return active_scope(p, cli)? }
+    let layers = Project { cwd: p.cwd.clone(), trusted: p.trusted.clone(),
+        other_grants: p.other_grants.clone(), config_dir: p.config_dir.clone() }
+    for f in p.files {
+        if f.global || below(root, f.root) { layers.files.push(f.clone()) }
+    }
+    active_scope(layers, cli)?
+}
+
+priv fn active_scope(layers: Project, cli: Cli) -> TaskScope needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let base = project_env(layers)?
+    let catalog = tool_catalog(layers)?
+    request_tools(mut catalog, cli.tools)?
+    let resolved = mbl.tools.resolve(catalog)?
+    runtime_paths(mut resolved, layers, base)?
+    if cli.skip_tools { resolved.missing.clear() }
+    TaskScope { base, catalog, resolved }
+}
+
+priv struct PreparedTasks {
+    plan: Plan,
+    positions: Vec<u64>,
+    jobs: Vec<mbl.runner.Job>,
+    cfg: RunSettings,
+    budget: u64,
+}
+
+priv fn task_requests(cli: Cli, rest: Vec<str>) -> Vec<Call> fails { Problem } {
+    if cli.output_mode != "" && cli.output_mode != "interleave" && cli.output_mode != "silent" {
+        fail unsupported("task output mode ${cli.output_mode}")
+    }
+    requests(rest)?
+}
+
+// Both execution and JSON inspection validate the entire graph here. This
+// phase has no process, terminal or scheduler capabilities.
+priv fn prepare_tasks(p: Project, cli: Cli, b: Book, requested: Vec<Call>) -> PreparedTasks
+    needs { std.sys.Random, std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, Problem } {
+    let cfg = run_settings(p, cli)?
+    if cli.timeout is .Some(limit) && limit.is_empty() { fail invalid("missing timeout") }
+    let budget = timeout_ns(cfg.timeout)?
+    let plan = plan_tasks(b, requested, cfg.skip_deps)?
+    let scopes: Map<str, TaskScope> = Map.new()
+    let positions: Vec<u64> = Vec.filled(plan.calls.len(), 0)
+    let jobs: Vec<mbl.runner.Job> = []
+    // Prepare and validate every command before giving the scheduler any work.
+    // An unsupported feature or bad edge can never trigger a partial retry.
+    for index in plan.order {
+        let call = plan.calls[index]
+        let .Some(t) = b.tasks.get_view(call.name) else { fail invalid("unknown task: ${call.name}") }
+        // Skipped definitions can still introduce dependencies and ordering.
+        require_trust(p, t.source)?
+        for i in 0..t.extra_sources.len() { require_trust(p, t.extra_sources[i])? }
+        // Like mise 2026.12.19, task.skip is exact even when the request
+        // was a wildcard or an alias. File keys retain their extensions.
+        let job = if cfg.skip.contains(t.name) {
+            // Keep the vertex to order its dependencies. The skipped task
+            // must never prepare arguments, resolve tools or run skip_if.
+            if !t.file.is_empty() && t.file != t.source { require_trust(p, t.file)? }
+            mbl.runner.Job {
+                name: std.text.escape_term_hazards(task_label(t)), history_key: t.name.clone(),
+                skip: true, group: t.run.is_empty() && t.file.is_empty(),
+            }
+        } else {
+            if cfg.hash_sources && !t.sources.is_empty() && !cli.force {
+                fail unsupported("content-hash source freshness")
+            }
+            let root = if t.global { p.cwd } else { t.root }
+            if !scopes.contains(root) { scopes.insert(root.clone(), scope_for(p, root, cli)?) }
+            let .Some(ctx) = scopes.get_view(root) else { fail invalid("missing project scope") }
+            task_job(t, call, p, cli, ctx.base, ctx.catalog, ctx.resolved)?
+        }
+        for dep in call.deps { job.deps.push(positions[dep]) }
+        positions[index] = jobs.len()
+        jobs.push(job)
+    }
+    PreparedTasks { plan, positions, jobs, cfg, budget }
+}
+
+priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
+    std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.ProcSys,
+    std.sys.Signals, std.os.EpollSys, std.os.Libc, std.sys.Clock
+} fails { std.sys.IoError, Problem } {
+    let requested = task_requests(cli, rest)?
+    for req in requested {
+        if !req.help { continue }
+        let .Some(t) = b.tasks.get_view(canonical_name(b, req.name)) else { fail invalid("unknown task: ${req.name}") }
+        if t.spec.get_bool("raw_args") ?? false { continue }
+        output("Usage: miseblood run ${std.text.escape_term_hazards(task_label(t))} [-- ARGS]\n")?
+        if !t.description.is_empty() { output("${terminal_block(t.description)}\n")? }
+        if !t.usage.is_empty() { output("${terminal_block(t.usage)}\n")? }
+        return 0
+    }
+    let PreparedTasks { jobs, cfg, budget, .. } = prepare_tasks(p, cli, b, requested)?
+    let opts = mbl.runner.Options {
+        jobs: cli.jobs, quiet: cfg.quiet, silent: cli.silent || cli.output_mode == "silent",
+        timings: cli.timings ?? false, equal_mtime_is_fresh: cfg.equal_mtime, timeout_ns: budget,
+        force: cli.force, dry_run: cli.dry, continue_on_error: cli.keep_going,
+    }
+    if cli.dry || !cfg.history || cfg.history_limit <= 0 { return mbl.runner.run(jobs, opts) }
+    let root = history_root(p)
+    if !recording_allowed(p, root) { return mbl.runner.run(jobs, opts) }
+    let (rc, events) = mbl.runner.run_recorded(jobs, opts)
+    // History is best effort and runs only after all children are reaped.
+    let recorded = write_history(root, jobs, events, cfg.history_limit.to_u64()) ?? false
+    if !recorded && cli.verbose && !cli.silent {
+        std.sys.Stdio.eprintln("miseblood: could not record all task history")
+    }
+    rc
+}
+
+test "duration parsing rejects overflow without a trap" {
+    assert timeout_ns("5m")? == 300000000000
+    assert (try timeout_ns("18446744073709551615h")).is_err()
+    assert (try timeout_ns("1month")).is_err()
+}

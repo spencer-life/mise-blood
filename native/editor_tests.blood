@@ -1,0 +1,226 @@
+namespace mbl.editor
+
+test "unsupported forms return a usage error before accessing the project" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
+        let cases: Vec<Vec<str>> = [
+            ["config", "get", "env.A", "--json"], ["config", "set", "--global", "env.A=secret"],
+            ["config", "set", "tasks.deploy.run", "secret"], ["config", "set", "tools[1]", "22"],
+            ["config", "unset", "tools.node", "--system"], ["use", "--pin", "node@22.x"],
+            ["fmt", "--all"], ["set", "A=secret", "INVALID"], ["set", "A=secret", "--global"],
+            ["unset", "--file", "mise.toml", "A"], ["unset", "_"], ["set", "mise=secret"],
+        ]
+        for args in cases {
+            assert run("/absent", args, [])? == 2
+        }
+        assert !std.sys.Stdio.Capture.stderr_text()?.contains("secret")
+        assert !std.sys.Fs.exists("/absent")?
+    }
+}
+
+test "format stdin works without a directory or trust and reports syntax errors privately" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
+        std.sys.Stdio.Capture.feed_text("[tools]\nnode='22'\n")
+        assert run("", ["fmt", "--stdin"], [])? == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "[tools]\nnode = '22'\n"
+        std.sys.Stdio.Capture.feed_text("invalid = 'secret")
+        assert run("", ["fmt", "-s"], [])? == 1
+        assert !std.sys.Stdio.Capture.stderr_text()?.contains("secret")
+    }
+}
+
+test "config get selects dotted names, backend names, arrays, tables, and scalar types" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-editor-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cwd = dir.path()
+        let text = "[tools]\n'aqua:x/y' = '1.2'\n[settings]\njobs = 8\nverbose = true\n[tasks.'build.sh']\nrun = ['one', 'two']\n"
+        std.sys.write_text(dir.join("mise.toml")?, text)?
+        for key in ["tasks.build.sh.run", "tasks.\"build.sh\".run", "tasks.'build.sh'.run"] {
+            assert run(cwd, ["config", "get", key.clone()], [])? == 0
+            assert std.sys.Stdio.Capture.stdout_text()? == "[\"one\", \"two\"]\n"
+            std.sys.Stdio.Capture.clear_stdout()
+        }
+        assert run(cwd, ["config", "get", "tools.aqua:x/y"], [])? == 0
+        assert run(cwd, ["config", "get", "settings.jobs"], [])? == 0
+        assert run(cwd, ["config", "get", "settings.verbose"], [])? == 0
+        assert run(cwd, ["config", "get", "settings"], [])? == 0
+        assert run(cwd, ["config", "get", "unknown"], [])? == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == "1.2\n8\ntrue\njobs = 8\nverbose = true\n\n"
+        assert std.sys.Fs.read_text(dir.join("mise.toml")?)? == text
+    }
+}
+
+test "environment edits safely quote untrusted values and keep unrelated bytes and comments" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-editor-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cwd = dir.path()
+        let path = dir.join("mise.toml")?
+        let text = "# project\r\n[env]\r\nA='old' # retained\r\nKEEP='x'\r\n"
+        std.sys.write_text(path, text)?
+        let val = "one=two\n[tools]\nnode=\"99\"\\"
+        assert run(cwd, ["set", "A=$val", "FLAG=true", "EMPTY="], [cwd.clone()])? == 0
+        let result = std.sys.Fs.read_text(path)?
+        assert result.starts_with("# project\r\n[env]\r\n")
+        assert result.contains(" # retained\r\nKEEP='x'\r\n")
+        let doc = toml.parse(result)?
+        assert doc.get("tools").is_none()
+        let .Some(env) = doc.get_table("env") else { assert false; return }
+        assert env.get_str("A") == .Some(val.clone())
+        assert env.get_str("FLAG") == .Some("true")
+        assert env.get_str("EMPTY") == .Some("")
+        assert run(cwd, ["unset", "A", "EMPTY", "ABSENT"], [cwd.clone()])? == 0
+        let remaining = std.sys.Fs.read_text(path)?
+        assert !remaining.contains("A=") && !remaining.contains("EMPTY")
+        assert remaining.contains("KEEP='x'") && remaining.contains("FLAG")
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "tool configuration changes a version without a process capability or installation" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-editor-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cwd = dir.path()
+        let path = dir.join("mise.toml")?
+        std.sys.write_text(path, "[tools]\nnode = \"20\" # retained\n")?
+        assert run(cwd, ["config", "set", "tools.node", "22"], [path.clone()])? == 0
+        assert std.sys.Fs.read_text(path)? == "[tools]\nnode = \"22\" # retained\n"
+        assert run(cwd, ["config", "set", "tools.aqua:x/y=1.2"], [cwd.clone()])? == 0
+        assert run(cwd, ["config", "get", "tools.aqua:x/y"], [])? == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "1.2\n"
+        assert run(cwd, ["config", "unset", "tools.aqua:x/y"], [cwd.clone()])? == 0
+        assert run(cwd, ["config", "unset", "tools.missing"], [cwd.clone()])? == 1
+        assert run(cwd, ["config", "unset", "tools.node"], [cwd.clone()])? == 0
+        assert std.sys.Fs.read_text(path)? == ""
+    }
+}
+
+test "writes require a trusted path component and never target global locations" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-editor-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cwd = dir.join("project")?
+        std.sys.Fs.make_dir_all(cwd)?
+        let path = std.path.join(cwd, "mise.toml")
+        let args: Vec<str> = ["set", "FOO=secret"]
+        assert run(cwd, args, [])? == 1
+        assert run(cwd, args, [dir.join("proj")?])? == 1
+        std.sys.Env.Test.set("MISEBLOOD_CONFIG_DIR", cwd)
+        assert run(cwd, args, [dir.path().clone()])? == 1
+        std.sys.Env.Test.set("MISEBLOOD_CONFIG_DIR", "")
+        std.sys.Env.Test.set("MISE_GLOBAL_CONFIG_FILE", path)
+        assert run(cwd, args, [dir.path().clone()])? == 1
+        assert !std.sys.Fs.exists(path)?
+        assert !std.sys.Stdio.Capture.stderr_text()?.contains("secret")
+        std.sys.Env.Test.set("MISE_GLOBAL_CONFIG_FILE", "")
+        assert run(cwd, args, [dir.path().clone()])? == 0
+        assert std.sys.Fs.read_text(path)? == "[env]\nFOO = \"secret\"\n"
+        assert (std.sys.Fs.stat(path)?.mode & 0o077u16) == 0
+    }
+}
+
+test "format check never writes and a successful format is atomic, mode-preserving and idempotent" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-editor-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cwd = dir.path()
+        let path = dir.join("mise.toml")?
+        std.sys.write_text(path, "# keep this\n[env]\nA='old'\n")?
+        let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.set_file_mode(fd, 0o640)?
+        let before = std.sys.Fs.stat(path)?
+        assert run(cwd, ["fmt", "--check"], [])? == 1
+        assert run(cwd, ["fmt"], [])? == 1
+        assert std.sys.Fs.stat(path)? == before
+        assert run(cwd, ["fmt"], [cwd.clone()])? == 0
+        let after = std.sys.Fs.stat(path)?
+        assert before.file_id() != after.file_id()
+        assert (after.mode & 0o777u16) == 0o640u16
+        assert std.sys.Fs.read_text(path)? == "# keep this\n[env]\nA = 'old'\n"
+        assert run(cwd, ["fmt", "-c"], [])? == 0
+        assert run(cwd, ["fmt"], [cwd.clone()])? == 0
+        assert std.sys.Fs.stat(path)? == after
+        assert std.sys.Fs.list(cwd)?.len() == 1
+    }
+}
+
+test "read-only files and malformed documents remain intact" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-editor-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cwd = dir.path()
+        let path = dir.join("mise.toml")?
+        std.sys.write_text(path, "[env]\nA = 'secret\n")?
+        let before = std.sys.Fs.stat(path)?
+        assert run(cwd, ["set", "FOO=new"], [cwd.clone()])? == 1
+        assert run(cwd, ["fmt"], [cwd.clone()])? == 1
+        assert std.sys.Fs.stat(path)? == before
+        assert !std.sys.Stdio.Capture.stderr_text()?.contains("secret")
+        std.sys.write_text(path, "[env]\nA = 'secret'\n")?
+        let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.set_file_mode(fd, 0o444)?
+        assert run(cwd, ["set", "FOO=new"], [cwd.clone()])? == 1
+        assert std.sys.Fs.read_text(path)? == "[env]\nA = 'secret'\n"
+    }
+}
+
+test "symlinks, dangling symlinks and directory entries are never followed or replaced" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-editor-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cwd = dir.path()
+        let path = dir.join("mise.toml")?
+        let target = dir.join("other.toml")?
+        std.sys.Fs.symlink(target, path)?
+        assert run(cwd, ["set", "A=new"], [cwd.clone()])? == 1
+        assert !std.sys.Fs.exists(target)?
+        std.sys.write_text(target, "[env]\nA = 'private'\n")?
+        assert run(cwd, ["config", "get", "env.A"], [])? == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert run(cwd, ["set", "A=new"], [cwd.clone()])? == 1
+        assert std.sys.Fs.stat(path)?.kind is .Symlink
+        assert std.sys.Fs.read_text(target)? == "[env]\nA = 'private'\n"
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.make_dir_all(path)?
+        assert run(cwd, ["fmt"], [cwd.clone()])? == 1
+        assert std.sys.Fs.stat(path)?.kind is .Dir
+    }
+}
+
+test "an unsupported value rejects an entire batch before writing" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-editor-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cwd = dir.path()
+        let path = dir.join("mise.toml")?
+        let text = "[env]\nA = 'one'\nB = { value = 'two', redact = true }\n[tools]\nnode = ['20', '22']\n"
+        std.sys.write_text(path, text)?
+        assert run(cwd, ["set", "A=new", "B=changed"], [cwd.clone()])? == 2
+        assert run(cwd, ["unset", "A", "B"], [cwd.clone()])? == 2
+        assert run(cwd, ["config", "set", "tools.node=24"], [cwd.clone()])? == 2
+        assert run(cwd, ["config", "unset", "tools.node"], [cwd.clone()])? == 2
+        assert std.sys.Fs.read_text(path)? == text
+    }
+}
+
+test "a concurrent editor cannot overwrite work or leave a lock file behind" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-editor-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cwd = dir.path()
+        let path = dir.join("mise.toml")?
+        let fd = std.sys.Fs.open(cwd, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
+        assert run(cwd, ["set", "A=secret"], [cwd.clone()])? == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("project lock")
+        assert !std.sys.Fs.exists(path)?
+        assert std.sys.Fs.list(cwd)?.is_empty()
+        std.sys.Fs.lock(fd, .Unlock)?
+        assert run(cwd, ["set", "A=updated"], [cwd.clone()])? == 0
+        assert std.sys.Fs.read_text(path)? == "[env]\nA = \"updated\"\n"
+    }
+}

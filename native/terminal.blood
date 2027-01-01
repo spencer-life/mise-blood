@@ -1,0 +1,56 @@
+namespace mbl
+
+// Preserve the layout of usage text and scripts. Escape between the original
+// separators so literal backslash sequences (e.g. printf '\n') stay literal.
+priv fn terminal_block(text: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    for i in 0..text.len() {
+        let ch = text.byte(i)
+        if ch != '\n' && ch != '\t' { continue }
+        let crlf = ch == '\n' && i > start && text.byte(i - 1) == '\r'
+        let end = if crlf { i - 1 } else { i }
+        out.push(std.text.escape_term_hazards(text[start..end].clone()))
+        out.push(if ch == '\n' { "\n" } else { "\t" })
+        start = i + 1
+    }
+    if start == 0 { return std.text.escape_term_hazards(text) }
+    out.push(std.text.escape_term_hazards(text[start..].clone()))
+    out
+}
+
+// Only render after sorting and looking up the original keys. Two distinct
+// task names can have the same escaped spelling.
+priv fn task_table(b: Book, names: Vec<str>, cwd: str, extended: bool) -> str {
+    let rows: Vec<Vec<str>> = []
+    let widths: Vec<u64> = Vec.filled(if extended { 3 } else { 1 }, 0)
+    for name in names {
+        let .Some(t) = b.tasks.get_view(name) else { continue }
+        let cells: Vec<str> = [std.text.escape_term_hazards(task_label(t))]
+        if extended {
+            cells.push(std.text.escape_term_hazards(std.text.join(t.aliases, ", ")))
+            cells.push(std.text.escape_term_hazards(std.path.relative(cwd, t.source)))
+        }
+        for i in 0..cells.len() {
+            // Bound padding across rows without truncating any field.
+            let width = std.num.min(std.text.str_width(cells[i]), 256)
+            widths[i] = std.num.max(widths[i], width)
+        }
+        cells.push(std.text.escape_term_hazards(t.description))
+        rows.push(cells)
+    }
+    let text = ""
+    for row in rows {
+        let line = ""
+        for i in 0..widths.len() {
+            line.push(row[i])
+            let used = std.text.str_width(row[i])
+            if widths[i] > used { line.push(std.text.repeat(" ", widths[i] - used)) }
+            line.push("  ")
+        }
+        line.push(row[widths.len()])
+        text.push(std.text.trim_end_view(line))
+        text.push("\n")
+    }
+    text
+}

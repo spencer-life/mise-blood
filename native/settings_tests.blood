@@ -1,0 +1,87 @@
+namespace mbl
+
+test "native settings distinguish declared values, defaults and environment overrides" {
+    provide { std.sys.Env.Test } {
+        let table = toml.parse("jobs=0\n[task]\nhistory=false\nskip=['b','a','b']")?
+        let cli = Cli {}
+        assert effective_setting(table, "jobs", cli, false)? is .Int(1)
+        assert effective_setting(table, "jobs", cli, true)? is .Int(0)
+        assert effective_setting(table, "task.history_limit", cli, false)? is .Int(20)
+        assert (try effective_setting(table, "task.history_limit", cli, true)).is_err()
+        assert (try effective_setting(table, "task.timings", cli, false)).is_err()
+        std.sys.Env.Test.set("MISE_TASK_HISTORY", " Yes ")
+        assert effective_setting(table, "task.history", cli, false)? is .Bool(true)
+        assert effective_setting(table, "task.history", cli, true)? is .Bool(false)
+        std.sys.Env.Test.set("MISE_TASK_HISTORY", "off")
+        assert (try effective_setting(table, "task.history", cli, false)).is_err()
+        std.sys.Env.Test.set_bytes("MISE_TASK_HISTORY", [255u8])?
+        assert (try effective_setting(table, "task.history", cli, false)).is_err()
+        std.sys.Env.Test.set("MISE_UNKNOWN", "private")
+        assert (try effective_setting(table, "unknown", cli, false)).is_err()
+        let names = effective_setting(table, "task.skip", cli, true)?
+        assert toml.encode_json(names, false) == "[\"a\",\"b\"]"
+    }
+}
+
+test "native settings allowlist rejects unsupported keys for both operations and parses typed writes" {
+    assert setting_change("task.timings", .Some("YES"))? is .Some(.Bool(true))
+    assert setting_change("task.history", .Some("n"))? is .Some(.Bool(false))
+    assert setting_change("task.history_limit", .Some("00"))? is .Some(.Int(0))
+    assert setting_change("task.timeout", .Some("75ms"))? is .Some(.Str("75ms"))
+    assert setting_change("task.output", .Some("interleave"))? is .Some(.Str("interleave"))
+    assert setting_change("offline", .Some("true"))? is .Some(.Bool(true))
+    assert setting_change("pin", .Some("false"))? is .Some(.Bool(false))
+    for key in ["sandbox.deny_env", "trusted_config_paths", "locked", "task.logs", "task.skip", "task_output"] {
+        assert (try setting_change(key, .Some("true"))).is_err()
+        assert (try setting_change(key, .None)).is_err()
+    }
+    for value in ["", "-1", "1.5", "1\\n", "1\n[tools]", "9223372036854775808"] {
+        assert (try setting_change("jobs", .Some(value.clone()))).is_err()
+    }
+    assert (try setting_change("task.output", .Some("prefix"))).is_err()
+    assert (try setting_change("task.history", .Some("on"))).is_err()
+    assert (try setting_change("task.timeout", .Some("18446744073709551615h"))).is_err()
+}
+
+test "native settings use the existing trusted editor and preserve comments and unrelated fields" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-settings-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cwd = dir.path()
+        let path = dir.join("mise.toml")?
+        let args: Vec<str> = ["settings", "set", "--local", "task.history=false"]
+        assert mbl.editor.run(cwd, args, [])? == 1
+        assert !std.sys.Fs.exists(path)?
+        let source = "# project\r\n[settings.task]\r\nhistory = true # keep\r\nquiet=true\r\n[env]\r\nA='old'\r\n"
+        std.sys.write_text(path, source)?
+        let trusted: Vec<str> = [cwd.clone()]
+        assert mbl.editor.run(cwd, args, trusted)? == 0
+        assert std.sys.Fs.read_text(path)? == source.replace("history = true", "history = false")
+        assert mbl.editor.run(cwd, ["settings", "-l", "set", "jobs", "06"], trusted)? == 0
+        let doc = toml.parse(std.sys.Fs.read_text(path)?)?
+        assert doc.get_table("settings") is .Some(configured) && configured.get_int("jobs") == .Some(6)
+        assert mbl.editor.run(cwd, ["settings", "unset", "-l", "task.quiet"], trusted)? == 0
+        let after = std.sys.Fs.read_text(path)?
+        assert !after.contains("quiet=true") && after.contains("history = false # keep\r\n")
+        assert after.contains("A='old'\r\n") && std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "native settings refuse global writes and collisions without disclosing values" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-settings-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cwd = dir.path()
+        let path = dir.join("mise.toml")?
+        let trusted: Vec<str> = [cwd.clone()]
+        assert mbl.editor.run(cwd, ["settings", "set", "jobs", "2"], trusted)? != 0
+        assert mbl.editor.run(cwd, ["settings", "set", "-l", "task.quiet=private"], trusted)? != 0
+        assert !std.sys.Fs.exists(path)?
+        for source in ["[settings]\ntask=1", "[settings]\n\"task.quiet\"=false", "[settings.task]\nquiet=['private']"] {
+            std.sys.write_text(path, source)?
+            assert mbl.editor.run(cwd, ["settings", "set", "-l", "task.quiet=true"], trusted)? == 1
+            assert std.sys.Fs.read_text(path)? == source
+        }
+        assert !std.sys.Stdio.Capture.stderr_text()?.contains("private")
+    }
+}

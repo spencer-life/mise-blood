@@ -1,0 +1,43 @@
+namespace mbl
+
+test "dynamic shell arguments, inference and PID checks" {
+    provide { std.sys.Env.Test } {
+        assert (try shell_choice(Cli { verb: "activate" })).is_err()
+        std.sys.Env.Test.set("SHELL", "/bin/zsh")
+        assert shell_choice(Cli { verb: "hook-env" })? == "zsh"
+        assert shell_choice(Cli { verb: "activate", rest: ["bash"] })? == "bash"
+        assert shell_choice(Cli { verb: "hook-env", rest: ["--shell=bash", "--force"] })? == "bash"
+        assert shell_choice(Cli { verb: "hook-env", rest: ["-s", "zsh", "--shell-pid", "912"] })? == "zsh"
+        let invalid: Vec<Vec<str>> = [
+            ["--shell"], ["--shell="], ["--shell", ""], ["-s", "bash", "-s", "zsh"],
+            ["--shell-pid", "-1"], ["--shell-pid", "0"], ["fish"], ["--install"],
+        ]
+        for args in invalid { assert (try shell_choice(Cli { verb: "hook-env", rest: args.clone() })).is_err() }
+    }
+}
+
+test "dynamic shell keys protect shell state and trust boundaries" {
+    for name in ["LABEL", "JAVA_HOME", "TZ", "PORT_2", "lowerCase"] { assert shell_key(name) }
+    for name in [
+        "", "9ABC", "T[1]", "a b", "__MBL_SET", "__MISE_DIFF", "MISE_CONFIG_FILE",
+        "BASH_ENV", "XDG_CONFIG_HOME", "ZDOTDIR", "PS1", "path", "PROMPT_COMMAND",
+        "precmd_functions", "chpwd_functions", "LD_PRELOAD", "IFS", "SHELL",
+    ] { assert !shell_key(name) }
+}
+
+test "dynamic shell quotes data exactly once and keeps callbacks absolute" {
+    let value = "'quoted' @KEY@ @SHELL@ $(false) `true`\nline"
+    let executable = std.os.shell_quote("/bin/a b'c @SHELL@")
+    let delta = ShellDelta { keys: ["EXAMPLE", "GONE"], paths: ["/tools/it's @KEY@"] }
+    delta.variables.insert("EXAMPLE", value.clone())
+    for shell in ["bash", "zsh"] {
+        let frame = frame_script(shell, executable, delta)
+        assert frame.contains("builtin export EXAMPLE=${std.os.shell_quote(value)}")
+        assert frame.contains("builtin unset -v GONE")
+        assert frame.contains(std.os.shell_quote(delta.paths[0]))
+        assert frame.contains("reload $executable hook-env -s $shell")
+        let prompt = prompt_script(shell, executable)
+        assert prompt.contains("command $executable hook-env -s $shell")
+        assert !prompt.contains("__MISE_DIFF") && !prompt.contains("MISE_SHELL")
+    }
+}

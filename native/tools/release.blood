@@ -1,0 +1,159 @@
+namespace mbl.tools
+
+// A selected pin must retain its platform record, even when it is unusable.
+// A missing checksum or unknown verification method must never silently
+// downgrade into a fresh online resolution.
+pub struct Release {
+    pub url: str = "",
+    pub sha256: str = "",
+    pub reason: str = "",
+    pub wheel: Option<WheelPin> = .None,
+    pub size: u64 = 0,
+}
+
+priv fn valid_sha256(value: str) -> bool {
+    if value.len() != 64 { return false }
+    for i in 0..64 { if !std.text.is_ascii_hexdigit(value.byte(i)) { return false } }
+    true
+}
+
+priv fn pinned_release(item: toml.Value) -> Release {
+    if item.get("options").is_some() || item.get("opts").is_some() {
+        return Release { reason: "unsupported locked tool options" }
+    }
+    let flat = item.get("platforms.linux-x64")
+    let nested: Option<toml.Value> = if item.get("platforms") is .Some(p) { p.get("linux-x64") } else { .None }
+    if flat.is_some() && nested.is_some() { return Release { reason: "ambiguous linux-x64 record" } }
+    if item.get("provenance").is_some() || item.get("repository_ids").is_some() ||
+        item.get("aube").is_some() || item.get("uv").is_some() {
+        return Release { reason: "additional verification or a package graph is required" }
+    }
+    if item.get("unsupported_platforms") is .Some(value) {
+        let .Array(list) = value else { return Release { reason: "invalid platform list" } }
+        for entry in list {
+            let .Str(label) = entry else { return Release { reason: "invalid platform label" } }
+            if label == "linux-x64" { return Release { reason: "excluded on linux-x64" } }
+        }
+    }
+    let record = flat ?? nested ?? return Release { reason: "no linux-x64 asset in lockfile" }
+    let .Table(fields) = record else { return Release { reason: "invalid linux-x64 record" } }
+    for field in fields {
+        match field.key {
+            "url" | "url_api" | "checksum" => {}
+            // A trusted lock may record a GitHub attestation together with
+            // its verified digest. Re-verification policies are rejected in
+            // check_download_policy. No online attestation check is implied.
+            "provenance" if (record.get_str("provenance") ?? "") == "github-attestations" &&
+                (record.get_str("url") ?? "").starts_with("https://github.com/") => {}
+            "provenance" | "repository_ids" => return Release { reason: "additional verification is required" }
+            _ => return Release { reason: "unsupported linux-x64 metadata" }
+        }
+    }
+    let value = std.text.strip_prefix(record.get_str("checksum") ?? "", "sha256:") ?? ""
+    if !valid_sha256(value) { return Release { reason: "a pinned SHA-256 checksum is required" } }
+    let url = record.get_str("url") ?? ""
+    if url.is_empty() { return Release { reason: "missing download URL in lockfile" } }
+    Release { url, sha256: std.text.ascii_lower_str(value) }
+}
+
+pub struct Asset {
+    pub layout: Layout,
+    pub url: str,
+    pub checksum: str,
+    pub file: str,
+}
+
+priv fn asset_label(s: str) -> bool {
+    if s.is_empty() || s.len() > 255 || s.starts_with(".") || s.starts_with("-") || s.contains("..") { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '+' && b != '-' && b != '_' && b != '.' { return false }
+    }
+    true
+}
+
+priv fn github_asset(repo: str, version: str, url: str) -> bool {
+    let pair = repo.split("/")
+    if pair.len() != 2 || !asset_label(pair[0]) || !asset_label(pair[1]) { return false }
+    let suffix = std.text.strip_prefix(url, "https://github.com/$repo/releases/download/") ?? return false
+    let parts = suffix.split("/")
+    parts.len() == 2 && (parts[0] == version || parts[0] == "v$version") && asset_label(parts[1])
+}
+
+pub fn plan_asset(v: Version, release: Release) -> Option<Asset> {
+    let url = release.url.clone()
+    let version = v.version.clone()
+    if !release.reason.is_empty() || !valid_sha256(release.sha256) ||
+        !asset_label(version) || version == "latest" || v.linked { return .None }
+    if v.graph_pin {
+        let name = std.text.strip_prefix(v.backend, "pipx:") ?? return .None
+        let .Some(pin) = release.wheel else { return .None }
+        if pin.slot.is_empty() || v.name != v.backend || !wheel_name(name) || release.size == 0 { return .None }
+        let file = pyhost_file(url) ?? return .None
+        return .Some(Asset { layout: Layout { programs: [name.clone()] }, url, file, checksum: release.sha256.clone() })
+    }
+    let file = std.path.file_name(url) ?? return .None
+    if !asset_label(file) { return .None }
+    let tree = ""
+    let member = ""
+    let programs: Vec<str> = []
+    match v.backend {
+        "core:node" if v.name == "node" => {
+            tree = "node-v$version-linux-x64"
+            if file != "$tree.tar.gz" || url != "https://nodejs.org/dist/v$version/$file" { return .None }
+            programs = ["node"]
+        }
+        "core:go" if v.name == "go" => {
+            if file != "go$version.linux-amd64.tar.gz" ||
+                (url != "https://go.dev/dl/$file" && url != "https://dl.google.com/go/$file") { return .None }
+            tree = "go"
+            programs = ["go", "gofmt"]
+        }
+        "core:bun" if v.name == "bun" => {
+            if (file != BUN_X64 && file != BUN_BASELINE) ||
+                url != "https://github.com/oven-sh/bun/releases/download/bun-v$version/$file" { return .None }
+            let directory = std.text.strip_suffix(file, ".zip") ?? return .None
+            member = "$directory/bun"
+            programs = ["bun"]
+        }
+        "core:deno" if v.name == "deno" => {
+            // Upstream mise locks can specify the original Deno distribution host.
+            if file != DENO_X64 || (!github_asset("denoland/deno", version, url) &&
+                url != "https://dl.deno.land/release/v$version/$file") { return .None }
+            member = "deno"
+            programs = ["deno"]
+        }
+        "core:python" if v.name == "python" => {
+            let base = "https://github.com/astral-sh/python-build-standalone/releases/download/"
+            let tail = std.text.strip_prefix(url, base) ?? return .None
+            let parts = tail.split("/")
+            if parts.len() != 2 || parts[0].len() != 8 || !stable_triple(version) { return .None }
+            for i in 0..8 { if !std.text.is_ascii_digit(parts[0].byte(i)) { return .None } }
+            let stem = "cpython-$version+${parts[0]}-x86_64-unknown-linux-gnu-install_only"
+            if file != "$stem.tar.gz" && file != "${stem}_stripped.tar.gz" { return .None }
+            tree = "python"
+            programs = ["python3", "python"]
+        }
+        _ => {
+            let repo = std.text.strip_prefix(v.backend, "aqua:") ??
+                std.text.strip_prefix(v.backend, "github:") ?? return .None
+            if !github_asset(repo, version, url) { return .None }
+            let binary = std.path.file_name(repo) ?? return .None
+            if v.name != v.backend && (binary != v.name || guess_backend(v.name) != v.backend) { return .None }
+            programs = if binary == "uv" { ["uv", "uvx"] } else { [binary] }
+        }
+    }
+    .Some(Asset { layout: Layout { tree, member, programs }, url, file, checksum: release.sha256.clone() })
+}
+
+test "release checks bind GitHub downloads to the expected repository and version" {
+    assert github_asset("owner/cli", "1.2.3", "https://github.com/owner/cli/releases/download/v1.2.3/cli.tar.gz")
+    for invalid in [
+        "https://github.com/other/cli/releases/download/v1.2.3/cli",
+        "https://github.com/owner/cli/releases/download/v1.2.4/cli",
+        "https://github.com/owner/cli/releases/download/v1.2.3/../cli",
+        "https://github.com/owner/cli/releases/download/v1.2.3/cli?next",
+        "https://github.com/owner/cli/releases/download/v1.2.3/{a,b}",
+        "https://github.com@host/owner/cli/releases/download/v1.2.3/cli",
+    ] { assert !github_asset("owner/cli", "1.2.3", invalid) }
+}

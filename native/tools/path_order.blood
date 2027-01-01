@@ -1,0 +1,50 @@
+namespace mbl.tools
+
+// The five registry overrides at v2026.12.19 are all one level deep. Move
+// each overriding tool just ahead of the one it replaces, retaining the order
+// of multiple versions and leaving the display order of "current" untouched.
+priv fn overrides(name: str) -> str {
+    match name {
+        "npm" | "pnpm" => "node"
+        "bundler" => "ruby"
+        "rust-analyzer" => "rust"
+        "yt-dlp-nightly" => "yt-dlp"
+        _ => ""
+    }
+}
+
+priv fn path_order(versions: Vec<Version>) -> Vec<u64> {
+    let indices: Vec<u64> = []
+    for i in 0..versions.len() { if !versions[i].bins.is_empty() { indices.push(i) } }
+    if indices.len() < 2 || !(versions.any { v => !overrides(v.name).is_empty() }) { return indices }
+    let first: Map<str, u64> = Map.new()
+    for i in indices {
+        let name = versions[i].name
+        if !first.contains(name) { first.insert(name.clone(), i) }
+    }
+    indices.sort_by_key { i =>
+        let target = first.lookup(overrides(versions[i].name)) ?? i
+        if target < i { 2 * target } else { 2 * i + 1 }
+    }
+    indices
+}
+
+pub fn paths_for(versions: Vec<Version>) -> Vec<str> {
+    let paths: Vec<str> = []
+    for index in path_order(versions) {
+        for path in versions[index].bins {
+            if !paths.contains(path) { paths.push(path.clone()) }
+        }
+    }
+    paths
+}
+
+// Aqua's standalone archives for these tools put their binaries at the
+// install root. User links and path: selections bring their own layout.
+priv fn standalone_aqua(backend: str) -> bool {
+    match backend {
+        "aqua:npm/cli" | "aqua:pnpm/pnpm" | "aqua:hashicorp/terraform" | "aqua:opentofu/opentofu" |
+        "aqua:hashicorp/packer" | "aqua:gruntwork-io/terragrunt" | "aqua:terramate-io/terramate" => true
+        _ => false
+    }
+}

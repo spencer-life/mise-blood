@@ -1,0 +1,56 @@
+namespace mbl
+
+test "version-file enablement and exclusions use exact tool and filename pairs" {
+    let cfg = VersionSettings {
+        enabled: ["python", "node", "pnpm", "go", "node", "../exec"],
+        disabled: ["go"],
+        excluded: ["node:package.json", ".nvmrc"],
+    }
+    let names = version_filenames(cfg)
+    assert names.lookup(".nvmrc") == .Some(["node"])
+    assert names.lookup("package.json") == .Some(["pnpm"])
+    assert names.lookup(".python-versions") == .Some(["python"])
+    assert !names.contains(".go-version")
+    assert names.len() == 5
+}
+
+test "ordinary versions retain order and safely normalize common prefixes" {
+    let doc = version_document_for_file(".nvmrc", "\u{feff}v24  # pin\r\nlts/*\n", ["node"], 2)?
+    let c = mbl.tools.Catalog {}
+    mbl.tools.load(mut c, doc, "/src/.nvmrc")
+    let .Some(req) = c.requests.lookup("node") else { assert false }
+    assert req.versions == ["24", "lts"]
+    assert mbl.tools.node_alias("lts/krypton") == .Some("24")
+    assert mbl.tools.node_alias("lts-lithium") == .Some("26")
+    assert mbl.tools.node_alias("lts/unknown").is_none()
+    assert plain_versions("ruby", "ruby-v3.4.5", 1)? == ["3.4.5"]
+    assert plain_versions("python", "# pin\n3.13 3.12\n3.11", 3)? == ["3.13", "3.12", "3.11"]
+    assert (try plain_versions("python", "3.13 3.12", 1)).is_err()
+    for raw in ["{{env.PIN}}", "path:./vendor", "https://example.com", "$(exec)", "24;echo", ">=24"] {
+        assert (try plain_versions("node", raw, 1)).is_err()
+    }
+}
+
+test "toolchain directives override Go compatibility floors and require explicit releases" {
+    assert go_version("module example.org/example\ngo 1.24") == ""
+    assert go_version("go 1.24.8 // fixed") == "1.24.8"
+    assert go_version("go 1.24.8\ntoolchain go1.25.1") == "1.25.1"
+    assert go_version("go 1.24.8\ntoolchain default") == ""
+    assert go_version("go 1..4") == ""
+    assert version_read("Gemfile", "ruby", "ruby '3.4.5' # pin", 1)? == ["3.4.5"]
+    assert (try version_read("Gemfile", "ruby", "ruby ENV['PIN']", 1)).is_err()
+    let channel = "[toolchain]\nchannel='1.97.0'\n"
+    assert version_read("rust-toolchain.toml", "rust", channel, 1)? == ["1.97.0"]
+    assert (try version_read("rust-toolchain.toml", "rust", "${channel}components=['rustfmt']", 1)).is_err()
+}
+
+test "package manifests distinguish explicit devEngines from runtime compatibility" {
+    let manifest = "{\"devEngines\":{\"runtime\":[{\"name\":\"node\",\"version\":\"24\"}]},\"packageManager\":\"pnpm@10.3.0\"}"
+    assert version_read("package.json", "node", manifest, 1)? == ["24"]
+    assert version_read("package.json", "pnpm", manifest, 1)? == ["10.3.0"]
+    assert version_read("package.json", "node", "{\"engines\":{\"node\":\">=20\"}}", 1)?.is_empty()
+    assert version_read("package.json", "node", "{", 1)?.is_empty()
+    assert (try version_document_for_file("package.json", manifest, ["node", "pnpm"], 1)).is_err()
+    let checked = "{\"packageManager\":\"pnpm@10.3.0+sha512.abcdef\"}"
+    assert (try version_read("package.json", "pnpm", checked, 1)).is_err()
+}

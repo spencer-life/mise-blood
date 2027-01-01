@@ -1,0 +1,130 @@
+namespace mbl.tools
+
+priv fn python_identifier(word: str) -> bool {
+    if word.is_empty() || word.len() > 128 || std.text.is_ascii_digit(word.byte(0)) { return false }
+    for i in 0..word.len() {
+        let b = word.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '_' { return false }
+    }
+    true
+}
+
+// Limit entry points to a single console command named after the distribution.
+// Never interpolate arbitrary wheel metadata into executable source.
+priv fn console_entry(text: str, name: str) -> Option<(str, str)> {
+    let lines = text.trim().lines()
+    if lines.len() != 2 || lines[0].trim() != "[console_scripts]" { return .None }
+    let pair = lines[1].split("=")
+    if pair.len() != 2 || pair[0].trim() != name { return .None }
+    let target = pair[1].trim().split(":")
+    if target.len() != 2 || !python_identifier(target[1]) { return .None }
+    let parts = target[0].split(".")
+    if parts[0] != name.replace("-", "_") { return .None }
+    for part in parts { if !python_identifier(part) { return .None } }
+    .Some((target[0].clone(), target[1].clone()))
+}
+
+priv fn compatible_wheel(metadata: str, format: str, app: PythonApp) -> bool {
+    let PythonApp { name, version, python } = app
+    let headers = std.text.splitn(metadata.replace("\r\n", "\n"), "\n\n", 2)
+    let wanted: Vec<str> = ["Name: $name", "Version: $version"]
+    let found: Set<str> = Set.new()
+    for row in headers[0].lines() {
+        let key = std.text.ascii_lower_str(std.text.splitn(row, ":", 2)[0].trim())
+        // The wheel is the final artifact. Packaging tools also annotate
+        // descriptive fields as Dynamic when the source was built.
+        if key == "requires-dist" || key == "requires" ||
+            (key == "dynamic" && std.text.ascii_lower_str(row).contains("requires-dist")) { return false }
+        if key == "name" || key == "version" {
+            if !wanted.contains(row) || !found.insert(key.clone()) { return false }
+        }
+        if key == "requires-python" {
+            let spec = std.text.strip_prefix(row, "Requires-Python: ") ?? return false
+            if !python_satisfies(python, spec) || !found.insert(key.clone()) { return false }
+        }
+    }
+    if !found.contains("name") || !found.contains("version") { return false }
+    let wheel: Set<str> = Set.new()
+    for row in format.lines() {
+        if row.is_empty() || row.starts_with("Generator: ") { continue }
+        if row != "Wheel-Version: 1.0" && row != "Root-Is-Purelib: true" &&
+            row != "Tag: py3-none-any" && row != "Tag: py2-none-any" { return false }
+        if !wheel.insert(row.clone()) { return false }
+    }
+    wheel.contains("Wheel-Version: 1.0") && wheel.contains("Root-Is-Purelib: true") && wheel.contains("Tag: py3-none-any")
+}
+
+priv fn python_driver(name: str, entry: (str, str)) -> str {
+    let (module, attr) = entry
+    let source = "import importlib, os, sys\nsys.argv[0] = '$name'\n"
+    source.push("sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'lib'))\n")
+    source.push("sys.exit(getattr(importlib.import_module('$module'), '$attr')())\n")
+    source
+}
+
+priv fn launcher_source(slot: str, python: str) -> str {
+    // Keep the Python invocation isolated and independent of PATH, the user's
+    // site packages, startup files and the current working directory.
+    "#!/bin/sh\nexec ${std.os.shell_quote(python)} -I -S -B ${std.os.shell_quote("$slot/run.py")} \"$$@\"\n"
+}
+
+priv fn wheel_launcher(root: std.os.DirFd, slot: str, name: str, python: str, entry: (str, str))
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let driver = new_member(root, "run.py", false)?
+    defer std.os.close_quiet(move driver)
+    std.os.write_all(driver, python_driver(name, entry))?
+    let script = launcher_source(slot, python)
+    let command = new_member(root, "bin/$name", true)?
+    defer std.os.close_quiet(move command)
+    std.os.write_all(command, script)?
+}
+
+priv fn unpack_wheel(target: str, item: Pending, pin: WheelPin, raw: [u8])
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let name = item.asset.layout.programs[0]
+    let v = item.version
+    let stem = name.replace("-", "_")
+    let info = "$stem-${v.version}.dist-info"
+    let root = pinned_root(target)?
+    defer std.os.DirFd.close_quiet(move root)
+    let opts = zip.Options {
+        max_entries: 4096, max_entry_bytes: 8388608, max_archive_bytes: 33554432,
+        max_inflate_bytes: 8388608, max_inflated_bytes: 67108864,
+    }
+    let archive = zip.Archive.from_bytes_with(raw, opts) ?? fail bad_archive()
+    let keys: Set<str> = Set.new()
+    let entry = ""
+    let metadata = ""
+    let format = ""
+    for i in 0..archive.entries().len() {
+        let member = archive.entries()[i]
+        let file = member.path
+        let kind = (member.external_attrs >> 16) & 0o170000
+        if (kind != 0 && kind != 0o100000) || !checked_name(file) || !keys.insert(file.clone()) ||
+            (!file.starts_with("$stem/") && !file.starts_with("$info/") && file != "$stem.py") ||
+            file.ends_with(".pth") || file.ends_with(".so") || file.ends_with(".pyc") { fail bad_archive() }
+        let bytes = archive.bytes_at(i, opts) ?? fail bad_archive()
+        if file == "$info/entry_points.txt" { entry = bytes.to_str() ?? fail bad_archive() }
+        if file == "$info/METADATA" { metadata = bytes.to_str() ?? fail bad_archive() }
+        if file == "$info/WHEEL" { format = bytes.to_str() ?? fail bad_archive() }
+        let output = new_member(root, "lib/$file", false)?
+        defer std.os.close_quiet(move output)
+        std.os.write_all(output, bytes)?
+    }
+    let app = PythonApp { name: name.clone(), version: v.version.clone(), python: pin.python.clone() }
+    if !compatible_wheel(metadata, format, app) { fail bad_archive() }
+    let point = console_entry(entry, name) ?? fail bad_archive()
+    let (module, _) = point
+    let path = module.replace(".", "/")
+    if !keys.contains("$path.py") && !keys.contains("$path/__init__.py") { fail bad_archive() }
+    let tools = std.path.parent(std.path.parent(v.install_path) ?? fail bad_archive()) ?? fail bad_archive()
+    wheel_launcher(root, v.install_path, name, "$tools/python/${pin.python}/bin/python3", point)?
+}
+
+priv fn unpack_asset(target: str, item: Pending, raw: [u8]) needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    if item.version.release is .Some(source) && source.wheel is .Some(pin) {
+        unpack_wheel(target, item, pin, raw)?
+        return
+    }
+    unpack_release(target, item.asset.layout, item.asset.file, raw)?
+}

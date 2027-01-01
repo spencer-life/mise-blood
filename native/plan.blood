@@ -1,0 +1,236 @@
+namespace mbl
+
+/// Keys include arguments. Repeated calls with different arguments are distinct,
+/// while two branches of a diamond share the same prerequisite.
+priv struct Call {
+    name: str,
+    args: Vec<str> = [],
+    help: bool = false,
+    deps: Vec<u64> = [],
+}
+
+priv struct Plan {
+    calls: Vec<Call> = [],
+    indices: std.SecureMap<str, u64>,
+    roots: Vec<u64> = [],
+    order: Vec<u64> = [],
+}
+
+priv fn requests(rest: Vec<str>) -> Vec<Call> fails { Problem } {
+    if rest.is_empty() { return [Call { name: "default" }] }
+    let result: Vec<Call> = []
+    let i: u64 = 0
+    while i < rest.len() {
+        let name = rest[i]
+        if name == ":::" { fail invalid("empty task before :::") }
+        i += 1
+        let request = Call { name: name.clone() }
+        while i < rest.len() && rest[i] != ":::" {
+            if rest[i] == "--" {
+                i += 1
+                while i < rest.len() {
+                    request.args.push(rest[i].clone())
+                    i += 1
+                }
+                break
+            }
+            if rest[i] == "--help" || rest[i] == "-h" { request.help = true }
+            request.args.push(rest[i].clone())
+            i += 1
+        }
+        result.push(request)
+        if i < rest.len() {
+            i += 1
+            if i == rest.len() { fail invalid("missing task after :::") }
+        }
+    }
+    result
+}
+
+priv fn expand_names(b: Book, pattern: str) -> Vec<str> from {} fails { Problem } {
+    if !b.scripts.is_empty() && !b.aliases.contains(pattern) {
+        if b.scripts.get_cloned(pattern) is .Some(keys) { return keys }
+    }
+    let name = canonical_name(b, pattern)
+    if b.tasks.contains(name) { return [name] }
+    if pattern.contains("*") || pattern.contains("?") || pattern.contains("[") {
+        let glob = pattern.replace(":", "/")
+        let names: Vec<str> = []
+        for key in b.tasks.keys_view() {
+            if walk.glob_at(glob, 0, key.replace(":", "/"), 0, .Sensitive) { names.push(key.clone()) }
+        }
+        for stem in b.scripts.keys_cloned() {
+            if b.aliases.contains(stem) || !walk.glob_at(glob, 0, stem.replace(":", "/"), 0, .Sensitive) { continue }
+            if b.scripts.get_view(stem) is .Some(keys) {
+                for key in keys { names.push(key.clone()) }
+            }
+        }
+        for alias in b.aliases.keys_view() {
+            if walk.glob_at(glob, 0, alias.replace(":", "/"), 0, .Sensitive) {
+                names.push(canonical_name(b, alias))
+            }
+        }
+        names.sort()
+        names.dedup()
+        if !names.is_empty() { return names }
+    }
+    fail invalid("unknown task: $pattern")
+}
+
+priv fn add_call(mut plan: Plan, name: str, args: Vec<str>) -> u64 {
+    let key = if args.is_empty() { name.clone() } else { "$name\0${std.json.encode(args)}" }
+    if plan.indices.get_cloned(key) is .Some(id) { return id }
+    let id = plan.calls.len()
+    plan.calls.push(Call { name: name.clone(), args: args.clone() })
+    plan.indices.insert(key, id)
+    id
+}
+
+priv fn edge(mut plan: Plan, id: u64, prereq: u64) {
+    if !plan.calls[id].deps.contains(prereq) { plan.calls[id].deps.push(prereq) }
+}
+
+priv fn dependency(mut plan: Plan, b: Book, id: u64, spec: str, post: bool) fails { Problem } {
+    let words = split_words(spec)?
+    if words.is_empty() { fail invalid("empty task dependency") }
+    let args = words.slice(1, words.len())
+    for name in expand_names(b, words[0])? {
+        let dep = add_call(mut plan, name, args)
+        if post { edge(mut plan, dep, id) } else { edge(mut plan, id, dep) }
+    }
+}
+
+priv fn sort_plan(plan: Plan) -> Vec<u64> fails { Problem } {
+    let g: graph.DiGraph<(), ()> = graph.DiGraph.new()
+    let nodes: Vec<graph.NodeId> = []
+    for _ in plan.calls {
+        let node = g.add_node(()) ?? fail invalid("too many tasks")
+        nodes.push(node)
+    }
+    for i in 0..plan.calls.len() {
+        for dep in plan.calls[i].deps {
+            let _ = g.add_edge(nodes[dep], nodes[i], ()) ?? fail invalid("too many dependencies")
+        }
+    }
+    let order = g.toposort() catch {
+        graph.Error.Cycle { node } => fail invalid("dependency cycle at ${plan.calls[node.index()].name}")
+        _ => fail invalid("invalid dependency graph")
+    }
+    let out: Vec<u64> = []
+    for node in order { out.push(node.index()) }
+    out
+}
+
+priv fn plan_tasks(b: Book, requested: Vec<Call>, skip_deps: bool) -> Plan needs { std.sys.Random } fails { Problem, std.sys.IoError } {
+    let plan = Plan { indices: std.SecureMap.new()? }
+    for call in requested {
+        for name in expand_names(b, call.name)? {
+            let id = add_call(mut plan, name, call.args)
+            if !plan.roots.contains(id) { plan.roots.push(id) }
+        }
+    }
+    if !skip_deps {
+        // Grow a work list instead of recursing into an unbounded task graph.
+        let i: u64 = 0
+        while i < plan.calls.len() {
+            let .Some(t) = b.tasks.get_view(plan.calls[i].name) else { fail invalid("missing task") }
+            for spec in t.depends { dependency(mut plan, b, i, spec, false)? }
+            for spec in t.post { dependency(mut plan, b, i, spec, true)? }
+            i += 1
+        }
+        // A wait_for only orders jobs already selected by another edge.
+        for id in 0..plan.calls.len() {
+            let .Some(t) = b.tasks.get_view(plan.calls[id].name) else { continue }
+            for k in 0..t.wait_for.len() {
+                let spec = t.wait_for.get_cloned(k) ?? continue
+                let args = split_words(spec)?
+                if args.is_empty() { fail invalid("empty wait_for dependency") }
+                let names = expand_names(b, args[0])?
+                let filter = args.slice(1, args.len())
+                // An unqualified wait applies to every selected invocation.
+                // An explicit argument list only matches that invocation.
+                for dep in 0..plan.calls.len() {
+                    if !names.contains(plan.calls[dep].name) { continue }
+                    if filter.is_empty() || plan.calls[dep].args == filter { edge(mut plan, id, dep) }
+                }
+            }
+        }
+    }
+    let order = sort_plan(plan)?
+    plan.order = order
+    plan
+}
+
+priv fn graph_output(plan: Plan, dot: bool) -> str {
+    let text: str = ""
+    if dot {
+        text.push("digraph {\n")
+        for i in 0..plan.calls.len() {
+            let label = std.text.escape_term_hazards(plan.calls[i].name)
+            text.push("    $i [ label = ${std.json.encode(label)}]\n")
+        }
+        for i in 0..plan.calls.len() {
+            for dep in plan.calls[i].deps { text.push("    $i -> $dep [ ]\n") }
+        }
+        text.push("}\n\n")
+    } else {
+        let stack: Vec<(u64, str, str)> = []
+        let seen: Set<u64> = Set.new()
+        for root in plan.roots {
+            stack.push((root, "", ""))
+            while !stack.is_empty() {
+                let (id, prefix, mark) = stack.pop() ?? break
+                let call = plan.calls[id]
+                text.push("$prefix$mark${std.text.escape_term_hazards(call.name)}\n")
+                if !seen.insert(id) { continue }
+                let more = match mark { "" => "", "└── " => "    ", _ => "│   " }
+                for i in 0..call.deps.len() {
+                    let branch = if i == 0 { "└── " } else { "├── " }
+                    stack.push((call.deps[i], "$prefix$more", branch))
+                }
+            }
+        }
+    }
+    text
+}
+
+priv fn show_dependencies(b: Book, args: Vec<str>) needs { std.sys.Stdio, std.sys.Random } fails { Problem, std.sys.IoError } {
+    let all = args[0] == "validate"
+    let roots: Vec<Call> = []
+    for i in 1..args.len() {
+        if args[i] == "--dot" && !all { continue }
+        if args[i].starts_with("-") || all { fail unsupported("tasks ${args[0]} ${args[i]}") }
+        // Inspect one named root. Dependencies still expand to all siblings.
+        roots.push(Call { name: canonical_name(b, args[i]) })
+    }
+    if roots.is_empty() {
+        let names = b.tasks.keys()
+        names.sort()
+        for name in names { roots.push(Call { name: name.clone() }) }
+    }
+    let plan = plan_tasks(b, roots, false)?
+    if all {
+        for t in b.tasks.values_view() {
+            if !t.blocked.is_empty() { fail unsupported(t.blocked) }
+            if !t.usage.is_empty() && !(t.spec.get_bool("raw_args") ?? false) {
+                let _ = usage_fields(t.usage)?
+            }
+        }
+        output("✓ All ${b.tasks.len()} task(s) validated successfully\n")?
+    } else {
+        for i in 0..plan.calls.len() {
+            let .Some(t) = b.tasks.get_view(plan.calls[i].name) else { continue }
+            plan.calls[i].name = task_label(t)
+        }
+        output(graph_output(plan, args.contains("--dot")))?
+    }
+}
+
+test "multiple roots retain their own arguments" {
+    let req = requests(["one", "hi", ":::", "two", "--", "a b"])?
+    assert req.len() == 2 && req[1].args == ["a b"]
+    assert req[0].args == ["hi"]
+    let literal = requests(["one", "first", "--", "--help", ":::", "two"])?
+    assert literal.len() == 1 && !literal[0].help && literal[0].args == ["first", "--help", ":::", "two"]
+    assert requests(["one", "example", "-h"])?[0].help
+}

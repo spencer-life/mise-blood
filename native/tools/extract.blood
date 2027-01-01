@@ -1,0 +1,233 @@
+namespace mbl.tools
+
+// Extract only a named runtime tree, or the requested release binaries.
+// Never copy owners, set-id bits, extended attributes or device nodes.
+pub struct Layout {
+    pub tree: str = "",
+    pub member: str = "",
+    pub programs: Vec<str>,
+}
+
+priv const MAX_EXPANDED: u64 = 512 * 1024 * 1024
+priv const MAX_MEMBER: u64 = 256 * 1024 * 1024
+priv const MAX_ENTRIES: u64 = 65536
+
+priv fn bad_archive() -> std.os.Errno { std.os.Errno { code: std.os.EINVAL } }
+
+priv fn checked_name(path: str) -> bool {
+    if path.is_empty() || path.len() > 4095 || path.starts_with("/") || path.contains("\\") { return false }
+    let parts = path.split("/")
+    if parts.len() > 128 { return false }
+    for part in parts {
+        if part.is_empty() || part == "." || part == ".." || part.len() > 255 { return false }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if b < 32 || b == 127 { return false }
+        }
+    }
+    true
+}
+
+// Directory descriptors pin every destination. Never follow a link on
+// disk, even one already created by a preceding archive member.
+priv fn member_parent(root: std.os.DirFd, path: str, directory: bool) -> std.os.DirFd
+    needs { std.os.Libc } fails { std.os.Errno } {
+    if !checked_name(path) { fail bad_archive() }
+    let parts = path.split("/")
+    let end = if directory { parts.len() } else { parts.len() - 1 }
+    let dir = root.open_dir_at_nofollow(".")?
+    for i in 0..end {
+        let next = subdir(dir, parts[i]) catch {
+            std.os.Errno { code } => {
+                std.os.DirFd.close_quiet(move dir)
+                fail std.os.Errno { code }
+            }
+        }
+        std.os.DirFd.close_quiet(move dir)
+        dir = next
+    }
+    dir
+}
+
+priv fn new_member(root: std.os.DirFd, path: str, runnable: bool) -> std.os.Fd
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let parent = member_parent(root, path, false)?
+    defer std.os.DirFd.close_quiet(move parent)
+    let name = std.path.file_name(path) ?? fail bad_archive()
+    let flags = std.os.O_CREAT | std.os.O_EXCL | std.os.O_WRONLY | std.os.O_CLOEXEC | std.os.o_nofollow()
+    parent.open_at_bytes(name, flags, if runnable { 0o755 } else { 0o644 })?
+}
+
+priv fn output_path(layout: Layout, path: str) -> str fails { std.os.Errno } {
+    let value = std.text.strip_suffix(path, "/") ?? path.clone()
+    if !checked_name(value) { fail bad_archive() }
+    if !layout.tree.is_empty() {
+        if value == layout.tree { return "" }
+        let child = std.text.strip_prefix(value, "${layout.tree}/") ?? fail bad_archive()
+        if child.starts_with(".mise") || child == "incomplete" || child == "postinstall-token" { fail bad_archive() }
+        return child
+    }
+    let name = std.path.file_name(value) ?? fail bad_archive()
+    if layout.programs.contains(name) { "bin/$name" } else { "" }
+}
+
+// The tar reader has already validated the link against the archive root.
+// Check again after dropping the enclosing runtime directory. Restrict ".."
+// to leading segments so resolving links cannot change its meaning.
+priv fn relative_link(path: str, link: str) -> bool {
+    if !checked_name(path) || link.is_empty() || link.starts_with("/") { return false }
+    let depth = path.split("/").len() - 1
+    let descended = false
+    for piece in link.split("/") {
+        if piece == ".." {
+            if depth == 0 || descended { return false }
+            depth -= 1
+        } else if piece != "." {
+            if !checked_name(piece) { return false }
+            descended = true
+        }
+    }
+    descended
+}
+
+priv struct Feed {
+    reader: tar.Reader,
+    cursor: u64 = 0,
+}
+
+priv fn next_member_step(mut feed: Feed, raw: [u8]) -> tar.Step fails { std.os.Errno } {
+    loop {
+        let step = feed.reader.next() ?? fail bad_archive()
+        if !(step is .NeedMore) { return step }
+        let at = feed.cursor
+        if at >= raw.len() { fail bad_archive() }
+        feed.cursor = std.num.min(at + 65536, raw.len())
+        feed.reader.push(raw[at..feed.cursor])
+    }
+}
+
+priv fn unpack_tar(root: std.os.DirFd, layout: Layout, raw: [u8])
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let opts = tar.Options.extract()
+    opts.max_entry_bytes = MAX_MEMBER
+    opts.max_tracked_paths = MAX_ENTRIES * 2
+    opts.fold_ascii_case = false
+    let feed = Feed { reader: tar.Reader.with_options(opts) }
+    let count: u64 = 0
+    loop {
+        let step = next_member_step(mut feed, raw)?
+        if step is .End {
+            for i in feed.cursor..raw.len() { if raw[i] != 0 { fail bad_archive() } }
+            feed.reader.expect_end() ?? fail bad_archive()
+            return
+        }
+        let .Entry(h) = step else { fail bad_archive() }
+        count += 1
+        if count > MAX_ENTRIES { fail bad_archive() }
+        let path = output_path(layout, h.path)?
+        if !layout.tree.is_empty() && path.is_empty() && !(h.kind is .Directory) { fail bad_archive() }
+        if !path.is_empty() && h.kind is .Regular {
+            let fd = new_member(root, path, layout.tree.is_empty() || (h.mode & 0o111) != 0)?
+            defer std.os.close_quiet(move fd)
+            loop {
+                match next_member_step(mut feed, raw)? {
+                    .Data { at, len } => std.os.write_all(fd, feed.reader.buffer()[at..at + len])?
+                    .EntryEnd => break
+                    _ => fail bad_archive()
+                }
+            }
+            continue
+        }
+        if !path.is_empty() && !layout.tree.is_empty() {
+            if h.kind is .Directory {
+                let dir = member_parent(root, path, true)?
+                std.os.DirFd.close_quiet(move dir)
+            } else if h.kind is .Symlink && relative_link(path, h.link) {
+                let dir = member_parent(root, path, false)?
+                defer std.os.DirFd.close_quiet(move dir)
+                let leaf = std.path.file_name(path) ?? fail bad_archive()
+                std.os.symlinkat(h.link, dir, leaf)?
+            } else { fail bad_archive() }
+        }
+        loop {
+            match next_member_step(mut feed, raw)? {
+                .EntryEnd => break
+                .Data { .. } => {}
+                _ => fail bad_archive()
+            }
+        }
+    }
+}
+
+priv fn unpack_zip(root: std.os.DirFd, layout: Layout, raw: [u8])
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let opts = zip.Options {
+        max_entries: MAX_ENTRIES, max_entry_bytes: MAX_MEMBER, max_archive_bytes: MAX_MEMBER,
+        max_inflate_bytes: MAX_MEMBER, max_inflated_bytes: MAX_EXPANDED,
+    }
+    let archive = zip.Archive.from_bytes_with(raw, opts) ?? fail bad_archive()
+    for i in 0..archive.entries().len() {
+        let entry = archive.entries()[i]
+        let path = output_path(layout, entry.path)?
+        if !layout.member.is_empty() && entry.path != layout.member {
+            if entry.path.ends_with("/") && layout.member.starts_with(entry.path) { continue }
+            fail bad_archive()
+        }
+        if path.is_empty() || entry.path.ends_with("/") { continue }
+        let mode = entry.external_attrs >> 16
+        let kind = mode & 0o170000
+        if kind != 0 && kind != 0o100000 { fail bad_archive() }
+        let file = new_member(root, path, layout.tree.is_empty() || (mode & 0o111) != 0)?
+        defer std.os.close_quiet(move file)
+        let bytes = archive.bytes_at(i, opts) ?? fail bad_archive()
+        std.os.write_all(file, bytes)?
+    }
+    // Provide the upstream Bun alias ourselves. Never accept a ZIP symlink.
+    if !layout.member.is_empty() && layout.programs == ["bun"] {
+        let bin = root.open_dir_at_nofollow("bin")?
+        defer std.os.DirFd.close_quiet(move bin)
+        std.os.symlinkat("./bun", bin, "bunx")?
+    }
+}
+
+priv fn unpack_binary(root: std.os.DirFd, layout: Layout, raw: [u8])
+    needs { std.os.Libc } fails { std.os.Errno } {
+    if layout.programs.len() != 1 || !layout.tree.is_empty() || raw.len() == 0 || raw.len() > MAX_MEMBER {
+        fail bad_archive()
+    }
+    let file = new_member(root, "bin/${layout.programs[0]}", true)?
+    defer std.os.close_quiet(move file)
+    std.os.write_all(file, raw)?
+}
+
+pub fn unpack_release(destination: str, layout: Layout, filename: str, raw: [u8])
+    needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
+    if layout.programs.is_empty() || raw.len() > MAX_MEMBER { fail bad_archive() }
+    let root = pinned_root(destination)?
+    defer std.os.DirFd.close_quiet(move root)
+    if filename.ends_with(".zip") {
+        unpack_zip(root, layout, raw)?
+    } else if filename.ends_with(".tar.gz") || filename.ends_with(".tgz") {
+        let data = std.compress.gzip.decompress(raw, MAX_EXPANDED) ?? fail bad_archive()
+        unpack_tar(root, layout, data)?
+    } else if filename.ends_with(".tar") {
+        unpack_tar(root, layout, raw)?
+    } else if filename.ends_with(".gz") {
+        let data = std.compress.gzip.decompress(raw, MAX_MEMBER) ?? fail bad_archive()
+        unpack_binary(root, layout, data)?
+    } else {
+        unpack_binary(root, layout, raw)?
+    }
+}
+
+test "runtime links cannot escape after their top directory is removed" {
+    assert relative_link("bin/npm", "../lib/node_modules/npm/bin/npm-cli.js")
+    assert relative_link("bin/python", "python3")
+    assert !relative_link("tool", "../outside")
+    assert !relative_link("bin/tool", "../../outside")
+    assert !relative_link("bin/tool", "/usr/bin/other")
+    assert !relative_link("bin/tool", "other/../outside")
+    for invalid in ["", "..", "a/.", "../a", "a/b/../../escape", "a//b", "a\\b", "a\tb", "/unsafe"] {
+        assert !checked_name(invalid)
+    }
+}

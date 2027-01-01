@@ -21,6 +21,7 @@ Prefer existing controls when they already do the job.
    `jsx` or `html`). Start at `offset` 0. Follow each returned `nextOffset`
    until null. Keep the original source text unchanged. Use `get_motion_hook`
    for hooks and `get_installation` for dependencies and usage.
+
 2. Verify the UTF-8 SHA-256 of the combined source against the plugin's
    `sha256` before editing. For an ordered JSON array of plugin results,
    use the bundled Python 3 script from this skill's directory. It accepts

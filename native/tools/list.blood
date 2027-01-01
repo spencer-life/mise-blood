@@ -1,0 +1,280 @@
+namespace mbl.tools
+
+// The JSON shape depends on the presence of a positional tool argument.
+@derive(std.Json)
+priv struct Listing {
+    pub version: str,
+    @std.Json(omit_empty)
+    pub requested_version: str,
+    pub install_path: str,
+    @std.Json(omit_empty)
+    pub source: Map<str, str>,
+    @std.Json(omit_empty)
+    pub symlinked_to: str,
+    @std.Json(omit_empty)
+    pub broken: Option<bool>,
+    pub installed: bool,
+    pub active: bool,
+}
+
+priv struct ListOptions {
+    pub current: bool = false,
+    pub scope: str = "",
+    pub installed: bool = false,
+    pub missing: bool = false,
+    pub json: bool = false,
+    pub names: Vec<str> = [],
+    pub prefix: str = "",
+    pub backends: Vec<str> = [],
+}
+
+// Expand short flag clusters. A value-taking flag owns the remainder.
+priv fn list_flags(raw: Vec<str>) -> Option<Vec<str>> {
+    let args: Vec<str> = []
+    for arg in raw {
+        if arg.len() < 3 || !arg.starts_with("-") || arg.starts_with("--") {
+            args.push(arg.clone())
+            continue
+        }
+        for i in 1..arg.len() {
+            if !std.text.is_ascii_alpha(arg.byte(i)) { return .None }
+            args.push("-${arg[i..i + 1]}")
+            if arg.byte(i) == 'b' || arg.byte(i) == 'p' {
+                let tail = arg[i + 1..]
+                if !tail.is_empty() { args.push(std.text.strip_prefix(tail, "=") ?? tail.clone()) }
+                break
+            }
+        }
+    }
+    .Some(args)
+}
+
+priv fn list_options(raw: Vec<str>) -> Option<ListOptions> {
+    let args = list_flags(raw) ?? return .None
+    let o = ListOptions {}
+    let no_header = false
+    let plugin = ""
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        match a {
+            "-c" | "--current" => { o.current = true },
+            "-i" | "--installed" => { o.installed = true },
+            "-m" | "--missing" => { o.missing = true },
+            "-J" | "--json" => { o.json = true },
+            "--offline" | "-o" => (),
+            "--no-header" | "--no-headers" => no_header = true,
+            "--global" | "-g" | "--local" | "-l" | "--no-global" | "--project" => {
+                if !o.scope.is_empty() { return .None }
+                o.current = true
+                o.scope = match a {
+                    "--global" | "-g" => "global"
+                    "--project" => "project"
+                    _ => "local"
+                }
+            },
+            "-p" | "--plugin" => {
+                i += 1
+                if !plugin.is_empty() { return .None }
+                plugin = args.get(i) ?? return .None
+            },
+            _ if a.starts_with("--plugin=") => {
+                if !plugin.is_empty() || a.len() == 9 { return .None }
+                plugin = a[9..].clone()
+            },
+            "--backend" | "-b" => {
+                i += 1
+                if i >= args.len() { return .None }
+                o.backends.push(args[i].clone())
+            },
+            "--prefix" => {
+                i += 1
+                if i >= args.len() { return .None }
+                o.prefix = args[i].clone()
+            },
+            _ => {
+                if (try std.text.strip_prefix(a, "--prefix=")).ok() is .Some(prefix) { o.prefix = prefix }
+                else if (try std.text.strip_prefix(a, "--backend=")).ok() is .Some(kind) { o.backends.push(kind) }
+                else if valid_name(a) { o.names.push(unalias(a)) }
+                else { return .None }
+            },
+        }
+        i += 1
+    }
+    if !plugin.is_empty() {
+        if !valid_name(plugin) || !o.names.is_empty() || !o.prefix.is_empty() { return .None }
+        o.names.push(unalias(plugin))
+    }
+    if (no_header && o.json) || (o.installed && o.missing) || (!o.prefix.is_empty() && o.names.is_empty()) { return .None }
+    let kinds: Vec<str> = [
+        "aqua", "asdf", "cargo", "conda", "core", "dotnet", "forgejo", "gem", "github", "gitlab",
+        "go", "nix", "npm", "packslip", "pipx", "spinel", "spm", "http", "s3", "vfox",
+    ]
+    for i in 0..o.backends.len() {
+        if o.backends[i] == "pypi" { o.backends[i] = "pipx" }
+        if !kinds.contains(o.backends[i]) { return .None }
+    }
+    .Some(o)
+}
+
+priv fn source_version(v: Version) -> str {
+    if v.original.is_empty() { v.requested.clone() } else { v.original.clone() }
+}
+
+pub fn source_of(source: str, requested: str, idiomatic: bool = false) -> Map<str, str> {
+    let m: Map<str, str> = Map.new()
+    if requested.is_empty() { return m }
+    if source.starts_with("MISEBLOOD_TOOL_") {
+        m.insert("type", "environment")
+        m.insert("key", source.clone())
+        m.insert("value", requested.clone())
+    } else if source.is_empty() {
+        m.insert("type", "argument")
+    } else {
+        let kind = if idiomatic { "idiomatic-version-file" }
+            else if source.ends_with("/.tool-versions") { ".tool-versions" } else { "mise.toml" }
+        m.insert("type", kind)
+        m.insert("path", source.clone())
+    }
+    m
+}
+
+priv fn listing(v: Version) -> Listing {
+    Listing {
+        version: v.version.clone(),
+        requested_version: v.requested.clone(),
+        install_path: v.install_path.clone(),
+        source: source_of(v.source, source_version(v), v.idiomatic),
+        symlinked_to: if v.linked { v.install_path.clone() } else { "" },
+        broken: if v.linked && !v.installed { .Some(true) } else { .None },
+        installed: v.installed,
+        active: v.installed && !v.requested.is_empty(),
+    }
+}
+
+priv fn matches_filter(o: ListOptions, name: str, backend: str, info: Inspection = Inspection {}) -> bool {
+    if o.names.is_empty() && info.disabled.contains(name) { return false }
+    if !o.backends.is_empty() {
+        let full = preferred_backend(info, name) ?? backend.clone()
+        if full.is_empty() && mbl.registry.lookup(name) is .Some(t) { full = t.backends.get(0) ?? "" }
+        let kind = std.text.splitn(full, ":", 2)[0]
+        if !o.backends.contains(if kind == "pypi" { "pipx" } else { kind }) { return false }
+    }
+    if o.names.is_empty() || o.names.contains(name) { return true }
+    let part = std.text.splitn(name, ":", 2)
+    let tail = std.path.file_name(part[part.len() - 1]) ?? ""
+    o.names.contains(tail)
+}
+
+priv fn rows(r: Resolved, o: ListOptions, info: Inspection = Inspection {}) -> Vec<Version> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let list: Vec<Version> = []
+    let seen: Set<str> = Set.new()
+    for v in r.selected {
+        if o.scope == "global" && !info.global.contains(v.source) { continue }
+        if o.scope == "local" && (!std.path.is_abs(v.source) || info.global.contains(v.source)) { continue }
+        if o.scope == "project" && !info.nearest.contains(v.source) { continue }
+        if !matches_filter(o, v.name, v.backend, info) { continue }
+        if !v.version.starts_with(o.prefix) || (v.installed && o.missing) || (!v.installed && o.installed) { continue }
+        if !v.installed && v.version == "latest" { continue }
+        // An unbound request for a graph release and its raw directory are
+        // separate rows in mise. A bound graph has a single active row.
+        let raw = std.path.file_name(v.install_path) ?? ""
+        let separate = !v.graph_pin && display_version(v.backend, raw) != raw
+        if separate || seen.insert(v.install_path.clone()) { list.push(v.clone()) }
+    }
+    if !o.current {
+        for tool in inventory(r, !o.names.is_empty())? {
+            let name = tool.name.clone()
+            if !matches_filter(o, name, tool.backend, info) { continue }
+            let root = "${r.roots.installs}/${folder(name)}"
+            for version in versions(r.roots, name, !o.installed)? {
+                if !version.starts_with(o.prefix) { continue }
+                let path = "$root/$version"
+                if !seen.insert(path.clone()) { continue }
+                let linked = (try std.sys.Fs.read_link(path)).is_ok()
+                let installed = !linked || !broken_link(path)
+                if (o.missing && installed) || (o.installed && !installed) { continue }
+                list.push(Version {
+                    name: name.clone(), version: display_version(tool.backend, version), backend: tool.backend.clone(),
+                    install_path: path, installed, linked,
+                })
+            }
+        }
+    }
+    list.sort_by { a, b =>
+        if a.name == b.name { compare_versions(a.version, b.version) } else { std.text.cmp(a.name, b.name) }
+    }
+    list
+}
+
+priv fn json_rows(list: Vec<Version>, filtered: bool) -> str {
+    if filtered {
+        let items: Vec<Listing> = list.map { v => listing(v) }
+        return std.json.encode_pretty(items)
+    }
+    let groups: Map<str, Vec<Listing>> = Map.new()
+    for v in list { groups.push_entry(v.name.clone(), listing(v)) }
+    std.json.encode_pretty(groups)
+}
+
+pub fn display_source(source: str, requested: str) -> str needs { std.sys.Env } {
+    if source.starts_with("MISEBLOOD_TOOL_") { return "${source}=${requested}" }
+    if std.sys.home_dir() is .Some(home) {
+        if source.starts_with("$home/") { return "~${source[home.len()..source.len()]}" }
+    }
+    source.clone()
+}
+
+priv fn text_rows(list: Vec<Version>) -> Vec<str> needs { std.sys.Env } {
+    let left: u64 = 0
+    let middle: u64 = 0
+    let right: u64 = 0
+    let versions_text: Vec<str> = []
+    let sources: Vec<str> = []
+    for v in list {
+        let ver = if v.installed { v.version.clone() }
+            else if v.linked { "${v.version} (broken symlink)" }
+            else { "${v.version} (missing)" }
+        let source = display_source(v.source, source_version(v))
+        left = std.num.max(left, v.name.len())
+        middle = std.num.max(middle, ver.len())
+        right = std.num.max(right, source.len())
+        versions_text.push(ver)
+        sources.push(source)
+    }
+    let lines: Vec<str> = []
+    for i in 0..list.len() {
+        let v = list[i]
+        let line = v.name.clone()
+        line.push(std.text.repeat(" ", left + 2 - v.name.len()))
+        line.push(versions_text[i])
+        if !v.source.is_empty() {
+            line.push(std.text.repeat(" ", middle + 2 - versions_text[i].len()))
+            line.push(sources[i])
+            line.push(std.text.repeat(" ", right + 2 - sources[i].len()))
+            line.push(v.requested)
+        }
+        lines.push(line)
+    }
+    lines
+}
+
+priv fn list_versions(r: Resolved, args: Vec<str>, info: Inspection) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(o) = list_options(args) else {
+        std.sys.Stdio.eprintln("miseblood: invalid or unsupported ls options")
+        return 2
+    }
+    for name in o.names {
+        if inventory_backend(r.roots, name).is_empty() && !(r.selected.any { v => v.name == name }) {
+            return reject("unknown tool")
+        }
+    }
+    if o.scope == "project" && info.nearest.is_empty() { return reject("no project configuration found") }
+    let list = rows(r, o, info)?
+    if o.json {
+        std.sys.Stdio.write_out("${json_rows(list, !o.names.is_empty())}\n")?
+    } else {
+        print_lines(text_rows(list))?
+    }
+    0
+}

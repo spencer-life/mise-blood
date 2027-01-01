@@ -1,0 +1,162 @@
+namespace mbl
+
+priv struct TaskArguments {
+    forward: bool,
+    env: Vec<str>,
+}
+
+priv struct UsageFlag {
+    index: u64,
+    attached: Option<str> = .None,
+}
+
+// Recognize a complete cluster before recording anything. A word with an
+// unknown switch can still be a positional, including a negative number.
+priv fn usage_flags(word: str, fields: Vec<UsageField>, flags: Map<str, u64>) -> Vec<UsageFlag> fails { Problem } {
+    if word.len() < 2 || !word.starts_with("-") { return [] }
+    if word.starts_with("--") {
+        let stop = word.find_from("=", 2) ?? word.len()
+        let index = flags.lookup(word[0..stop].clone()) ?? return []
+        let flag = UsageFlag { index }
+        if stop < word.len() { flag.attached = .Some(word[stop + 1..].clone()) }
+        return [flag]
+    }
+    let matches: Vec<UsageFlag> = []
+    let destination: Option<u64> = .None
+    let i: u64 = 1
+    while i < word.len() && std.text.is_ascii_alpha(word.byte(i)) {
+        let name = word[i..i + 1].clone()
+        let .Some(index) = flags.lookup("-$name") else { break }
+        if !fields[index].boolean {
+            if destination.is_some() { fail invalid("multiple value flags in one short option") }
+            destination = .Some(matches.len())
+        }
+        matches.push(UsageFlag { index })
+        i += 1
+    }
+    if i < word.len() {
+        let .Some(index) = destination else { return [] }
+        let suffix = word[i..].clone()
+        if suffix == "-" { fail invalid("missing task flag value") }
+        // The reference parser restores a prefix for an attached dash word.
+        let value = if suffix.starts_with("=") { suffix[1..].clone() }
+            else if suffix.starts_with("-") { "-$suffix" } else { suffix.clone() }
+        matches[index].attached = .Some(value)
+    }
+    matches
+}
+
+priv fn usage_value(f: UsageField, value: str) -> str fails { Problem } {
+    if value.contains("\0") { fail invalid("invalid task argument") }
+    if !f.choices.is_empty() && !f.choices.contains(value) {
+        fail invalid("invalid choice for task argument ${f.key}")
+    }
+    if !f.boolean { return value.clone() }
+    if value == "1" || std.text.ascii_lower_str(value) == "true" { "true" } else { "false" }
+}
+
+priv fn usage_values(fields: Vec<UsageField>, args: Vec<str>, env: Changes) -> Map<str, str>
+    needs { std.sys.Env } fails { Problem } {
+    let positional: Vec<u64> = []
+    let flags: Map<str, u64> = Map.new()
+    for index in 0..fields.len() {
+        let f = fields[index]
+        if f.positional { positional.push(index) }
+        if !f.long.is_empty() { flags.insert(f.long.clone(), index) }
+        if !f.short.is_empty() { flags.insert(f.short.clone(), index) }
+    }
+    let values: Map<str, str> = Map.new()
+    let i: u64 = 0
+    let next: u64 = 0
+    let literal = false
+    let pending: Option<u64> = .None
+    while i < args.len() {
+        let word = args[i]
+        i += 1
+        if pending is .Some(index) {
+            let numeric_value = word.len() > 1 && (std.text.is_ascii_digit(word.byte(1)) || word.byte(1) == '.') &&
+                (try std.num.parse_f64(word)).is_ok()
+            if !word.starts_with("-") || word == "-" || numeric_value {
+                let f = fields[index]
+                values.insert(f.key.clone(), usage_value(f, word)?)
+                pending = .None
+                continue
+            }
+            if word == "--" { fail invalid("missing task flag value") }
+        }
+        if !literal && word == "--" { literal = true; continue }
+        let matches: Vec<UsageFlag> = if literal { [] } else { usage_flags(word, fields, flags)? }
+        if matches.is_empty() {
+            if next >= positional.len() { fail invalid("unexpected task argument") }
+            let f = fields[positional[next]]
+            values.insert(f.key.clone(), usage_value(f, word)?)
+            next += 1
+            continue
+        }
+        if pending.is_some() { fail invalid("missing task flag value") }
+        for flag in matches {
+            let f = fields[flag.index]
+            // A long boolean flag means presence, even when written --flag=false.
+            if f.boolean { values.insert(f.key.clone(), "true"); continue }
+            if flag.attached is .Some(value) {
+                values.insert(f.key.clone(), usage_value(f, value)?)
+                continue
+            }
+            pending = .Some(flag.index)
+        }
+    }
+    if pending is .Some(index) { fail invalid("missing value for task flag ${fields[index].key}") }
+    for f in fields {
+        if values.contains(f.key) { continue }
+        let source: Option<str> = if !f.env.is_empty() { lookup(env, f.env) } else { .None }
+        if source.is_none() { source = f.fallback.clone() }
+        if source is .Some(value) { values.insert(f.key.clone(), usage_value(f, value)?) }
+        else if f.required { fail invalid("missing required task argument ${f.key}") }
+    }
+    values
+}
+
+// A TOML file task can point directly at an ELF binary, including binaries
+// larger than the script limit. Inspect only its magic number in that case.
+priv fn file_usage(path: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlock)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let stat = std.sys.Fs.stat_fd(fd)?
+    if !(stat.kind is .File) { fail invalid("expected a regular task file") }
+    if stat.len >= 4 {
+        let magic = std.sys.Fs.read_exact_at(fd, 0, 4)?
+        if magic[0] == 127 && magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F' { return "" }
+    }
+    let bytes = std.sys.Fs.read_regular_bounded_fd(fd, 16 * 1024 * 1024)?
+    let script = bytes.to_str() ?? fail invalid("expected a UTF-8 task script")
+    task_headers(script).usage
+}
+
+// The usage_* namespace is cleared before template rendering too. Do not
+// substitute inherited stale values as shell source when a task asks for it.
+priv fn task_render(text: str, root: str, cwd: str, env: Changes, raw: bool) -> str
+    needs { std.sys.Env } fails { Problem } {
+    if !raw && text.contains("{{") && text.contains("env.usage_") {
+        fail invalid("use task arguments in the child environment, outside template expressions")
+    }
+    render(text, root, cwd, env)?
+}
+
+// Pass values directly to execve, never into the task's shell program or its
+// template renderer. File tasks retain argv as well; inline commands consume
+// annotated arguments. A literal --help after the outer -- bypasses parsing.
+priv fn task_arguments(spec: str, args: Vec<str>, changes: Changes, raw: bool) -> TaskArguments
+    needs { std.sys.Env } fails { Problem } {
+    let result = TaskArguments { forward: true, env: child_env(changes) }
+    if raw { return result }
+    result.env.retain { item => !item.starts_with("usage_") }
+    if spec.is_empty() { return result }
+    let fields = usage_fields(spec)?
+    if fields.is_empty() || args.contains("-h") || args.contains("--help") { return result }
+    let values = usage_values(fields, args, changes)?
+    for key in values.keys_view() {
+        if values.get_view(key) is .Some(value) { result.env.push("usage_$key=$value") }
+    }
+    result.forward = false
+    result
+}

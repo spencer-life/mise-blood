@@ -1,0 +1,192 @@
+namespace mbl
+
+// All compatibility files are data. Only simple release labels can enter the
+// normal tool resolver. No URL, path, template, command or dependency hook.
+priv fn file_request(tool: str, raw: str) -> str fails { Problem } {
+    if tool == "node" && mbl.tools.node_alias(raw).is_some() { return raw.clone() }
+    if raw == "system" || raw == "latest" { return raw.clone() }
+    if tool == "rust" && mbl.tools.rust_release(raw) { return raw.clone() }
+    if release_label(raw) && (std.text.is_ascii_digit(raw.byte(0)) ||
+        raw.len() > 1 && raw.starts_with("v") && std.text.is_ascii_digit(raw.byte(1))) {
+        return raw.clone()
+    }
+    fail unsupported("version-file selector for $tool")
+}
+
+priv fn clean_version_line(line: str) -> str {
+    let value = line.trim()
+    if value.starts_with("#") { return "" }
+    let i: u64 = 1
+    while i < value.len() {
+        if value.byte(i) == '#' && std.text.is_ascii_space(value.byte(i - 1)) {
+            return value[0..i].trim()
+        }
+        i += 1
+    }
+    value
+}
+
+priv fn plain_versions(tool: str, text: str, limit: u64) -> Vec<str> fails { Problem } {
+    let versions: Vec<str> = []
+    let offset: u64 = 0
+    while offset < text.len() {
+        let end = text.find_from("\n", offset) ?? text.len()
+        let line = clean_version_line(text[offset..end])
+        offset = end + 1
+        if line.is_empty() { continue }
+        if tool == "ruby" || tool == "go" {
+            if !versions.is_empty() { fail unsupported("multiple $tool version directives") }
+            if tool == "ruby" { line = std.text.strip_prefix(line, "ruby-") ?? line.clone() }
+            line = std.text.strip_prefix(line, "v") ?? line.clone()
+        }
+        if tool == "node" {
+            line = std.text.strip_prefix(line, "v") ?? line.clone()
+            if line == "lts/*" { line = "lts" }
+        }
+        let individual = tool == "node" || tool == "go" || tool == "ruby" || tool == "java"
+        let i: u64 = 0
+        while i < line.len() {
+            let start = i
+            while i < line.len() && (individual || !std.text.is_ascii_space(line.byte(i))) { i += 1 }
+            if versions.len() >= limit { fail invalid("version file exceeds tool_request_limit") }
+            let item = line[start..i].clone()
+            if tool == "bun" { item = std.text.strip_prefix(item, "v") ?? item.clone() }
+            versions.push(file_request(tool, item)?)
+            while i < line.len() && std.text.is_ascii_space(line.byte(i)) { i += 1 }
+        }
+    }
+    versions
+}
+
+priv fn go_version(text: str) -> str {
+    let direct = ""
+    let offset: u64 = 0
+    while offset < text.len() {
+        let end = text.find_from("\n", offset) ?? text.len()
+        let raw = text[offset..end].trim()
+        offset = end + 1
+        if !raw.starts_with("toolchain") && !raw.starts_with("go") { continue }
+        let parts = std.text.split_whitespace(std.text.splitn(raw, "//", 2)[0])
+        if parts.len() < 2 { continue }
+        if parts[0] == "toolchain" {
+            direct = std.text.strip_prefix(parts[1], "go") ?? ""
+            break
+        }
+        if parts[0] == "go" && direct.is_empty() { direct = parts[1].clone() }
+    }
+    // A two-part go directive states compatibility only. Toolchain names
+    // and three-part directives identify the release to activate.
+    let components = std.text.splitn(direct, ".", 4)
+    if components.len() != 3 { return "" }
+    for part in components {
+        if part.is_empty() { return "" }
+        for i in 0..part.len() { if !std.text.is_ascii_digit(part.byte(i)) { return "" } }
+    }
+    direct
+}
+
+priv fn gemfile_version(text: str) -> str fails { Problem } {
+    for line in text.lines() {
+        let s = line.trim()
+        if !s.starts_with("ruby ") && !s.starts_with("ruby\t") { continue }
+        let literal = clean_version_line(s[4..])
+        if literal.len() < 3 || (literal.byte(0) != '\'' && literal.byte(0) != '"') ||
+            literal.byte(literal.len() - 1) != literal.byte(0) {
+            fail unsupported("nonliteral Gemfile ruby version")
+        }
+        return literal[1..literal.len() - 1].clone()
+    }
+    ""
+}
+
+priv fn rust_channel(text: str) -> str fails { Problem } {
+    let doc = parsed(text, "rust-toolchain.toml")?
+    let .Some(toolchain) = doc.get_table("toolchain") else { return "" }
+    for key in ["path", "targets", "components", "profile"] {
+        if toolchain.get(key).is_some() { fail unsupported("rust-toolchain.toml toolchain.$key") }
+    }
+    toolchain.get_str("channel") ?? ""
+}
+
+priv fn dev_engine(root: std.json.Cursor, field: str, tool: str) -> str fails { std.json.Bad } {
+    let .Some(dev) = root.opt_field("devEngines")? else { return "" }
+    let .Some(engine) = dev.opt_field(field)? else { return "" }
+    let first = if engine.kind()? is .Array { engine.index(0)? } else { engine }
+    if first.str_or("name", "")? != tool { return "" }
+    first.str_or("version", "")?
+}
+
+priv fn package_version(text: str, tool: str) -> str fails { std.json.Bad, Problem } {
+    let bytes = std.bytes.of_str(text)
+    let root = std.json.Cursor.new(bytes)
+    let check = root
+    check.skip_value()?
+    if !check.at_end() { return "" }
+    let runtime = dev_engine(root, "runtime", tool)?
+    if tool == "node" || tool == "deno" { return runtime }
+    let manager = dev_engine(root, "packageManager", tool)?
+    let top = std.text.strip_prefix(root.str_or("packageManager", "")?, "$tool@") ?? ""
+    // Never discard an integrity suffix or silently select a different backend.
+    if top.contains("+") || manager.contains("+") { fail unsupported("packageManager checksum") }
+    if tool == "bun" && !runtime.is_empty() { return runtime }
+    if !manager.is_empty() { manager } else { top }
+}
+
+priv fn version_read(name: str, tool: str, text: str, limit: u64) -> Vec<str> fails { Problem } {
+    match tool {
+        "dagger" | "dotnet" | "earthly" | "golangci-lint" | "goreleaser" | "lefthook" |
+            "pre-commit" | "task" => fail unsupported("version-file parser for $tool")
+        _ => {}
+    }
+    let one = match name {
+        "go.mod" | "go.work" => go_version(text)
+        ".ruff.toml" | "ruff.toml" => parsed(text, name)?.get_str("required-version") ?? ""
+        "pixi.toml" | "pyproject.toml" => {
+            let doc = parsed(text, name)?
+            let workspace = doc.get_table("tool") ?? doc.clone()
+            let pixi = workspace.get_table("pixi") ?? workspace.clone()
+            let table = pixi.get_table("workspace") ?? pixi.get_table("project") ?? pixi
+            if table.get_str("requires-pixi") is .Some(v) { v }
+            else if text.contains("requires-pixi") { fail unsupported("nonliteral Pixi requirement") }
+            else { "" }
+        }
+        "Gemfile" => gemfile_version(text)?
+        "rust-toolchain.toml" => rust_channel(text)?
+        // An invalid package manifest carries no tool requests upstream.
+        "package.json" => package_version(text, tool) catch {
+            std.json.Bad { .. } => return []
+            Problem { message } => fail invalid(message)
+        }
+        ".sdkmanrc" => {
+            for line in text.lines() {
+                if line.trim().starts_with("java=") { fail unsupported("SDKMAN Java aliases") }
+            }
+            ""
+        }
+        ".bazelversion" => {
+            let first = text[0..text.find("\n") ?? text.len()].trim()
+            let v = std.text.strip_prefix(first, "v") ?? first.clone()
+            if !v.contains(".") || !release_label(v) || !std.text.is_ascii_digit(v.byte(0)) { return [] }
+            v
+        }
+        _ => return plain_versions(tool, text, limit)?
+    }
+    if one.is_empty() { return [] }
+    [file_request(tool, one)?]
+}
+
+priv fn version_document_for_file(name: str, raw: str, tools: Vec<str>, limit: u64) -> toml.Value fails { Problem } {
+    let entries: Vec<toml.Entry> = []
+    let text = std.text.strip_prefix(raw, "\u{feff}") ?? raw.clone()
+    let remaining = limit
+    for tool in tools {
+        let versions = version_read(name, tool, text, remaining)?
+        if versions.is_empty() { continue }
+        if versions.len() > remaining { fail invalid("version file exceeds tool_request_limit") }
+        remaining -= versions.len()
+        let values: Vec<toml.Value> = versions.map { v => .Str(v.clone()) }
+        entries.push(toml.Entry { key: tool.clone(), value: .Array(values) })
+    }
+    if entries.is_empty() { return .Table([]) }
+    .Table([toml.Entry { key: "tools", value: .Table(entries) }])
+}

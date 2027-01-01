@@ -1,0 +1,52 @@
+namespace mbl.tools
+
+test "registry metadata retains offline descriptions, options and capability parameters" {
+    assert display_backend("npm:@scope/package")
+    assert !display_backend("github:user:private-fixture@host")
+    assert !display_backend("unknown:fixture")
+    let q = mbl.registry.details("jq", "aqua:jqlang/jq")
+    assert q.description == .Some("Command-line JSON processor")
+    let features = backend_features("aqua:jqlang/jq", q.capabilities, Map.new())
+    assert features.len() == 2
+    assert features[0].lookup("algorithm") == .Some("sha256")
+    assert features[1].lookup("signer_workflow") == .Some("jqlang/jq/.github/workflows/ci.yml")
+    let hk = mbl.registry.details("hk", "packslip:github.com/jdx/hk")
+    assert hk.defaults.get("workflow")?.as_str() == .Some("release.yml")
+    assert mbl.registry.details("actionlint", "aqua:rhysd/actionlint").deprecated.is_some()
+    assert mbl.registry.details("node", "core:node").description.is_none()
+    assert mbl.registry.details("dart", "http:dart").url == .Some("https://dart.dev")
+    assert mbl.registry.has_version_files("ruff") && !mbl.registry.has_version_files("jq")
+}
+
+test "upstream capability labels honor backend and global switches" {
+    let s: Map<str, bool> = Map.new()
+    assert feature_text(backend_features("core:node", "", s)) == "checksum (sha256), gpg"
+    assert feature_text(backend_features("core:python", "", s)) == "checksum (sha256), github_attestations"
+    s.insert("node_gpg_verify", false)
+    s.insert("all_compile", true)
+    assert feature_text(backend_features("core:node", "", s)) == "checksum (sha256)"
+    assert feature_text(backend_features("core:python", "", s)) == "checksum (sha256)"
+    assert feature_text(backend_features("github:org/repo", "", s)) == "[none]"
+}
+
+test "inspection keeps option ordering and refuses arbitrary install data" {
+    let opts = default_options()
+    assert options_text(opts, ",") == "[none]"
+    assert request_options(mut opts, toml.parse("version='24'\nos='linux'\ncompile=false")?)
+    assert opts.get("os")?.at(0)?.as_str() == .Some("linux")
+    assert options_text(opts, ",") == "compile=String(\"false\")"
+    for text in ["install_env={KEY='private'}", "url='https://example.org'", "arbitrary='data'"] {
+        assert !request_options(mut opts, toml.parse(text)?)
+    }
+}
+
+test "ls accepts clustered flags and rejects mutually exclusive scopes" {
+    let .Some(o) = list_options(["ls", "-ciJ", "-bcore", "-pnode"]) else { assert false }
+    assert o.current && o.installed && o.json && o.names == ["node"] && o.backends == ["core"]
+    assert list_options(["ls", "-gJ", "--project"]).is_none()
+    assert list_options(["ls", "--no-global", "--global"]).is_none()
+    assert list_options(["ls", "-J", "--no-header"]).is_none()
+    assert list_options(["ls", "-p", "node", "node"]).is_none()
+    assert list_options(["ls", "-im"]).is_none()
+    assert list_options(["ls", "-é"]).is_none()
+}

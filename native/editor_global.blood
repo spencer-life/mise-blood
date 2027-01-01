@@ -1,0 +1,172 @@
+namespace mbl.editor
+
+// Deliberately separate from the local installer. No caller-supplied project,
+// config filename, tool catalog or trust list can enter this edit.
+pub fn select_global(args: Vec<str>, pin: Option<bool>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let plan = Selection { global: true, installed_only: true, offline: true, pin }
+    run_with_plan(mbl.layout.config_dir(), args, [], mut plan)?
+}
+
+// Defaults influence neither the local selection nor installation policy.
+// Permit only an independently approved, ordinary [tools] table or empty file.
+pub fn plain_defaults(doc: toml.Value, source: str) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let .Table(entries) = doc else { return false }
+    if (entries.any { field => field.key != "tools" }) { return false }
+    let dir = mbl.layout.config_dir()
+    if source != std.path.join(dir, "config.toml") || !simple_project(doc, source) { return false }
+    global_location(dir) ?? return false
+    check_layers(dir, true) ?? return false
+    let opened = std.sys.Fs.lstat(dir) ?? return false
+    if !mbl.global_approved(dir, opened) { return false }
+    (snapshot(source, true, true) ?? return false).is_some()
+}
+
+priv fn ambiguous_global() -> Issue {
+    Issue { message: "global selection requires a separate, unambiguous miseblood config.toml without overrides", status: 2 }
+}
+
+// Include inactive profiles, override files and dotted fragment names.
+// Even a dangling link can become active on the first global write.
+priv fn foreign_files(dir: str, target: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let listing = std.sys.Fs.list_lossless(dir)?
+    if !listing.invalid.is_empty() { return true }
+    for entry in listing.entries {
+        if !entry.name.ends_with(".toml") && entry.name != "mise.lock" { continue }
+        if std.path.resolve("$dir/${entry.name}")? == target { return true }
+    }
+    false
+}
+
+priv fn foreign_config(cwd: str, dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.path.is_abs(dir) { return true }
+    let root = std.path.resolve(dir)?
+    if cwd == root || std.path.is_under_in(.Posix, cwd, root) { return true }
+    if !std.sys.Fs.exists(root)? { return false }
+    let target = "$cwd/config.toml"
+    if foreign_files(root, target)? { return true }
+    // Check the fixed fragment depth without parsing or following directories.
+    let fragments = "$root/conf.d"
+    if !std.sys.Fs.exists(fragments)? { return false }
+    if std.path.resolve(fragments)? != fragments { return true }
+    let listing = std.sys.Fs.list_lossless(fragments)?
+    if !listing.invalid.is_empty() { return true }
+    for entry in listing.entries {
+        let path = "$fragments/${entry.name}"
+        if entry.kind is .Symlink {
+            let resolved = std.path.resolve(path)?
+            if !entry.name.ends_with(".toml") || resolved == target ||
+                (std.sys.Fs.exists(resolved)? && !(std.sys.Fs.lstat(resolved)?.kind is .File)) { return true }
+        } else if entry.kind is .Dir {
+            if foreign_files(path, target)? { return true }
+        }
+    }
+    false
+}
+
+// An approved folder cannot double as an installation, state or shim root.
+priv fn store_target(cwd: str, home: str) -> bool
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let bases: Vec<str> = ["$home/.local/share", "$home/.local/state", "$home/.cache", "/usr/local/share"]
+    for key in ["XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] {
+        if std.sys.Env.var_non_empty(key) is .Some(base) && !bases.contains(base) { bases.push(base.clone()) }
+    }
+    let paths: Vec<str> = []
+    for base in bases {
+        paths.push("$base/mise")
+        paths.push("$base/miseblood")
+    }
+    for app in ["MISE", "MISEBLOOD"] {
+        for name in ["DATA", "SHIMS", "INSTALLS", "INSTALL_STORE", "CACHE", "STATE", "PLUGINS", "DOWNLOADS",
+            "SYSTEM_DATA", "SYSTEM_INSTALLS", "SYSTEM_SHIMS"] {
+            if std.sys.Env.var_non_empty("${app}_${name}_DIR") is .Some(path) { paths.push(path.clone()) }
+        }
+        if std.sys.Env.var_non_empty("${app}_SYSTEM_PLUGINS_DIRS") is .Some(value) {
+            for dir in value.split(":") { paths.push(dir.clone()) }
+        }
+    }
+    for path in paths {
+        if !std.path.is_abs(path) { return true }
+        let root = std.path.resolve(path)?
+        if root == "/" || root == cwd || std.path.is_under_in(.Posix, cwd, root) { return true }
+    }
+    false
+}
+
+priv fn global_location(cwd: str)
+    needs { std.sys.Env, std.sys.Fs } fails { Issue, std.sys.IoError } {
+    let project = std.path.resolve(".")?
+    if (std.sys.Env.var("MISEBLOOD_USE_MISE_DIRS") ?? "0") != "0" || cwd != mbl.layout.config_dir() ||
+        cwd.contains(":") || std.text.escape_term_hazards(cwd) != cwd || cwd.ends_with("/mise") ||
+        cwd.ends_with("/.mise") || cwd.ends_with("/conf.d") || std.path.is_under_in(.Posix, cwd, "/etc") ||
+        project == cwd || std.path.is_under_in(.Posix, project, cwd) {
+        fail ambiguous_global()
+    }
+    for key in ["MISE_CONFIG_FILE", "MISE_GLOBAL_CONFIG_FILE", "MISE_GLOBAL_CONFIG_ROOT", "MISE_SYSTEM_CONFIG_FILE",
+        "MISEBLOOD_CONFIG_FILE", "MISEBLOOD_GLOBAL_CONFIG_FILE", "MISEBLOOD_GLOBAL_CONFIG_ROOT",
+        "MISEBLOOD_SYSTEM_CONFIG_FILE", "MISEBLOOD_OVERRIDE_CONFIG_FILE", "MISEBLOOD_INSTALLS_DIR",
+        "MISEBLOOD_WRITE_TARGETS_TOOLS", "MISEBLOOD_OVERRIDE_CONFIG_FILENAMES", "MISEBLOOD_DEFAULT_CONFIG_FILENAME",
+        "MISE_WRITE_TARGETS_ENV", "MISE_WRITE_TARGETS_TOOLS", "MISE_OVERRIDE_CONFIG_FILENAMES",
+        "MISE_DEFAULT_CONFIG_FILENAME"] {
+        if std.sys.Env.var_bytes(key).is_some() { fail ambiguous_global() }
+    }
+    // A malformed root or selector must not silently select a default.
+    for entry in std.sys.Env.vars_bytes() {
+        let key = entry.key.to_str() ?? continue
+        if key != "HOME" && !key.starts_with("XDG_") && !key.starts_with("MISE_") &&
+            !key.starts_with("MISEBLOOD_") { continue }
+        let value = entry.value.to_str() ?? fail ambiguous_global()
+        if key.starts_with("MISEBLOOD_TOOL_") || (value.is_empty() &&
+            (key.ends_with("_DIR") || key.ends_with("_HOME"))) {
+            fail ambiguous_global()
+        }
+    }
+    let home = std.sys.Env.var_non_empty("HOME") ?? fail ambiguous_global()
+    if !std.path.is_abs(home) || home == "/" || std.path.resolve(home)? != home { fail ambiguous_global() }
+    for path in [mbl.layout.data_dir(), mbl.layout.state_dir(), mbl.layout.cache_dir()] {
+        if !std.path.is_abs(path) || path == "/" || std.path.resolve(path)? != path ||
+            path == cwd || std.path.is_under_in(.Posix, cwd, path) { fail ambiguous_global() }
+    }
+    let xdg = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config"
+    if cwd == xdg || cwd == "$home/.config" || store_target(cwd, home)? ||
+        std.path.resolve("$home/.tool-versions")? == "$cwd/config.toml" { fail ambiguous_global() }
+    let foreign: Vec<str> = ["$home/.config/mise", "/etc/mise"]
+    if xdg != "$home/.config" { foreign.push("$xdg/mise") }
+    for key in ["MISE_CONFIG_DIR", "MISE_SYSTEM_CONFIG_DIR", "MISE_SYSTEM_DIR"] {
+        if std.sys.Env.var_non_empty(key) is .Some(root) && !foreign.contains(root) { foreign.push(root.clone()) }
+    }
+    for root in foreign {
+        if foreign_config(cwd, root)? { fail ambiguous_global() }
+    }
+    if mbl.layout.value("MISE_SYSTEM_CONFIG_DIR").is_some() && mbl.layout.value("MISE_SYSTEM_DIR").is_some() {
+        fail ambiguous_global()
+    }
+    let system = mbl.layout.value("MISE_SYSTEM_CONFIG_DIR") ?? mbl.layout.value("MISE_SYSTEM_DIR") ?? "/etc/miseblood"
+    if !std.path.is_abs(system) || system == cwd || std.path.resolve(system)? != system ||
+        std.path.is_under_in(.Posix, cwd, system) { fail ambiguous_global() }
+    if std.sys.Fs.exists(system)? { check_layers(system, false)? }
+    if !std.sys.Fs.exists(cwd)? {
+        fail Issue { message: "create and approve the private miseblood configuration directory before global selection" }
+    }
+}
+
+priv fn check_layers(dir: str, target: bool) needs { std.sys.Fs } fails { Issue, std.sys.IoError } {
+    let listing = std.sys.Fs.list_lossless(dir)?
+    if !listing.invalid.is_empty() { fail ambiguous_global() }
+    for entry in listing.entries {
+        let name = entry.name
+        if target && name == "config.toml" { continue }
+        if name == "conf.d" || name == "miserc.toml" || name == "mise.lock" || name == ".tool-versions" ||
+            (name.ends_with(".toml") && (name.starts_with("config.") || name.starts_with("mise.") ||
+            name.starts_with(".mise."))) { fail ambiguous_global() }
+    }
+}
+
+priv fn global_guard(cwd: str, dir: std.os.Fd, pinned: str)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Issue, std.sys.IoError } {
+    if !mbl.global_approved(cwd, std.sys.Fs.stat_fd(dir)?) {
+        fail Issue { message: "review and approve the exact, user-owned miseblood configuration directory with miseblood trust DIR" }
+    }
+    check_layers(pinned, true)?
+}

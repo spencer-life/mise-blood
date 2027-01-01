@@ -1,0 +1,217 @@
+namespace mbl.tools
+
+@derive(std.Json)
+priv struct ToolInfo {
+    backend: str,
+    description: Option<str>,
+    url: Option<str>,
+    deprecated: Option<str>,
+    installed_versions: Vec<str>,
+    requested_versions: Option<Vec<str>>,
+    active_versions: Option<Vec<str>>,
+    config_source: Option<Map<str, str>>,
+    tool_options: Map<str, std.json.Value>,
+    security: Vec<Map<str, str>>,
+}
+
+// These are the offline capabilities of the pinned Linux backends, not
+// verification results. No GitHub assets, executables or plugins are queried.
+priv fn backend_features(backend: str, capabilities: str, settings: Map<str, bool>) -> Vec<Map<str, str>> {
+    let features: Vec<Map<str, str>> = []
+    let check = "checksum:sha256"
+    let raw = match backend {
+        "core:node" | "core:swift" => {
+            let key = "${backend[5..]}_gpg_verify"
+            if settings.lookup(key) ?? settings.lookup("gpg_verify") ?? true { "$check gpg" } else { check }
+        }
+        "core:python" | "core:ruby" => {
+            let key = backend[5..]
+            let compiled = settings.lookup("${key}_compile") ?? settings.lookup("all_compile") ?? false
+            let attest = settings.lookup("${key}_github_attestations") ?? settings.lookup("github_attestations") ?? true
+            if !compiled && attest { "$check github_attestations" } else { check }
+        }
+        "core:zig" => "$check minisign:RWSGOq2NVecA2UPNdBUZykf1CCb147pkmdtYxgb3Ti+JO/wCYvhbAb/U"
+        "core:bun" | "core:deno" | "core:go" => check
+        _ if backend.starts_with("packslip:") => "packslip"
+        _ => capabilities.clone()
+    }
+    for word in std.text.split_whitespace(raw) {
+        let parts = std.text.splitn(word, ":", 2)
+        let entry: Map<str, str> = Map.new()
+        entry.insert("type", parts[0].clone())
+        if parts.len() == 2 {
+            let field = match parts[0] {
+                "checksum" => "algorithm"
+                "github_attestations" => "signer_workflow"
+                "minisign" => "public_key"
+                _ => continue
+            }
+            entry.insert(field, parts[1].clone())
+        }
+        features.push(entry)
+    }
+    features
+}
+
+priv fn feature_text(security: Vec<Map<str, str>>) -> str {
+    let labels: Vec<str> = []
+    for feature in security {
+        let .Some(kind) = feature.lookup("type") else { continue }
+        if feature.lookup("algorithm") is .Some(algorithm) { labels.push("$kind ($algorithm)") }
+        else { labels.push(kind) }
+    }
+    if labels.is_empty() { "[none]" } else { std.text.join(labels, ", ") }
+}
+
+priv fn field_line(mut text: str, label: str, value: str) {
+    if !text.is_empty() { text.push("\n") }
+    if value.is_empty() { text.push("$label:") }
+    else {
+        std.text.push_pad_end(mut text, "$label:", 20, std.text.Char(32))
+        let rows = value.split("\n")
+        for i in 0..rows.len() {
+            if i > 0 {
+                text.push("\n")
+                if !rows[i].is_empty() { text.push(std.text.repeat(" ", 20)) }
+            }
+            text.push(std.text.trim_end(rows[i]))
+        }
+    }
+}
+
+priv fn show_info(info: ToolInfo, location: str) -> str {
+    let text = ""
+    field_line(mut text, "Backend", info.backend)
+    if info.description is .Some(s) { field_line(mut text, "Description", s) }
+    if info.url is .Some(s) { field_line(mut text, "URL", s) }
+    if info.deprecated is .Some(s) { field_line(mut text, "Deprecated", s) }
+    field_line(mut text, "Installed Versions", std.text.join(info.installed_versions, " "))
+    if info.active_versions is .Some(v) { field_line(mut text, "Active Version", std.text.join(v, " ")) }
+    if info.requested_versions is .Some(v) { field_line(mut text, "Requested Version", std.text.join(v, " ")) }
+    if info.config_source.is_some() { field_line(mut text, "Config Source", location) }
+    field_line(mut text, "Tool Options", options_text(info.tool_options, ","))
+    field_line(mut text, "Security", feature_text(info.security))
+    text
+}
+
+// Backend IDs can also come from a lock or an installation manifest.
+// Only a registry-shaped identifier or an ordinary scoped package is safe
+// to print. Never echo the original value in an error message.
+priv fn display_backend(backend: str) -> bool {
+    if !valid_name(backend) { return false }
+    let parts = std.text.splitn(backend, ":", 2)
+    if parts.len() != 2 || !mbl.registry.known_backend(parts[0]) { return false }
+    let package = parts[1]
+    if package.is_empty() || package.contains(":") { return false }
+    !package.contains("@") || package.starts_with("@") && package.contains("/") && !package[1..].contains("@")
+}
+
+priv fn inventory_backend(dirs: Roots, name: str) -> str needs { std.sys.Fs } {
+    if !valid_name(name) { return "" }
+    let backend = installed_backend(dirs, name)
+    if backend.is_empty() {
+        let .Some(tool) = mbl.registry.lookup(name) else { return "" }
+        backend = tool.backends.get(0) ?? return ""
+    }
+    if display_backend(backend) { backend } else { "" }
+}
+
+priv fn tool_info(r: Resolved, args: Vec<str>, context: Inspection)
+    -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let name = ""
+    let field = ""
+    let json = false
+    for i in 1..args.len() {
+        let arg = args[i]
+        if arg == "--json" || arg == "-J" {
+            json = true
+        } else if arg.starts_with("-") {
+            if !field.is_empty() && field != arg { return misuse("choose one tool field") }
+            field = arg.clone()
+        } else if !name.is_empty() { return misuse("expected a single tool name") }
+        else if !valid_name(arg) { return reject("invalid tool name") }
+        else { name = unalias(arg) }
+    }
+    if name.is_empty() { return misuse("expected tool name") }
+    let active: Vec<str> = []
+    let requested: Vec<str> = []
+    let source: Option<Map<str, str>> = .None
+    let location = "[none]"
+    let backend = inventory_backend(r.roots, name)
+    let configured = false
+    for v in r.selected {
+        if v.name != name { continue }
+        if v.version != "latest" || v.installed { active.push(v.version.clone()) }
+        requested.push(v.requested.clone())
+        if source.is_none() {
+            source = .Some(source_of(v.source, source_version(v), v.idiomatic))
+            location = display_source(v.source, source_version(v))
+            configured = std.path.is_abs(v.source)
+            if !v.backend.is_empty() && !backend.is_empty() { backend = v.backend.clone() }
+        }
+    }
+    if r.inactive.lookup(name) is .Some(req) {
+        requested = if req.excluded.is_empty() { req.versions.clone() } else { req.excluded.clone() }
+        let first = requested.get(0) ?? ""
+        location = display_source(req.source, first)
+        source = .Some(source_of(req.source, first))
+    }
+    if preferred_backend(context, name) is .Some(preferred) { backend = preferred }
+    if !display_backend(backend) { return reject("unknown or unsupported tool backend") }
+    let installed: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    if !name.contains(":") || metadata(r.roots, name).is_some() {
+        let root = "${r.roots.installs}/${folder(name)}"
+        for raw in versions(r.roots, name, true)? {
+            let version = raw.clone()
+            for v in r.selected {
+                if v.graph_pin && v.name == name && v.install_path == "$root/$raw" { version = v.version.clone() }
+            }
+            if seen.insert(version.clone()) { installed.push(version) }
+        }
+    }
+    let details = mbl.registry.details(name, backend)
+    let options = tool_options(context, name, details.defaults, mut requested, configured)
+    if options.is_none() && (field.is_empty() || field == "--tool-options") {
+        return reject("cannot safely display custom tool options")
+    }
+    // OS-excluded requests did not pass through local version resolution.
+    for value in requested {
+        if value.contains("://") || value.contains("@") && value.contains(":") && !value.starts_with("path:") {
+            return reject("cannot safely display tool request")
+        }
+    }
+    let info = ToolInfo {
+        backend: backend.clone(), description: details.description.clone(),
+        url: details.url.clone(), deprecated: details.deprecated.clone(),
+        installed_versions: installed,
+        requested_versions: if requested.is_empty() { .None } else { .Some(requested) },
+        active_versions: if source.is_none() { .None } else { .Some(active) },
+        config_source: source, tool_options: options ?? Map.new(),
+        security: backend_features(backend, details.capabilities, context.settings),
+    }
+    let output = match field {
+        "--backend" => if json { std.json.encode(backend) } else { backend }
+        "--description" => if json { std.json.encode(info.description) } else { info.description ?? "[none]" }
+        "--url" => if json { std.json.encode(info.url) } else { info.url ?? "[none]" }
+        "--config-source" => if json { std.json.encode_pretty(info.config_source) } else { location }
+        "--installed" => if json { std.json.encode_pretty(info.installed_versions) }
+            else { std.text.join(info.installed_versions, " ") }
+        "--active" => if json { std.json.encode_pretty(info.active_versions) }
+            else if info.active_versions is .Some(v) { std.text.join(v, " ") } else { "[none]" }
+        "--requested" => if json { std.json.encode_pretty(info.requested_versions) }
+            else if info.requested_versions is .Some(v) { std.text.join(v, " ") } else { "[none]" }
+        "--tool-options" => {
+            if json { std.json.encode_pretty(info.tool_options) }
+            else {
+                let text = options_text(info.tool_options, "\n")
+                if text.is_empty() { return 0 }
+                text
+            }
+        }
+        "" => if json { std.json.encode_pretty(info) } else { show_info(info, location) }
+        _ => return misuse("unsupported tool field")
+    }
+    std.sys.Stdio.write_out("$output\n")?
+    0
+}

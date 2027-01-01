@@ -1,0 +1,219 @@
+namespace mbl
+
+@derive(std.Json)
+priv struct Release {
+    version: str,
+    created_at: str,
+    @std.Json(omit_empty)
+    release_url: Option<str> = .None,
+    @std.Json(omit_empty)
+    rolling: Option<bool> = .None,
+    @std.Json(omit_empty)
+    prerelease: Option<bool> = .None,
+}
+
+// No shell, PATH search, curlrc, inherited credentials, proxies or redirects.
+// Construct the URL solely from an entry in the bundled, verified registry.
+priv fn version_command(tool: mbl.registry.Tool) -> std.sys.Command fails { Problem } {
+    let name = tool.canonical
+    let .Some(known) = mbl.registry.lookup(name) else { fail invalid("unknown public tool") }
+    if known.canonical != name { fail invalid("expected a canonical tool name") }
+    let backend = known.backends.get(0) ?? ""
+    if backend != "core:node" && backend != "core:bun" && backend != "core:deno" &&
+        backend != "core:python" && backend != "core:go" && backend != "core:zig" && !backend.starts_with("aqua:") &&
+        !backend.starts_with("github:") {
+        fail invalid("no supported public version feed for $name")
+    }
+    let cmd = std.sys.command("/usr/bin/curl")
+    cmd.args = ["-q", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "0",
+        "--fail", "--silent", "--max-time", "12", "--connect-timeout", "5",
+        "--max-filesize", "2097152", "--write-out", "\n%{http_code}",
+        "--url", "https://mise-versions.jdx.dev/data/$name.toml"]
+    cmd.cwd = "/"
+    cmd.env = .Some(["PATH=/usr/bin:/bin", "LC_ALL=C"])
+    cmd.timeout_ns = 15000000000
+    cmd
+}
+
+priv fn version_document(tool: mbl.registry.Tool) -> str
+    needs { std.sys.Process, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let cmd = version_command(tool)?
+    for path in ["/usr", "/usr/bin", cmd.program.clone()] {
+        let info = std.sys.Fs.lstat(path)?
+        if (info.mode & 0o022) != 0 || (std.sys.Fs.resolve(path) ?? "") != path ||
+            (if path == cmd.program { !(info.kind is .File) } else { !(info.kind is .Dir) }) {
+            fail invalid("untrusted system curl installation")
+        }
+    }
+    let result = std.sys.Process.run(cmd) ?? fail invalid("cannot read the public mise versions host")
+    if result.timed_out || result.stdout.len() > 2097156 || !result.stdout.ends_with("\n200") {
+        fail invalid("invalid version host response")
+    }
+    result.stdout[0..result.stdout.len() - 4].clone()
+}
+
+// Version labels are data, never path fragments, terminal escapes or arguments.
+priv fn release_label(value: str) -> bool {
+    if value.is_empty() || value.len() > 128 || !std.text.is_ascii_alnum(value.byte(0)) || value.contains("..") { return false }
+    for i in 1..value.len() {
+        let b = value.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '.' && b != '-' && b != '+' && b != '_' { return false }
+    }
+    true
+}
+
+priv fn parse_releases(body: str, before: i64, include_pre: bool) -> Vec<Release> fails { Problem } {
+    if body.len() > 2097152 { fail invalid("version metadata too large") }
+    let doc = toml.parse(body) ?? fail invalid("invalid version host TOML")
+    let .Some(.Table(items)) = doc.get("versions") else { fail invalid("missing version table") }
+    let releases: Vec<Release> = []
+    for item in items {
+        if !release_label(item.key) { fail invalid("invalid remote version") }
+        let .Some(.DateTime { raw, kind: .OffsetDateTime }) = item.value.get("created_at") else {
+            fail invalid("missing release date")
+        }
+        let created = std.time.parse_rfc3339(raw) ?? fail invalid("invalid release date")
+        if created.ns >= before { continue }
+        for key in ["prerelease", "rolling"] {
+            if item.value.get(key).is_some() && item.value.get_bool(key).is_none() {
+                fail invalid("invalid release flag")
+            }
+        }
+        let prerelease = item.value.get_bool("prerelease")
+        let full = std.text.strip_prefix(item.key, "v") ?? item.key.clone()
+        let parsed = (try semver.Version.parse(full)).ok()
+        if !include_pre {
+            if prerelease ?? false { continue }
+            if parsed is .Some(v) && v.is_prerelease() { continue }
+        }
+        let release_url = item.value.get_str("release_url")
+        if release_url is .Some(url) && (!url.starts_with("https://") || url.contains("@") ||
+            url.contains("\n") || url.contains("\r") || url.contains("\0")) {
+            fail invalid("invalid release URL")
+        }
+        releases.push(Release {
+            version: item.key.clone(), created_at: std.time.format_rfc3339(created),
+            release_url, rolling: if item.value.get_bool("rolling") ?? false { .Some(true) } else { .None }, prerelease,
+        })
+    }
+    releases
+}
+
+priv fn newest(releases: Vec<Release>, prefix: str, order: str, include_pre: bool = false) -> Option<str> {
+    let requested = std.text.strip_prefix(prefix, "v") ?? prefix.clone()
+    let latest: Option<semver.Version> = .None
+    let best: Option<str> = .None
+    for item in releases {
+        if (item.rolling ?? false) || (!include_pre && (item.prerelease ?? false)) { continue }
+        let version = std.text.strip_prefix(item.version, "v") ?? item.version.clone()
+        if !requested.is_empty() && requested != "latest" && requested != "*" &&
+            version != requested && !version.starts_with("$requested.") { continue }
+        let parsed = semver.Version.parse(version) ?? continue
+        if !include_pre && parsed.is_prerelease() { continue }
+        if order == "semver" && latest is .Some(prev) &&
+            semver.Version.cmp_precedence(parsed, prev) is .Less { continue }
+        latest = .Some(parsed)
+        best = .Some(item.version.clone())
+    }
+    best
+}
+
+priv fn list_releases(p: Project, tool: mbl.registry.Tool, offline: bool, age: str, prerelease: bool, direct: bool)
+    -> Vec<Release> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { Problem, std.sys.IoError } {
+    let policy = release_policy(p, tool.canonical, offline)?
+    let limit = if age.is_empty() { policy.age } else { age.clone() }
+    let cutoff = release_cutoff(limit, std.sys.Clock.wall().ns)?
+    if policy.offline { return [] }
+    if direct || !policy.mirror { fail invalid("public versions host disabled or source overridden") }
+    parse_releases(version_document(tool)?, cutoff, policy.prerelease || prerelease)?
+}
+
+priv fn latest_release(p: Project, name: str, prefix: str, offline: bool = false) -> Option<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let .Some(tool) = mbl.registry.lookup(name) else { fail invalid("unknown public tool") }
+    newest(list_releases(p, tool, offline, "", false, false)?, prefix, tool.order)
+}
+
+priv fn release_usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: miseblood latest [-i] TOOL[@PREFIX] or ls-remote TOOL[@PREFIX] [-J]")
+    2
+}
+
+priv fn release_query(p: Project, cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.os.Libc }
+    fails { Problem, std.sys.IoError } {
+    let latest = cli.verb == "latest"
+    let installed = false
+    let json = false
+    let direct = false
+    let prerelease = false
+    let offline = cli.offline
+    let age = ""
+    let args: Vec<str> = []
+    let i: u64 = 0
+    while i < cli.rest.len() {
+        let arg = cli.rest[i]
+        match arg {
+            "-i" | "--installed" if latest => installed = true
+            "--json" | "-J" if !latest => json = true
+            "--prerelease" if !latest => prerelease = true
+            "--no-versions-host" if !latest => direct = true
+            "--offline" => offline = true
+            "--minimum-release-age" | "--before" => {
+                i += 1
+                age = cli.rest.get(i) ?? return release_usage()
+                if age.is_empty() { return release_usage() }
+            }
+            _ if arg.starts_with("--minimum-release-age=") || arg.starts_with("--before=") => {
+                age = std.text.splitn(arg, "=", 2)[1].clone()
+                if age.is_empty() { return release_usage() }
+            }
+            _ if arg.starts_with("-") => return release_usage()
+            _ => args.push(arg.clone())
+        }
+        i += 1
+    }
+    if args.is_empty() || args.len() > 2 || (installed && !age.is_empty()) { return release_usage() }
+    let .Some((name, prefix)) = mbl.tools.release_request(args[0], args.get(1) ?? "") else {
+        fail invalid("invalid tool or version request")
+    }
+    let tool = mbl.registry.lookup(name)
+    if tool.is_none() && !name.contains(":") { fail invalid("tool not found in registry") }
+    if installed {
+        let policy = release_policy(p, name, true)?
+        if mbl.tools.latest_installed(name, prefix, policy.prerelease)? is .Some(found) { output("$found\n")? }
+        return 0
+    }
+    let versions: Vec<Release> = []
+    if tool is .Some(entry) {
+        if latest && age.is_empty() {
+            if latest_release(p, name, prefix, offline)? is .Some(found) { output("$found\n")? }
+            return 0
+        }
+        versions = list_releases(p, entry, offline, age, prerelease, direct)?
+        if latest {
+            if newest(versions, prefix, entry.order) is .Some(found) { output("$found\n")? }
+            return 0
+        }
+    } else if !release_policy(p, name, offline)?.offline {
+        fail invalid("only public registry names can use the versions host")
+    }
+    let selected = versions.filter { release => release.version.starts_with(prefix) }
+    if tool is .Some(entry) && entry.order == "semver" {
+        selected.sort_by { a, b =>
+            let left = (try semver.Version.parse(std.text.strip_prefix(a.version, "v") ?? a.version.clone())).ok()
+            let right = (try semver.Version.parse(std.text.strip_prefix(b.version, "v") ?? b.version.clone())).ok()
+            if left is .Some(x) {
+                if right is .Some(y) { semver.Version.cmp_precedence(x, y) } else { .Greater }
+            } else if right.is_some() { .Less } else { .Equal }
+        }
+    }
+    if json { output("${std.json.encode(selected)}\n")? }
+    else {
+        let text = ""
+        for item in selected { text.push("${item.version}\n") }
+        output(text)?
+    }
+    0
+}

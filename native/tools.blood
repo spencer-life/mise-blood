@@ -1,0 +1,291 @@
+namespace mbl.tools
+
+// One request per tool, in configuration order. A nearer file replaces the
+// entire version list. CLI requests take precedence over environment overrides.
+pub struct Request {
+    pub source: str,
+    pub root: str = "",
+    pub lock_owner: str = "",
+    pub versions: Vec<str>,
+    pub cli: bool = false,
+    pub excluded: Vec<str> = [],
+}
+
+// A version file may borrow the nearest mise config's lock, or have no
+// lock owner. The source still names the file containing the request.
+pub struct VersionFile {
+    pub owner: str = "",
+    pub use_lock: bool = true,
+    pub limit: u64 = 1000,
+}
+
+pub struct Catalog {
+    pub version_files: Map<str, VersionFile> = Map.new(),
+    pub cwd: str = "",
+    pub requests: Map<str, Request> = Map.new(),
+    pub unsupported: Vec<str> = [],
+    pub disabled: Vec<str> = [],
+    pub identity: bool = false,
+    pub management_unsupported: bool = false,
+    pub trusted_lock_roots: Vec<str> = [],
+    pub other_grants: Vec<mbl.Grant> = [],
+    pub locked_roots: Vec<str> = [],
+    pub locked: bool = false,
+    pub require_lock: bool = false,
+    pub use_lockfile: bool = true,
+    pub installing: bool = false,
+}
+
+pub struct Version {
+    pub name: str,
+    pub version: str,
+    pub original: str = "",
+    pub idiomatic: bool = false,
+    pub requested: str = "",
+    pub source: str = "",
+    pub backend: str = "",
+    pub install_path: str,
+    pub installed: bool,
+    pub bins: Vec<str> = [],
+    pub linked: bool = false,
+    pub graph_pin: bool = false,
+    pub release: Option<Release> = .None,
+    pub may_fetch: bool = false,
+}
+
+pub struct Roots {
+    pub trusted: Vec<str> = [],
+    pub other_grants: Vec<mbl.Grant> = [],
+    pub tilde_home: str = "",
+    pub installs: str = "",
+    pub state: str = "",
+    pub cache: str = "",
+}
+
+pub struct Resolved {
+    pub runtime_env: Map<str, str> = Map.new(),
+    pub paths: Vec<str> = [],
+    pub missing: Vec<str> = [],
+    pub unsupported: Vec<str> = [],
+    pub selected: Vec<Version> = [],
+    pub roots: Roots = Roots {},
+    pub inactive: Map<str, Request> = Map.new(),
+    pub strict: Map<str, Vec<Pin>> = Map.new(),
+}
+
+priv fn unalias(name: str) -> str {
+    let key = std.text.strip_prefix(name, "core:") ?? name.clone()
+    match key {
+        "nodejs" => "node",
+        "golang" => "go",
+        "dotnet-core" => "dotnet",
+        _ => key,
+    }
+}
+
+// The environment replaces the configured list. Normalize it the same
+// way as tool requests before resolving, displaying or installing a tool.
+pub fn disabled_names(configured: Vec<str>) -> Vec<str> needs { std.sys.Env } {
+    let .Some(value) = std.sys.Env.var_non_empty("MISE_DISABLE_TOOLS") else {
+        return configured.map { name => unalias(name.trim()) }
+    }
+    value.split(",").map { name => unalias(name.trim()) }
+}
+
+// Never interpret a backend URL, embedded options, control bytes, or a
+// filesystem path as an install directory. Use an explicit path: request.
+priv fn valid_name(name: str) -> bool {
+    if name.is_empty() || name.contains("..") || name.contains("//") || name.contains(":/") { return false }
+    if !std.text.is_ascii_alnum(name.byte(0)) { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != ':' &&
+            b != '.' && b != '/' && b != '@' && b != '+' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn valid_version(v: str) -> bool {
+    if v.is_empty() || v.starts_with(".") || v.contains("/") || v.contains("\\") || v.contains(":") { return false }
+    for i in 0..v.len() {
+        let b = v.byte(i)
+        if b < 32 || b == 127 { return false }
+    }
+    true
+}
+
+// Match mise's legacy directory labels (e.g. aqua:BurntSushi/ripgrep).
+priv fn folder(name: str) -> str {
+    let buf = std.bytes.Bytes.new()
+    let dash = false
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) {
+            dash = true
+            continue
+        }
+        if std.text.is_ascii_upper(b) && i > 0 {
+            let last = name.byte(i - 1)
+            let lower_next = i + 1 < name.len() && std.text.is_ascii_lower(name.byte(i + 1))
+            if std.text.is_ascii_lower(last) || (std.text.is_ascii_upper(last) && lower_next) { dash = true }
+        }
+        if dash && !buf.is_empty() { buf.push_byte('-') }
+        dash = false
+        buf.push_byte(std.text.ascii_lower(b))
+    }
+    buf.to_str() ?? ""
+}
+
+priv fn spec_from(v: toml.Value) -> str {
+    if v is .Str(s) { return s.clone() }
+    if v.get_str("version") is .Some(s) { return s }
+    if v.get_str("prefix") is .Some(s) { return "prefix:$s" }
+    if v.get_str("path") is .Some(s) { return "path:$s" }
+    ""
+}
+
+priv fn valid_request_shape(item: toml.Value) -> bool {
+    if item is .Str(_) { return true }
+    if !(item is .Table(_)) { return false }
+    let selectors: u64 = 0
+    for field in ["version", "prefix", "path"] {
+        if item.get(field).is_none() { continue }
+        if item.get_str(field).is_none() { return false }
+        selectors += 1
+    }
+    if selectors != 1 { return false }
+    let .Some(os) = item.get("os") else { return true }
+    if os is .Str(_) { return true }
+    let .Array(entries) = os else { return false }
+    for value in entries { if !(value is .Str(_)) { return false } }
+    true
+}
+
+priv fn include_version(v: toml.Value) -> bool {
+    if v.get_str("os") is .Some(name) { return name == "linux" }
+    let .Some(os) = v.get_array("os") else { return true }
+    for item in os {
+        if item is .Str(s) {
+            if s == "linux" { return true }
+        }
+    }
+    false
+}
+
+pub fn load(mut c: Catalog, doc: toml.Value, source: str, root: str = "") {
+    if !local_config(doc) { c.management_unsupported = true }
+    for key in ["include", "tool_alias", "wrappers"] {
+        if doc.get(key).is_some() { c.unsupported.push("unsupported tool configuration: $key") }
+    }
+    if doc.get_table("tool_config") is .Some(config) {
+        if config.get("locked").is_some() && config.get_bool("locked").is_none() {
+            c.unsupported.push("invalid tool_config.locked setting")
+        }
+        if config.get_bool("locked") ?? false { c.locked_roots.push(lock_scope(source)) }
+    }
+    if doc.get_table("settings") is .Some(settings) {
+        if settings.get_bool("locked") is .Some(locked) { c.locked = locked }
+        else if settings.get("locked").is_some() { c.unsupported.push("invalid locked setting") }
+        if settings.get("disable_tools").is_some() && settings.get_array("disable_tools").is_none() {
+            c.unsupported.push("unsupported disable_tools setting")
+        }
+        if settings.get("lockfile").is_some() {
+            if settings.get_bool("lockfile") is .Some(enable) { c.use_lockfile = enable }
+            else { c.unsupported.push("invalid lockfile setting") }
+        }
+        if settings.get_str("install_layout") is .Some(layout) { c.identity = layout == "identity" }
+        if settings.get_array("disable_tools") is .Some(disabled) {
+            c.disabled.clear()
+            for item in disabled {
+                if item is .Str(name) { c.disabled.push(unalias(name.trim())) }
+                else { c.unsupported.push("expected a tool name in disable_tools") }
+            }
+        }
+    }
+    let .Some(table) = doc.get("tools") else { return }
+    let .Table(entries) = table else {
+        c.unsupported.push("expected a [tools] table in $source")
+        return
+    }
+    let layer: Map<str, Request> = Map.new()
+    for entry in entries {
+        let key = unalias(entry.key)
+        if !valid_name(key) {
+            if entry.value is .Str(_) && pipx_repository(entry.key) {
+                c.management_unsupported = true
+                layer.insert(key, Request { source: source.clone(), root: root.clone(), versions: [spec_from(entry.value)] })
+                continue
+            }
+            c.unsupported.push("unsupported tool name in $source")
+            continue
+        }
+        let versions: Vec<str> = []
+        let excluded: Vec<str> = []
+        if entry.value is .Array(items) {
+            for item in items {
+                if !valid_request_shape(item) { c.unsupported.push("invalid tool selectors for $key") }
+                if !local_spec(item) { c.management_unsupported = true }
+                if include_version(item) { versions.push(spec_from(item)) }
+                else { excluded.push(spec_from(item)) }
+            }
+        } else if !valid_request_shape(entry.value) {
+            c.unsupported.push("invalid tool selectors for $key")
+        } else if include_version(entry.value) {
+            if !local_spec(entry.value) { c.management_unsupported = true }
+            versions.push(spec_from(entry.value))
+        } else {
+            excluded.push(spec_from(entry.value))
+        }
+        layer.insert(key, Request { source: source.clone(), root: root.clone(), versions, excluded })
+    }
+    merge(mut c, move layer)
+}
+
+// Nearer files go first on PATH, even when the tool was declared in a
+// previous layer. A later layer replaces the whole list for a matching key.
+priv fn merge(mut c: Catalog, move layer: Map<str, Request>) {
+    let old = std.mem.replace(mut c.requests, Map.new())
+    c.requests = Map.union_with(move layer, move old) { move nearer, move _older => nearer }
+}
+
+pub fn asdf(mut c: Catalog, text: str, source: str) {
+    let layer: Map<str, Request> = Map.new()
+    for line in text.lines() {
+        let clean = std.text.splitn(line, "#", 2)
+        let fields = std.text.split_whitespace(clean[0])
+        if fields.is_empty() { continue }
+        let key = unalias(fields[0])
+        if !valid_name(key) || fields.len() < 2 {
+            c.unsupported.push("invalid version request in $source")
+            continue
+        }
+        layer.insert(key, Request { source: source.clone(), versions: fields.slice(1, fields.len()) })
+    }
+    merge(mut c, move layer)
+}
+
+// The first @ in npm:@scope/pkg is part of the name.
+priv fn split_spec(spec: str) -> (str, str) {
+    if spec.contains("@path:") {
+        let pair = std.text.splitn(spec, "@path:", 2)
+        return (unalias(pair[0]), "path:${pair[1]}")
+    }
+    let pair = std.text.rsplit_once(spec, "@") catch { NotFound => return (unalias(spec), "") }
+    if pair.before.ends_with(":") { return (unalias(spec), "") }
+    (unalias(pair.before), pair.after)
+}
+
+pub fn set_request(mut c: Catalog, spec: str, explicit_owner: str = "") -> bool {
+    let (name, version) = split_spec(spec)
+    if !valid_name(name) || spec.ends_with("@") { return false }
+    if version.is_empty() && c.requests.contains(name) { return true }
+    let named = !version.is_empty()
+    let requested = if named { version } else { "latest" }
+    let source = if c.requests.get_view(name) is .Some(prior) {
+        if prior.lock_owner.is_empty() { prior.source.clone() } else { prior.lock_owner.clone() }
+    } else if named { explicit_owner.clone() } else { "" }
+    c.requests.insert(name, Request { source: "", lock_owner: source, versions: [requested], cli: true })
+    true
+}

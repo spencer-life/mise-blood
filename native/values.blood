@@ -1,0 +1,72 @@
+namespace mbl
+
+@derive(std.Json)
+priv struct ValueSource {
+    value: str,
+    source: str,
+}
+
+priv fn value_rows(values: Map<str, ValueSource>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let keys: u64 = 0
+    let width: u64 = 0
+    for name in values.keys_view() {
+        let .Some(entry) = values.get_view(name) else { continue }
+        keys = std.num.max(keys, name.len())
+        width = std.num.max(width, entry.value.len())
+    }
+    for name in values.keys_view() {
+        let .Some(entry) = values.get_view(name) else { continue }
+        let space = std.text.repeat(" ", width - entry.value.len() + 1)
+        output("${pad(name, keys)}${entry.value}$space${entry.source}\n")?
+    }
+}
+
+priv fn read_values(p: Project, cli: Cli) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let vars = cli.verb == "vars"
+    let field = if vars { "vars" } else { "env" }
+    let names: Vec<str> = []
+    let json = false
+    let extended = false
+    for i in 0..cli.rest.len() {
+        let s = cli.rest[i]
+        if vars && i == 0 && (s == "ls" || s == "list") { continue }
+        if vars && s == "--json" { json = true }
+        else if vars && s == "--json-extended" { extended = true }
+        else if s.starts_with("-") || s.contains("=") || (vars && (s == "prompt" || s == "unset")) {
+            fail unsupported("${cli.verb} option or write operation")
+        } else { names.push(s.clone()) }
+    }
+    if (json || extended) && !names.is_empty() { fail invalid("JSON output lists all variables") }
+    if !vars && cli.no_env { fail invalid("environment loading is disabled") }
+    let resolved = project_env(p)?
+    let values: Map<str, ValueSource> = Map.new()
+    for layer in p.files {
+        let .Some(doc) = layer.doc.get_table(field) else { continue }
+        let .Table(entries) = doc else { continue }
+        for e in entries {
+            if !vars && (e.key == "_" || e.key == "mise") { continue }
+            let value = if vars { resolved.vars.lookup(e.key) ?? continue }
+                else if names.is_empty() { resolved.set.lookup(e.key) ?? continue }
+                else if e.value is .Bool(false) {
+                    let _ = values.remove(e.key)
+                    continue
+                }
+                else { scalar(e.value)? }
+            values.insert(e.key.clone(), ValueSource { value, source: layer.source.clone() })
+        }
+    }
+    if !names.is_empty() {
+        let text = ""
+        for name in names {
+            let .Some(entry) = values.get_view(name) else { fail invalid("unknown $field variable: $name") }
+            text.push("${entry.value}\n")
+        }
+        output(text)?
+    } else if json {
+        output(std.json.encode_pretty(resolved.vars))?
+        output("\n")?
+    } else if extended {
+        output(std.json.encode_pretty(values))?
+        output("\n")?
+    } else { value_rows(values)? }
+}

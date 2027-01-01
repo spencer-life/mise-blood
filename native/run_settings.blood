@@ -1,0 +1,112 @@
+namespace mbl
+
+// Read task-only settings before expanding the first call. The modern and
+// legacy skip lists are separate settings in mise. The effective list is
+// their union after environment overrides have been applied to the modern one.
+priv struct RunSettings {
+    skip: Vec<str> = [],
+    legacy_skip: Vec<str> = [],
+    skip_deps: bool = false,
+    legacy_skip_deps: bool = false,
+    timeout: str = "",
+    legacy_timeout: str = "",
+    quiet: bool = false,
+    equal_mtime: bool = false,
+    hash_sources: bool = false,
+    history: bool = true,
+    history_limit: i64 = 20,
+}
+
+priv fn run_setting_bool(doc: toml.Value, key: str, previous: bool) -> bool fails { Problem } {
+    if doc.get(key).is_none() { return previous }
+    doc.get_bool(key) ?? fail invalid("expected a boolean for task setting $key")
+}
+
+priv fn skip_setting(doc: toml.Value, key: str) -> Vec<str> fails { Problem } {
+    let .Some(.Array(items)) = doc.get(key) else { fail invalid("expected a list for $key") }
+    let out: Vec<str> = []
+    for item in items {
+        let .Str(name) = item else { fail invalid("expected a task name in $key") }
+        out.push(name.clone())
+    }
+    out
+}
+
+priv fn load_run_settings(mut cfg: RunSettings, layers: Vec<Layer>) fails { Problem } {
+    for layer in layers {
+        let .Some(doc) = layer.doc.get_table("settings") else { continue }
+        if doc.get("task_skip").is_some() { cfg.legacy_skip = skip_setting(doc, "task_skip")? }
+        cfg.legacy_skip_deps = run_setting_bool(doc, "task_skip_depends", cfg.legacy_skip_deps)?
+        if doc.get("task_timeout").is_some() {
+            cfg.legacy_timeout = doc.get_str("task_timeout") ?? fail invalid("expected text for task_timeout")
+        }
+        if doc.get("task").is_none() { continue }
+        let task = doc.get_table("task") ?? fail invalid("expected a settings.task table")
+        if task.get("skip").is_some() { cfg.skip = skip_setting(task, "skip")? }
+        cfg.skip_deps = run_setting_bool(task, "skip_depends", cfg.skip_deps)?
+        cfg.quiet = run_setting_bool(task, "quiet", cfg.quiet)?
+        cfg.history = run_setting_bool(task, "history", cfg.history)?
+        if task.get("history_limit").is_some() {
+            cfg.history_limit = task.get_int("history_limit") ?? fail invalid("expected an integer for task.history_limit")
+        }
+        cfg.equal_mtime = run_setting_bool(task, "source_freshness_equal_mtime_is_fresh", cfg.equal_mtime)?
+        cfg.hash_sources = run_setting_bool(task, "source_freshness_hash_contents", cfg.hash_sources)?
+        if task.get("timeout").is_some() {
+            cfg.timeout = task.get_str("timeout") ?? fail invalid("expected text for task.timeout")
+        }
+    }
+}
+
+priv fn run_settings(p: Project, cli: Cli) -> RunSettings needs { std.sys.Env } fails { Problem } {
+    let cfg = RunSettings {}
+    load_run_settings(mut cfg, settings_layers(p))?
+    if std.sys.Env.var_bytes("MISE_TASK_HISTORY") is .Some(bytes) && !bytes.is_empty() {
+        let raw = bytes.into_str() ?? fail invalid("invalid encoding for MISE_TASK_HISTORY")
+        cfg.history = match std.text.ascii_lower_str(raw.trim()) {
+            "true" | "1" | "yes" => true
+            "false" | "0" | "no" => false
+            _ => fail invalid("invalid value for MISE_TASK_HISTORY")
+        }
+    }
+    if std.sys.Env.var_bytes("MISE_TASK_HISTORY_LIMIT") is .Some(bytes) && !bytes.is_empty() {
+        let raw = bytes.into_str() ?? fail invalid("invalid encoding for MISE_TASK_HISTORY_LIMIT")
+        cfg.history_limit = std.num.parse_i64(raw.trim()) ?? fail invalid("invalid value for MISE_TASK_HISTORY_LIMIT")
+    }
+    if std.sys.Env.var("MISE_TASK_SKIP") is .Some(raw) {
+        cfg.skip.clear()
+        for item in raw.split(",") {
+            let name = item.trim()
+            if !name.is_empty() { cfg.skip.push(name.clone()) }
+        }
+    }
+    for name in cfg.legacy_skip { cfg.skip.push(name.clone()) }
+    if std.sys.Env.var("MISE_TASK_SKIP_DEPENDS").is_some() { cfg.skip_deps = flag_env("MISE_TASK_SKIP_DEPENDS")? }
+    if std.sys.Env.var("MISE_TASK_QUIET").is_some() { cfg.quiet = flag_env("MISE_TASK_QUIET")? }
+    if std.sys.Env.var("MISE_TASK_SOURCE_FRESHNESS_EQUAL_MTIME_IS_FRESH").is_some() {
+        cfg.equal_mtime = flag_env("MISE_TASK_SOURCE_FRESHNESS_EQUAL_MTIME_IS_FRESH")?
+    }
+    if std.sys.Env.var("MISE_TASK_SOURCE_FRESHNESS_HASH_CONTENTS").is_some() {
+        cfg.hash_sources = flag_env("MISE_TASK_SOURCE_FRESHNESS_HASH_CONTENTS")?
+    }
+    cfg.skip_deps = cli.skip_deps || cfg.skip_deps || cfg.legacy_skip_deps
+    cfg.quiet = cli.quiet || cfg.quiet
+    if std.sys.Env.var("MISE_TASK_TIMEOUT") is .Some(value) { cfg.timeout = value }
+    if !cfg.legacy_timeout.is_empty() { cfg.timeout = cfg.legacy_timeout.clone() }
+    if cli.timeout is .Some(value) { cfg.timeout = value.clone() }
+    cfg
+}
+
+test "task skip combines canonical names with legacy and respects environment precedence" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("MISE_TASK_SKIP", "test, lint")
+        std.sys.Env.Test.set("MISE_TASK_SKIP_DEPENDS", "false")
+        std.sys.Env.Test.set("MISE_TASK_TIMEOUT", "8s")
+        let p = Project { cwd: "/work", config_dir: "/etc/mise" }
+        let doc = toml.parse("[settings]\ntask_skip=['fmt']\n[settings.task]\nskip=['other']\nskip_depends=true\ntimeout='1s'")?
+        p.unfiltered.push(Layer { root: "/work", source: "/work/mise.toml", global: true, doc })
+        let cfg = run_settings(p, Cli {})?
+        assert cfg.skip == ["test", "lint", "fmt"] && !cfg.skip_deps && cfg.timeout == "8s"
+        let explicit = run_settings(p, options(["run", "--timeout=2m", "--skip-deps", "hello"])?)?
+        assert explicit.skip_deps && explicit.timeout == "2m"
+    }
+}

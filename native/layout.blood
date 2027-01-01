@@ -1,0 +1,63 @@
+namespace mbl.layout
+
+// Look up one setting without rewriting the environment visible to children.
+// An explicit Blood path always wins, including in compatibility mode.
+pub fn shared() -> bool needs { std.sys.Env } {
+    std.sys.Env.var("MISEBLOOD_USE_MISE_DIRS") == .Some("1")
+}
+
+pub fn namespace_dir() -> str needs { std.sys.Env } {
+    if shared() { "mise" } else { "miseblood" }
+}
+
+pub fn key(original: str) -> str needs { std.sys.Env } {
+    let suffix = std.text.strip_prefix(original, "MISE_") ?? return original.clone()
+    let name = "MISEBLOOD_$suffix"
+    if shared() && std.sys.Env.var_bytes(name).is_none() { return original.clone() }
+    name
+}
+
+pub fn value(original: str) -> Option<str> needs { std.sys.Env } {
+    std.sys.Env.var_non_empty(key(original))
+}
+
+pub fn config_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let base = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config"
+    value("MISE_CONFIG_DIR") ?? std.path.join(base, namespace_dir())
+}
+
+pub fn data_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.home_dir() ?? ""
+    let base = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "$home/.local/share"
+    value("MISE_DATA_DIR") ?? std.path.join(base, namespace_dir())
+}
+
+pub fn state_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.home_dir() ?? ""
+    let base = std.sys.state_dir() ?? "$home/.local/state"
+    value("MISE_STATE_DIR") ?? std.path.join(base, namespace_dir())
+}
+
+pub fn cache_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.home_dir() ?? ""
+    let base = std.sys.cache_dir() ?? "$home/.cache"
+    value("MISE_CACHE_DIR") ?? std.path.join(base, namespace_dir())
+}
+
+test "native roots, explicit compatibility and native path precedence" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/fixture")
+        std.sys.Env.Test.set("MISE_DATA_DIR", "/other/data")
+        assert config_dir() == "/fixture/.config/miseblood"
+        assert data_dir() == "/fixture/.local/share/miseblood"
+        assert cache_dir() == "/fixture/.cache/miseblood"
+        assert state_dir() == "/fixture/.local/state/miseblood"
+        std.sys.Env.Test.set("MISEBLOOD_USE_MISE_DIRS", "1")
+        assert data_dir() == "/other/data"
+        assert config_dir() == "/fixture/.config/mise"
+        std.sys.Env.Test.set("MISEBLOOD_DATA_DIR", "/project/data")
+        assert data_dir() == "/project/data"
+        assert std.sys.Env.var("MISE_DATA_DIR") == .Some("/other/data")
+    }
+}

@@ -1,0 +1,217 @@
+namespace mbl.tools
+
+priv const RECOVERY: str = ".miseblood-removed"
+
+priv struct Removal {
+    name: str,
+    backend: str,
+    program: str,
+    folder: str,
+    version: str,
+    dry: bool,
+}
+
+// Never route removal through fuzzy version lookup or environment selection.
+// Python can have dependent wheel launchers with absolute interpreter paths.
+priv fn removal_request(args: Vec<str>) -> Option<Removal> {
+    if args.is_empty() || args.len() > 2 { return .None }
+    let dry = args.len() == 2
+    let index: u64 = 0
+    if dry {
+        if args[0] == "--dry-run" || args[0] == "-n" { index = 1 }
+        else if args[1] != "--dry-run" && args[1] != "-n" { return .None }
+    }
+    let spec = args[index]
+    let (name, version) = split_spec(spec)
+    let dir = folder(name)
+    if !stable_triple(version) || !asset_label(dir) || !valid_name(name) || spec != "$name@$version" { return .None }
+    let backend = guess_backend(name)
+    let program = name.clone()
+    let standalone: Vec<str> = ["node", "go", "bun", "deno"]
+    if !standalone.contains(name) {
+        let repo = std.text.strip_prefix(backend, "aqua:") ?? std.text.strip_prefix(backend, "github:") ?? return .None
+        let parts = repo.split("/")
+        if parts.len() != 2 || !asset_label(parts[0]) || !asset_label(parts[1]) ||
+            (name != backend && name != parts[1]) { return .None }
+        program = parts[1].clone()
+    }
+    .Some(Removal { name, backend, program, folder: dir, version, dry })
+}
+
+priv fn removal_roots(dirs: Roots, data: str, sources: Vec<str>) -> bool needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    if !mbl.separate_stores(data, true, sources) { return false }
+    for (key, path) in [("MISEBLOOD_DATA_DIR", data.clone()), ("MISEBLOOD_CACHE_DIR", dirs.cache.clone()),
+        ("MISEBLOOD_STATE_DIR", dirs.state.clone())] {
+        if std.sys.Env.var_bytes(key).is_some() && std.sys.Env.var_non_empty(key) != .Some(path.clone()) { return false }
+        if !canonical(path) { return false }
+        let dir = mbl.store_directory(path, false) ?? return false
+        defer std.os.DirFd.close_quiet(move dir)
+        if (try owned_dir(dir)).is_err() { return false }
+    }
+    true
+}
+
+priv fn removal_allowed(c: Catalog, request: Removal) -> bool needs { std.sys.Env } {
+    if !std.os.linux() || c.identity || c.management_unsupported || !c.unsupported.is_empty() ||
+        disabled_names(c.disabled).contains(request.name) ||
+        (std.sys.Env.var("MISE_INSTALL_LAYOUT") ?? "legacy") != "legacy" { return false }
+    for key in ["MISE_FORCE", "MISEBLOOD_USE_MISE_DIRS"] {
+        if std.sys.Env.var_bytes(key).is_some() && std.sys.Env.var(key) != .Some("0") { return false }
+    }
+    if std.sys.Env.var_bytes(override_key(request.folder)).is_some() { return false }
+    for (key, _) in std.sys.Env.vars() {
+        if override_tool(key) is .Some(name) && folder(name) == request.folder { return false }
+    }
+    true
+}
+
+priv fn owned_regular(parent: std.os.DirFd, name: str, program: bool) -> std.os.Fd
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let raw = parent.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    let info = std.sys.stat_meta(raw)
+    if !(info.kind is .File) || info.nlink != 1 || info.file_id().is_none() || (info.mode & 0o7022) != 0 ||
+        std.os.current_euid() != .Some(std.sys.stat_uid(raw)) { fail std.os.Errno { code: std.os.EPERM } }
+    if program {
+        if (info.mode & 0o100) == 0 { fail bad_archive() }
+    } else if (info.mode & 0o111) != 0 || info.len > 4096 { fail bad_archive() }
+    let fd = parent.open_at_bytes(name, std.sys.open_flags(.ReadNonBlockNoFollow), 0)?
+    errdefer std.os.close_quiet(move fd)
+    if std.sys.stat_meta(fd.fstat()?).file_id() != info.file_id() { fail bad_archive() }
+    fd
+}
+
+// The marker identifies a native install. It cannot authenticate a tree
+// subsequently modified by its owner, so keep the entire slot recoverable.
+priv fn removal_receipt(slot: std.os.DirFd, request: Removal)
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let fd = owned_regular(slot, ".miseblood.toml", false)?
+    defer std.os.close_quiet(move fd)
+    let data = std.sys.Fs.read_regular_bounded_fd(fd, 4096) ?? fail bad_archive()
+    let meta = toml.parse(data.to_str() ?? fail bad_archive()) ?? fail bad_archive()
+    if !only_fields(meta, ["short", "full", "version", "sha256"]) ||
+        (meta.get_str("short") ?? "") != request.name || (meta.get_str("full") ?? "") != request.backend ||
+        (meta.get_str("version") ?? "") != request.version || !valid_sha256(meta.get_str("sha256") ?? "") {
+        fail bad_archive()
+    }
+    let bin = slot.open_dir_at_nofollow("bin")?
+    defer std.os.DirFd.close_quiet(move bin)
+    owned_dir(bin)?
+    let programs: Vec<str> = [request.program.clone()]
+    if request.name == "go" { programs.push("gofmt") }
+    if request.program == "uv" { programs.push("uvx") }
+    for program in programs {
+        let exe = owned_regular(bin, program, true)?
+        defer std.os.close_quiet(move exe)
+        let header = Vec.filled<u8>(64, 0)
+        let size = std.os.read(exe, mut header.items.slice_mut(0, 64))?
+        if !program_format(header.slice(0, size)) { fail bad_archive() }
+    }
+}
+
+priv fn check_removal(dirs: Roots, request: Removal, parent: std.os.DirFd, slot: std.os.DirFd)
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let path = "${dirs.installs}/${request.folder}/${request.version}"
+    let state = "${dirs.state}/incomplete-installs/${request.folder}"
+    let cache = "${dirs.cache}/${request.folder}"
+    for dir in ["${dirs.state}/incomplete-installs", state.clone(), "$state/${request.version}",
+        cache.clone(), "$cache/${request.version}", "${dirs.cache}/lockfiles"] {
+        if !absent(dir) && !canonical(dir) { fail bad_archive() }
+    }
+    if !canonical(path) || !absent("${dirs.installs}/.mise") || !absent("${dirs.installs}/.mise-installs.toml") ||
+        !absent("$path/.mise-uv") || !absent("$path/.mise-bins") || !clean_slot(dirs, request.folder, request.version) {
+        fail std.os.Errno { code: std.os.EPERM }
+    }
+    owned_dir(parent)?
+    owned_dir(slot)?
+    if !writable_directory(parent) { fail std.os.Errno { code: std.os.EACCES } }
+    // Use a fresh cursor on each check. Reject aliases, sidecars, graph
+    // versions and non-UTF-8 names instead of leaving an ambiguous store.
+    let listing = parent.open_dir_at_nofollow(".")?
+    defer std.os.DirFd.close_quiet(move listing)
+    let cursor = std.os.DirCursor.new()
+    let buffer = std.bytes.Bytes.new()
+    while cursor.next(listing, mut buffer, 4096)? is .Some(entry) {
+        let name = std.text.from_utf8_slice(buffer.view_of()[entry.name_off..entry.name_off + entry.name_len]) ?? fail bad_archive()
+        if !stable_triple(name) || !(std.sys.stat_meta(parent.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?).kind is .Dir) {
+            fail std.os.Errno { code: std.os.EPERM }
+        }
+    }
+    removal_receipt(slot, request)?
+    let id = std.sys.stat_meta(slot.borrow().fstat()?).file_id()
+    let visible = std.sys.Fs.lstat(path) ?? fail bad_archive()
+    let current = parent.fstatat(request.version, std.os.AT_SYMLINK_NOFOLLOW)?
+    if id.is_none() || id != visible.file_id() || id != std.sys.stat_meta(current).file_id() {
+        fail std.os.Errno { code: std.os.EAGAIN }
+    }
+}
+
+priv fn private_recovery(dir: std.os.DirFd) needs { std.os.Libc } fails { std.os.Errno } {
+    owned_dir(dir)?
+    if (std.sys.stat_mode(dir.borrow().fstat()?) & 0o7777u16) != 0o700 {
+        fail std.os.Errno { code: std.os.EPERM }
+    }
+}
+
+// Dry runs never create a directory or lock. Real moves repeat the source
+// checks under the installer's version lock and publish with RENAME_NOREPLACE.
+priv fn retire(dirs: Roots, request: Removal, data: str, destination: str, sources: Vec<str>)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, Publish } fails { std.os.Errno } {
+    let store = mbl.store_directory(data, !request.dry)?
+    defer std.os.DirFd.close_quiet(move store)
+    let installs = store.open_dir_at_nofollow("installs")?
+    defer std.os.DirFd.close_quiet(move installs)
+    let parent = installs.open_dir_at_nofollow(request.folder)?
+    defer std.os.DirFd.close_quiet(move parent)
+    let slot = parent.open_dir_at_nofollow(request.version)?
+    defer std.os.DirFd.close_quiet(move slot)
+    owned_dir(store)?
+    owned_dir(installs)?
+    if !writable_directory(store) { fail std.os.Errno { code: std.os.EACCES } }
+    check_removal(dirs, request, parent, slot)?
+    for path in ["$data/$RECOVERY", "$data/$RECOVERY/${request.folder}"] {
+        if absent(path) { break }
+        let dir = pinned_root(path)?
+        defer std.os.DirFd.close_quiet(move dir)
+        private_recovery(dir)?
+    }
+    if !absent(destination) { fail std.os.Errno { code: std.os.EEXIST } }
+    if request.dry { return }
+    let lock = slot_lock(dirs, request.folder, request.version)?
+    defer std.os.close_quiet(move lock)
+    let recovery = subdir(store, RECOVERY)?
+    defer std.os.DirFd.close_quiet(move recovery)
+    private_recovery(recovery)?
+    let dest = subdir(recovery, request.folder)?
+    defer std.os.DirFd.close_quiet(move dest)
+    private_recovery(dest)?
+    if !removal_roots(dirs, data, sources) { fail std.os.Errno { code: std.os.EPERM } }
+    check_removal(dirs, request, parent, slot)?
+    let visible = std.sys.Fs.lstat("$data/$RECOVERY/${request.folder}") ?? fail bad_archive()
+    if visible.file_id().is_none() || visible.file_id() != std.sys.stat_meta(dest.borrow().fstat()?).file_id() {
+        fail std.os.Errno { code: std.os.EAGAIN }
+    }
+    move_slot(parent, request.version, dest, request.version)?
+}
+
+pub fn uninstall(c: Catalog, args: Vec<str>, sources: Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, Publish } fails { std.sys.IoError } {
+    let .Some(request) = removal_request(args) else { return reject("expected uninstall [--dry-run] TOOL@X.Y.Z for a supported native release") }
+    if !removal_allowed(c, request) { return reject("unsupported layout, selection override or tool configuration for uninstall") }
+    let dirs = roots()
+    let data = store_data(dirs)?
+    if !removal_roots(dirs, data, sources) { return reject("uninstall requires separate user-owned miseblood data, cache and state directories") }
+    let slot = "${dirs.installs}/${request.folder}/${request.version}"
+    if nested(slot, c.cwd) || nested(slot, std.path.resolve(".")?) || nested(slot, std.sys.Fs.read_link("/proc/self/exe")?) {
+        return reject("refusing to move the working directory or running executable")
+    }
+    let destination = "$data/$RECOVERY/${request.folder}/${request.version}"
+    retire(dirs, request, data, destination, sources) catch {
+        std.os.Errno { code } => {
+            if code == std.os.EEXIST { return reject("recovery path already occupied at ${std.text.escape_term_hazards(destination)}") }
+            return reject("cannot uninstall safely (${std.os.Errno { code }.message()}). Check the native receipt, slot lock and recovery path")
+        }
+    }
+    let action = if request.dry { "would move" } else { "moved" }
+    std.sys.Stdio.write_out("$action ${request.name}@${request.version} to ${std.text.escape_term_hazards(destination)}\n")?
+    0
+}

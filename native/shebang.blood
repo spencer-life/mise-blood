@@ -1,0 +1,168 @@
+namespace mbl
+
+// On Linux the kernel picks the interpreter of an executable task, even
+// when --shell or task.shell would select a different inline shell. The
+// opt-in file-shell setting changes this precedence and the argv layout.
+priv fn require_direct_script(p: Project) needs { std.sys.Env } fails { Problem } {
+    let override = false
+    for layer in settings_layers(p) {
+        let .Some(settings) = layer.doc.get_table("settings") else { continue }
+        override = run_setting_bool(settings, "use_file_shell_for_executable_tasks", override)?
+    }
+    let key = "MISE_USE_FILE_SHELL_FOR_EXECUTABLE_TASKS"
+    if std.sys.Env.var_bytes(key) is .Some(bytes) && !bytes.is_empty() {
+        let _ = bytes.into_str() ?? fail invalid("invalid value for $key")
+        override = flag_env(key)?
+    }
+    if override { fail unsupported("use_file_shell_for_executable_tasks") }
+}
+
+// Linux passes the entire tail after the interpreter as *one* argument.
+// Accept literal words with env -S, never its expansions, quoting, assignments
+// or comments. Restrict options to known file modes, excluding e.g. sh -c.
+priv fn shebang_words(script: str) -> (str, Vec<str>) fails { Problem } {
+    if !script.starts_with("#!") { fail invalid("expected an inline shebang") }
+    let end = script.find("\n") ?? script.len()
+    if end > 255 || script.contains("\0") { fail invalid("invalid inline shebang script") }
+    let line = script[2..end]
+    for i in 0..line.len() {
+        let c = line.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' && c != '.' && c != '/' &&
+            c != '+' && c != ' ' && c != '\t' { fail unsupported("nonliteral inline shebang") }
+    }
+    let words = std.text.split_whitespace(line)
+    if words.is_empty() || !std.path.is_abs(words[0]) { fail invalid("expected an absolute shebang interpreter") }
+    let start: u64 = 0
+    if words[0] == "/usr/bin/env" || words[0] == "/bin/env" {
+        if words.len() > 1 && words[1] == "-S" { start = 2 }
+        else if words.len() == 2 { start = 1 }
+        else { fail unsupported("expected env NAME or env -S NAME [FLAGS] in shebang") }
+    } else if words.len() > 2 { fail unsupported("multiple inline shebang arguments without env -S") }
+    if start >= words.len() || words[start].starts_with("-") ||
+        (words[start].contains("/") && !std.path.is_abs(words[start])) {
+        fail invalid("invalid inline shebang interpreter")
+    }
+    let name = std.path.file_name(words[start]) ?? fail invalid("invalid inline shebang interpreter")
+    if name == "env" { fail unsupported("nested or alternate env wrapper in shebang") }
+    let shell_flags: Vec<str> = ["-e", "-u", "-eu", "-ue", "-x", "-ex", "-eux"]
+    let python_flags: Vec<str> = ["-u", "-B", "-E", "-I", "-O", "-OO", "-s", "-S"]
+    let i = start + 1
+    while i < words.len() {
+        let arg = words[i]
+        if name == "bash" && (arg == "-o" || arg == "-eo" || arg == "-euo") &&
+            i + 1 < words.len() && words[i + 1] == "pipefail" {
+            i += 2
+            continue
+        }
+        let allowed = match name {
+            "sh" | "bash" | "dash" | "zsh" | "ksh" => shell_flags.contains(arg)
+            "python" | "python3" => python_flags.contains(arg)
+            _ => false
+        }
+        if !allowed { fail unsupported("inline shebang interpreter options") }
+        i += 1
+    }
+    (words[0].clone(), words.slice(start, words.len()))
+}
+
+// Reject replaceable ancestors before using a pathname to pass a rendered
+// script to an interpreter. A sticky /tmp owned by root is fine.
+priv fn script_parent(dir: str) -> std.sys.FileId needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    if !std.path.is_abs(dir) || dir.split("/").contains("..") { fail std.os.Errno { code: std.os.EINVAL } }
+    let owner = std.os.current_euid() ?? fail std.os.Errno { code: std.os.EPERM }
+    let fd = state_anchor(false)?
+    // User namespaces can map the host root owner to an overflow UID.
+    let root_owner = fd.borrow().fstat() catch {
+        e => { std.os.DirFd.close_quiet(move fd); fail e }
+    }
+    let system = std.sys.stat_uid(root_owner)
+    for part in dir.split("/") {
+        if part.is_empty() || part == "." { continue }
+        let next = fd.open_dir_at_nofollow(part) catch {
+            e => { std.os.DirFd.close_quiet(move fd); fail e }
+        }
+        std.os.DirFd.close_quiet(move fd)
+        {
+            errdefer std.os.DirFd.close_quiet(move next)
+            let info = next.borrow().fstat()?
+            let uid = std.sys.stat_uid(info)
+            let mode = std.sys.stat_mode(info)
+            if (uid != system && uid != owner) || ((mode & 0o022u16) != 0 && (mode & 0o1000u16) == 0) {
+                fail std.os.Errno { code: std.os.EPERM }
+            }
+        }
+        fd = next
+    }
+    defer std.os.DirFd.close_quiet(move fd)
+    std.sys.stat_meta(fd.borrow().fstat()?).file_id() ?? fail std.os.Errno { code: std.os.EPERM }
+}
+
+// Check executable format as well as permissions. In particular, a plain
+// executable text file on PATH must never be retried through /bin/sh. Allow
+// a bounded chain of normal script wrappers without invoking any of them.
+priv fn interpreter(text: str, env: Changes, root: std.os.DirFd, depth: u64)
+    -> (std.sys.Command, std.sys.Stat) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    if depth >= 4 { fail unsupported("nested inline shebang interpreters") }
+    let (first, words) = shebang_words(text)?
+    let missing = invalid("missing or non-executable inline shebang interpreter")
+    if !root.access_bytes(first, std.os.X_OK) { fail missing }
+    let program = words[0].clone()
+    if !std.path.is_abs(program) {
+        // env treats empty or relative entries as a search in the task's
+        // working directory. Do not silently replace such a selection.
+        let path = lookup(env, "PATH") ?? fail missing
+        program = for dir in path.split(":") {
+            if !std.path.is_abs(dir) { fail unsupported("relative PATH search in inline shebang") }
+            let file = std.path.join(dir, words[0])
+            if root.access_bytes(file, std.os.X_OK) && std.sys.which(file, .BinaryOnly).is_some() {
+                break file
+            }
+        } else { fail missing }
+    }
+    if std.sys.which(program, .BinaryOnly).is_none() || !root.access_bytes(program, std.os.X_OK) {
+        fail missing
+    }
+    let fd = std.sys.Fs.open(program, .ReadNonBlock) ?? fail missing
+    defer std.sys.Fs.close_quiet(move fd)
+    let info = std.sys.Fs.stat_fd(fd) ?? fail missing
+    if !(info.kind is .File) || info.len < 4 { fail missing }
+    let head = std.sys.Fs.read_exact_at(fd, 0, std.num.min(info.len, 256)) ?? fail missing
+    if head[0] == '#' && head[1] == '!' {
+        let line = for i in 0..head.len() { if head[i] == '\n' { break i } } else { head.len() }
+        let header = std.text.from_utf8_slice(head[0..line]) ?? fail missing
+        let _ = interpreter(header, env, root, depth + 1)?
+    } else if info.len < 64 || head[0] != 127 || head[1] != 'E' || head[2] != 'L' || head[3] != 'F' {
+        fail unsupported("inline shebang interpreter format")
+    }
+    let cmd = std.sys.command(program)
+    cmd.args = words.slice(1, words.len())
+    (cmd, info)
+}
+
+priv fn shebang_command(mut job: mbl.runner.Job, text: str, args: Vec<str>, env: Changes, p: Project, dry: bool)
+    -> std.sys.Command needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    require_direct_script(p)?
+    let root = state_anchor(false) ?? fail invalid("cannot inspect inline interpreter")
+    defer std.os.DirFd.close_quiet(move root)
+    let (cmd, identity) = interpreter(text, env, root, 0)?
+    let base = std.sys.temp_dir()
+    let base_id: Option<std.sys.FileId> = if dry { .None } else {
+        .Some(script_parent(base) ?? fail invalid("unsafe or unavailable inline script temporary directory"))
+    }
+    job.scripts.insert(job.commands.len(), mbl.runner.Script {
+        body: text.clone(), base, base_id, identity, arg: cmd.args.len(),
+    })
+    cmd.args.push("")
+    for arg in args { cmd.args.push(arg.clone()) }
+    cmd
+}
+
+test "shebang words preserve Linux interpreter boundaries and env splitting" {
+    let (program, bare) = shebang_words("#! /usr/bin/python3 -u\nprint(9)")?
+    assert program == "/usr/bin/python3" && bare == ["/usr/bin/python3", "-u"]
+    let (wrapper, split) = shebang_words("#!/usr/bin/env -S bash -euo pipefail\necho ready")?
+    assert wrapper == "/usr/bin/env" && split == ["bash", "-euo", "pipefail"]
+    for invalid in ["#!", "#!env bash", "#!/usr/bin/env bash -e", "#!/bin/sh -c", "#!/usr/bin/env -S"] {
+        assert (try shebang_words(invalid)) is .Err(_)
+    }
+}

@@ -1,0 +1,312 @@
+namespace mbl
+
+// A bounded grammar for project values. No parser operation can access
+// files, spawn a process, enumerate the environment or evaluate a result.
+priv const EXPR_LIMIT: u64 = 1024 * 1024
+
+priv struct Expression {
+    text: str,
+    at: u64 = 0,
+}
+
+priv fn expr_error() -> Problem {
+    unsupported("template expression")
+}
+
+priv fn expr_space(mut e: Expression) {
+    while e.at < e.text.len() && std.text.is_ascii_space(e.text.byte(e.at)) { e.at += 1 }
+}
+
+priv fn expr_take(mut e: Expression, token: u8) -> bool {
+    expr_space(mut e)
+    if e.at == e.text.len() || e.text.byte(e.at) != token { return false }
+    e.at += 1
+    true
+}
+
+priv fn expr_name(mut e: Expression) -> str fails { Problem } {
+    expr_space(mut e)
+    let start = e.at
+    e.at = var_end(e.text, start)
+    if e.at == start { fail expr_error() }
+    e.text[start..e.at].clone()
+}
+
+// Named arguments are literals. A computed environment name, nested expression
+// or escape sequence cannot introduce an additional lookup or new syntax.
+priv fn expr_string(mut e: Expression) -> str fails { Problem } {
+    expr_space(mut e)
+    if e.at == e.text.len() { fail expr_error() }
+    let quote = e.text.byte(e.at)
+    if quote != '\'' && quote != '"' { fail expr_error() }
+    e.at += 1
+    let start = e.at
+    while e.at < e.text.len() && e.text.byte(e.at) != quote {
+        let ch = e.text.byte(e.at)
+        if ch == '\\' || ch < 32 || ch == '{' || ch == '}' { fail expr_error() }
+        e.at += 1
+    }
+    if e.at == e.text.len() { fail expr_error() }
+    e.at += 1
+    e.text[start..e.at - 1].clone()
+}
+
+priv fn expr_args(mut e: Expression, required: str, other: str) -> Map<str, str> fails { Problem } {
+    if !expr_take(mut e, '(') { fail expr_error() }
+    let args: Map<str, str> = Map.new()
+    while true {
+        let key = expr_name(mut e)?
+        if (key != required && key != other) || args.contains(key) || !expr_take(mut e, '=') { fail expr_error() }
+        let value = if key == "boolean" {
+            let word = expr_name(mut e)?
+            let _ = std.num.parse_bool(word) ?? fail expr_error()
+            word
+        } else { expr_string(mut e)? }
+        args.insert(key, value)
+        if expr_take(mut e, ')') { break }
+        if !expr_take(mut e, ',') { fail expr_error() }
+    }
+    if !args.contains(required) { fail expr_error() }
+    args
+}
+
+priv struct ExpressionSite {
+    root: str = "",
+    source: str = "",
+}
+
+// The directories containing folder fragments and .config/mise/mise.toml
+// act as config roots of their own. config_source keeps its logical path.
+priv fn expression_site(layer: Layer) -> ExpressionSite needs { std.sys.Env } {
+    let site = ExpressionSite { root: layer.root.clone(), source: layer.source.clone() }
+    if layer.source.contains("/conf.d/") || layer.source.contains("/.config/mise/mise.") {
+        let dir = std.path.parent(layer.source) ?? ""
+        let parent = std.path.parent(dir) ?? ""
+        let leaf = std.path.file_name(layer.source) ?? ""
+        if leaf.starts_with("mise.") && (parent.ends_with("/conf.d") || (!layer.global && dir.ends_with("/.config/mise"))) {
+            site.root = dir
+            return site
+        }
+    }
+    if layer.global {
+        site.root = std.sys.Env.var_non_empty("MISE_GLOBAL_CONFIG_ROOT") ?? std.sys.Env.var_non_empty("HOME") ?? site.root.clone()
+    }
+    site
+}
+
+priv fn expr_join(mut e: Expression, root: str, cwd: str, source: str) -> str fails { Problem } {
+    let path = ""
+    let count: u64 = 0
+    while true {
+        expr_space(mut e)
+        if e.at == e.text.len() || count == 16 { fail expr_error() }
+        if e.text.byte(e.at) == '\'' || e.text.byte(e.at) == '"' {
+            let literal = expr_string(mut e)?
+            if literal.is_empty() { fail expr_error() }
+            path = std.path.join(path, literal)
+        } else {
+            path = match expr_name(mut e)? {
+                "config_root" => std.path.join(path, root)
+                "config_source" => std.path.join(path, source)
+                "cwd" => std.path.join(path, cwd)
+                _ => fail expr_error()
+            }
+        }
+        if path.len() > EXPR_LIMIT { fail expr_error() }
+        count += 1
+        if expr_take(mut e, ']') { break }
+        if !expr_take(mut e, ',') { fail expr_error() }
+    }
+    if !expr_take(mut e, '|') || expr_name(mut e)? != "join_path" { fail expr_error() }
+    if expr_take(mut e, '(') && !expr_take(mut e, ')') { fail expr_error() }
+    path
+}
+
+priv fn expr_atom(mut e: Expression, root: str, cwd: str, source: str, env: Changes) -> Option<str>
+    needs { std.sys.Env } fails { Problem } {
+    expr_space(mut e)
+    if e.at == e.text.len() { fail expr_error() }
+    if e.text.byte(e.at) == '\'' || e.text.byte(e.at) == '"' { return .Some(expr_string(mut e)?) }
+    if expr_take(mut e, '[') { return .Some(expr_join(mut e, root, cwd, source)?) }
+    let base = expr_name(mut e)?
+    match base {
+        "cwd" => .Some(cwd.clone())
+        "config_root" => .Some(root.clone())
+        "config_source" => .Some(source.clone())
+        "env" | "vars" => {
+            let name = if expr_take(mut e, '.') { expr_name(mut e)? }
+                else if expr_take(mut e, '[') {
+                    let key = expr_string(mut e)?
+                    if !expr_take(mut e, ']') || !variable_name(key) { fail expr_error() }
+                    key
+                } else { fail expr_error() }
+            if base == "env" { lookup(env, name) } else { env.vars.lookup(name) }
+        }
+        "get_env" => {
+            let args = expr_args(mut e, "name", "default")?
+            let name = args.lookup("name") ?? fail expr_error()
+            if !variable_name(name) { fail expr_error() }
+            // Rust reverses its activation diff here. Never guess a pristine
+            // value by reading a variable a foreign shell hook has replaced.
+            if std.sys.Env.var_non_empty("__MISE_DIFF").is_some() {
+                fail unsupported("get_env in an activated Rust mise shell")
+            }
+            let value = std.sys.Env.var(name) ?? args.lookup("default") ?? fail invalid("missing environment variable")
+            .Some(value)
+        }
+        _ => fail expr_error()
+    }
+}
+
+// Rust Path drops trailing slash and current-directory components when
+// finding a leaf or its parent. Preserve interior components and "..".
+priv fn expr_path_end(path: str) -> str {
+    let end = std.path.trim_slashes(path)
+    while end >= 2 && path.byte(end - 1) == '.' && path.byte(end - 2) == '/' {
+        end = std.path.trim_slashes(path[..end - 1])
+    }
+    if end == 0 && path.starts_with("/") { return "/" }
+    path[..end].clone()
+}
+
+priv fn expr_trim(value: str, name: str) -> str {
+    let start: u64 = 0
+    let end = value.len()
+    if name != "trim_end" {
+        while start < value.len() && value.is_char_boundary(start) {
+            let d = std.text.decode_char(value, start)
+            if !std.text.is_whitespace(d.c) { break }
+            start += d.len
+        }
+    }
+    if name != "trim_start" {
+        while end > start {
+            let prev = value.floor_char_boundary(end - 1)
+            if prev >= value.len() || !value.is_char_boundary(prev) { break }
+            if !std.text.is_whitespace(std.text.decode_char(value, prev).c) { break }
+            end = prev
+        }
+    }
+    value[start..end].clone()
+}
+
+priv fn expr_filter(mut e: Expression, incoming: Option<str>, cwd: str) -> str fails { Problem } {
+    let name = expr_name(mut e)?
+    if name == "default" {
+        let args = expr_args(mut e, "value", "boolean")?
+        if incoming is .Some(value) && (!value.is_empty() || args.lookup("boolean") != .Some("true")) {
+            return value.clone()
+        }
+        return args.lookup("value") ?? fail expr_error()
+    }
+    let value = incoming ?? fail invalid("missing template value before filter")
+    if name == "replace" {
+        let args = expr_args(mut e, "from", "to")?
+        let before = args.lookup("from") ?? fail expr_error()
+        let after = args.lookup("to") ?? fail expr_error()
+        if before.is_empty() { fail expr_error() }
+        if after.len() > before.len() && std.text.count(value, before) > (EXPR_LIMIT - value.len()) / (after.len() - before.len()) {
+            fail invalid("template value exceeds 1 MiB")
+        }
+        return value.replace(before, after)
+    }
+    if expr_take(mut e, '(') && !expr_take(mut e, ')') { fail expr_error() }
+    if (name == "upper" || name == "lower" || name == "capitalize") && !std.text.is_ascii(value) {
+        fail unsupported("Unicode case conversion")
+    }
+    match name {
+        "upper" => std.text.ascii_upper_str(value)
+        "lower" => std.text.ascii_lower_str(value)
+        "capitalize" => if value.is_empty() { "" } else {
+            "${std.text.ascii_upper_str(value[..1].clone())}${std.text.ascii_lower_str(value[1..].clone())}"
+        }
+        "trim" | "trim_start" | "trim_end" => expr_trim(value, name)
+        "dirname" => expr_path_end(std.path.parent(expr_path_end(value)) ?? "")
+        "basename" => std.path.file_name(expr_path_end(value)) ?? ""
+        "extname" => std.path.extension(expr_path_end(value)) ?? ""
+        "file_stem" => std.path.file_name(std.path.with_extension(expr_path_end(value), "") ?? "") ?? ""
+        "absolute" => std.path.normalize(std.path.join(cwd, value))
+        _ => fail expr_error()
+    }
+}
+
+priv fn project_expression(text: str, env: Changes, root: str, cwd: str, source: str) -> str
+    needs { std.sys.Env } fails { Problem } {
+    if text.len() > 4096 { fail invalid("template expression exceeds 4 KiB") }
+    let e = Expression { text: text.clone() }
+    let out = ""
+    let steps: u64 = 0
+    while true {
+        let atom = expr_atom(mut e, root, cwd, source, env)?
+        steps += 1
+        if atom is .Some(value) && value.len() > EXPR_LIMIT { fail invalid("template value exceeds 1 MiB") }
+        while expr_take(mut e, '|') {
+            if steps >= 32 { fail invalid("too many template operations") }
+            let filtered = expr_filter(mut e, atom, cwd)?
+            if filtered.len() > EXPR_LIMIT { fail invalid("template value exceeds 1 MiB") }
+            atom = .Some(filtered)
+            steps += 1
+        }
+        let value = atom ?? fail invalid("missing template value")
+        if out.len() + value.len() > EXPR_LIMIT { fail invalid("template value exceeds 1 MiB") }
+        out.push(value)
+        if e.at == text.len() { break }
+        if steps >= 32 || !expr_take(mut e, '~') { fail expr_error() }
+    }
+    out
+}
+
+priv struct ProjectValue {
+    text: str = "",
+    data_only: bool = false,
+}
+
+// Expanding a substituted $NAME could reveal an unrelated inherited value.
+// Only dollar references the config author wrote outside the expression are
+// eligible for shell-style expansion. Other dollar signs remain ordinary data.
+priv fn has_dollar_reference(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        let pos = text.find_from("$", i) ?? return false
+        i = pos + 1
+        if i < text.len() && (text.byte(i) == '{' || text.byte(i) == 36 || var_end(text, i) != i) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn project_value(s: str, env: Changes, root: str, cwd: str, source: str) -> ProjectValue
+    needs { std.sys.Env } fails { Problem } {
+    if s.contains("{%") || s.contains("{#") { fail unsupported("template directive") }
+    let out = ProjectValue { data_only: env.expand && s.contains("$") }
+    if !s.contains("{{") {
+        out.text = expand_env(s, env)?
+        return out
+    }
+    let i: u64 = 0
+    let fields: u64 = 0
+    while i < s.len() {
+        let start = s.find_from("{{", i) ?? s.len()
+        let part = expand_env(s[i..start].clone(), env)?
+        if out.text.len() + part.len() > EXPR_LIMIT { fail invalid("template value exceeds 1 MiB") }
+        out.text.push(part)
+        if start == s.len() { break }
+        fields += 1
+        if fields > 128 { fail invalid("too many template expressions") }
+        let end = s.find_from("}}", start + 2) ?? fail invalid("unterminated template expression")
+        let expr = s[start + 2..end].trim()
+        let value = project_expression(expr, env, root, cwd, source)?
+        if env.expand && has_dollar_reference(value) {
+            fail unsupported("a second expansion inside a substituted value")
+        }
+        let simple = expr == "config_root" || expr == "cwd" ||
+            (expr.starts_with("env.") && variable_name(expr[4..])) ||
+            (expr.starts_with("vars.") && variable_name(expr[5..]))
+        if !simple || env.data_only.contains(expr) { out.data_only = true }
+        if out.text.len() + value.len() > EXPR_LIMIT { fail invalid("template value exceeds 1 MiB") }
+        out.text.push(value)
+        i = end + 2
+    }
+    out
+}

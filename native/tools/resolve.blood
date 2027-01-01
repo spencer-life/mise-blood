@@ -1,0 +1,605 @@
+namespace mbl.tools
+
+pub struct Pin {
+    pub version: str,
+    pub backend: str,
+    pub specs: Vec<str>,
+    pub versioned: bool,
+    pub graph: str = "",
+    pub digest: str = "",
+    pub uv_file: str = "",
+    pub simple_uv: bool = false,
+    pub release: Release = Release {},
+}
+
+priv fn roots() -> Roots needs { std.sys.Env } {
+    let home = std.sys.home_dir() ?? ""
+    let data = mbl.layout.data_dir()
+    Roots {
+        tilde_home: std.sys.Env.var_non_empty("MISE_TILDE_HOME") ?? home.clone(),
+        installs: mbl.layout.value("MISE_INSTALLS_DIR") ?? "$data/installs",
+        state: mbl.layout.state_dir(),
+        cache: mbl.layout.cache_dir(),
+    }
+}
+
+pub fn lock_path(source: str) -> str {
+    let parent = std.path.parent(source) ?? ""
+    let file = std.path.file_name(source) ?? ""
+    let name = std.text.strip_prefix(file, ".") ?? file.clone()
+    if name.starts_with("mise.") && name.ends_with(".toml") {
+        let lock = std.path.with_extension(name, "lock") ?? "mise.lock"
+        return std.path.join(parent, lock)
+    }
+    if parent.ends_with("/conf.d") {
+        return std.path.join(std.path.parent(parent) ?? parent.clone(), "mise.lock")
+    }
+    std.path.join(parent, "mise.lock")
+}
+
+priv fn lock_scope(source: str) -> str {
+    std.path.parent(lock_path(source)) ?? ""
+}
+
+priv fn invocation_locked(c: Catalog) -> bool needs { std.sys.Env } {
+    if c.require_lock { return true }
+    let .Some(raw) = std.sys.Env.var_non_empty("MISE_LOCKED") else { return c.locked }
+    match std.text.ascii_lower_str(raw) {
+        "0" | "no" | "false" | "off" => false,
+        _ => true,
+    }
+}
+
+priv fn read_toml(path: str) -> toml.Value needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 16 * 1024 * 1024)?
+    let text = bytes.to_str() catch { std.Malformed { .. } => fail std.sys.io(.Invalid, path) }
+    toml.parse(text) catch { toml.Error { .. } => fail std.sys.io(.Invalid, path) }
+}
+
+priv fn lock_fields_supported(item: toml.Value, revision: i64) -> bool {
+    if item is .Str(_) { return true }
+    let .Table(fields) = item else { return false }
+    for field in fields {
+        if field.key == "backend" && !(field.value is .Str(_)) { return false }
+        if field.key == "uv" && revision < 2 { return false }
+        if field.key == "provenance" && revision < 4 { return false }
+        if revision < 3 && field.key.starts_with("platforms.") && field.value.get("repository_ids").is_some() {
+            return false
+        }
+        if revision < 3 && field.key == "platforms" {
+            let .Table(platforms) = field.value else { return false }
+            for platform in platforms {
+                if platform.value.get("repository_ids").is_some() { return false }
+            }
+        }
+    }
+    true
+}
+
+// Parse each lockfile once per invocation and keep only resolution metadata.
+priv fn pins(path: str, dirs: Roots) -> Map<str, Vec<Pin>>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    let info = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { return Map.new() }
+            fail std.sys.io(kind, path)
+        },
+    }
+    let physical = std.sys.Fs.resolve(path)?
+    if !(info.kind is .File || info.kind is .Symlink) || !approved(dirs, path) || !approved(dirs, physical) {
+        fail std.sys.io(.Denied, path)
+    }
+    let doc = read_toml(physical)?
+    parse_pins(path, dirs, doc)?
+}
+
+priv fn parse_pins(path: str, dirs: Roots, doc: toml.Value) -> Map<str, Vec<Pin>>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    let map: Map<str, Vec<Pin>> = Map.new()
+    let revision = if doc.get("lockfile_version").is_some() { doc.get_int("lockfile_version") ?? -1 } else { 0 }
+    if revision < 0 || revision > 8 { fail std.sys.io(.Invalid, path) }
+    if revision < 7 && doc.get("native-packages").is_some() { fail std.sys.io(.Invalid, path) }
+    if revision < 5 && (doc.get("package-pins").is_some() || doc.get("package-pin-conflicts").is_some()) {
+        fail std.sys.io(.Invalid, path)
+    }
+    let .Some(table) = doc.get("tools") else { return map }
+    let .Table(entries) = table else { fail std.sys.io(.Invalid, path) }
+    for entry in entries {
+        let .Array(items) = entry.value else { fail std.sys.io(.Invalid, path) }
+        for item in items {
+            if !lock_fields_supported(item, revision) { fail std.sys.io(.Invalid, path) }
+            let v = if item is .Str(label) { label.clone() } else { item.get_str("version") ?? "" }
+            if v.is_empty() { fail std.sys.io(.Invalid, path) }
+            let backend = item.get_str("backend") ?? ""
+            let specs: Vec<str> = []
+            if item.get("specifiers") is .Some(raw) {
+                let .Array(requested) = raw else { fail std.sys.io(.Invalid, path) }
+                for spec in requested {
+                    let .Str(s) = spec else { fail std.sys.io(.Invalid, path) }
+                    if revision > 0 { specs.push(s.clone()) }
+                }
+            }
+            let pin = Pin { version: v, backend, specs, versioned: revision > 0, release: pinned_release(item) }
+            for kind in ["aube", "uv"] {
+                if item.get(kind) is .Some(graph) {
+                    let .Table(fields) = graph else { fail std.sys.io(.Invalid, path) }
+                    let sidecar = graph.get_str("path") ?? ""
+                    let digest = graph.get_str("digest") ?? ""
+                    if fields.len() != 2 || !valid_label(digest) || sidecar.contains("\\") ||
+                        std.path.is_abs(sidecar) || !std.path.is_normalized(sidecar) ||
+                        sidecar == "." || sidecar == ".." || sidecar.starts_with("../") {
+                        fail std.sys.io(.Invalid, path)
+                    }
+                    if kind == "uv" {
+                        let file = std.path.join(std.path.parent(path) ?? "", "$sidecar/uv.lock")
+                        if approved(dirs, file) {
+                            pin.uv_file = file
+                            pin.simple_uv = only_fields(item, ["version", "backend", "specifiers", "uv"])
+                        }
+                    }
+                    pin.graph = kind.clone()
+                    pin.digest = digest
+                }
+            }
+            map.push_entry(unalias(entry.key), pin)
+        }
+    }
+    map
+}
+
+priv fn guess_backend(name: str) -> str {
+    match name {
+        "bun" | "deno" | "dotnet" | "elixir" | "erlang" | "go" | "java" |
+        "node" | "python" | "ruby" | "rust" | "swift" | "zig" => "core:$name",
+        // First registry backends for the development tools at 2026.12.19.
+        // An explicit lock or installation record overrides these defaults.
+        "npm" | "pnpm" | "terraform" | "opentofu" | "packer" | "terragrunt" | "terramate" => {
+            let .Some(tool) = mbl.registry.lookup(name) else { return "" }
+            tool.backends.get(0) ?? ""
+        }
+        "uv" | "ruff" => "aqua:astral-sh/$name",
+        "taplo" => "aqua:tamasfe/taplo",
+        "rumdl" => "aqua:rvben/rumdl",
+        "gitleaks" => "aqua:gitleaks/gitleaks",
+        "actionlint" => "aqua:rhysd/actionlint",
+        "zizmor" => "aqua:zizmorcore/zizmor",
+        "hk" | "jactionlint" => "packslip:github.com/jdx/$name",
+        _ => if name.contains(":") { name.clone() } else { "" },
+    }
+}
+
+priv fn installed_dir(path: str) -> bool needs { std.sys.Fs } {
+    let info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { .. } => return false
+    }
+    info.kind is .Dir
+}
+
+priv fn complete(dirs: Roots, dir: str, version: str) -> bool needs { std.sys.Fs } {
+    let marker = "$dir/$version/incomplete"
+    if std.sys.Fs.exists("${dirs.state}/incomplete-installs/$marker") ?? true { return false }
+    if !(std.sys.Fs.exists("${dirs.state}/incomplete-installs/.migrated") ?? false) {
+        if std.sys.Fs.exists("${dirs.cache}/$marker") ?? true { return false }
+    }
+    true
+}
+
+priv fn runtime_alias(path: str) -> bool needs { std.sys.Fs } {
+    let target = std.sys.Fs.read_link(path) ?? ""
+    target.starts_with("./")
+}
+
+priv fn unprefixed(s: str) -> str {
+    if s.len() > 1 && (s.starts_with("v") || s.starts_with("V")) && std.text.is_ascii_digit(s.byte(1)) {
+        return s[1..s.len()].clone()
+    }
+    s.clone()
+}
+
+priv fn compare_versions(a: str, b: str) -> Ordering {
+    let l = (try semver.Version.parse(unprefixed(a))).ok()
+    let r = (try semver.Version.parse(unprefixed(b))).ok()
+    if l is .Some(left) {
+        if r is .Some(right) {
+            let order = semver.Version.cmp_precedence(left, right)
+            if !(order is .Equal) { return order }
+        } else { return .Greater }
+    } else if r.is_some() { return .Less }
+    std.text.cmp(a, b)
+}
+
+// mise applies Python's PEP 440 prerelease rule to raw installed labels
+// for prefix searches. A local build label after "+" is outside that rule.
+priv fn python_prerelease(version: str) -> bool {
+    let v = std.text.ascii_lower_str(std.text.splitn(version, "+", 2)[0])
+    let i: u64 = 0
+    while i < v.len() {
+        let digit = std.text.is_ascii_digit(v.byte(i))
+        i += 1
+        if !digit || i == v.len() { continue }
+        if v.byte(i) == '-' || v.byte(i) == '_' || v.byte(i) == '.' { i += 1 }
+        let start = i
+        while i < v.len() && std.text.is_ascii_lower(v.byte(i)) { i += 1 }
+        if start == i { continue }
+        match v[start..i] {
+            "alpha" | "beta" | "preview" | "pre" | "rc" | "a" | "b" | "c" | "dev" => (),
+            _ => continue,
+        }
+        if i < v.len() && (v.byte(i) == '-' || v.byte(i) == '_' || v.byte(i) == '.') { i += 1 }
+        while i < v.len() && std.text.is_ascii_digit(v.byte(i)) { i += 1 }
+        if i == v.len() || !std.text.is_ascii_alnum(v.byte(i)) { return true }
+    }
+    false
+}
+
+priv fn matches(spec: str, version: str) -> bool {
+    if spec == version { return true }
+    let v = unprefixed(version)
+    let prefix = unprefixed(std.text.strip_prefix(spec, "prefix:") ?? spec.clone())
+    if spec == "latest" || prefix == "*" || v.starts_with("$prefix.") || v == prefix {
+        let parsed = semver.Version.parse(v) catch { semver.Error { .. } => return !v.contains("-") }
+        return !parsed.is_prerelease()
+    }
+    false
+}
+
+// Broken user links remain visible in inventory, but cannot contribute
+// binaries or satisfy a request. Dangling runtime aliases stay invisible.
+priv fn broken_link(path: str) -> bool needs { std.sys.Fs } {
+    let target = std.sys.Fs.read_link(path) ?? return false
+    if target.starts_with("./") { return false }
+    let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { kind, .. } => return kind is .NotFound
+    }
+    false
+}
+
+priv fn versions(dirs: Roots, name: str, include_broken: bool = false) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let list: Vec<str> = []
+    let dir = folder(name)
+    let path = "${dirs.installs}/$dir"
+    if !installed_dir(path) { return list }
+    for entry in std.sys.Fs.list(path)? {
+        if !valid_version(entry.name) { continue }
+        let full = "$path/${entry.name}"
+        if entry.kind is .Symlink {
+            if runtime_alias(full) { continue }
+            if !installed_dir(full) && (!include_broken || !broken_link(full)) { continue }
+        } else if !(entry.kind is .Dir) {
+            continue
+        }
+        if complete(dirs, dir, entry.name) { list.push(entry.name.clone()) }
+    }
+    if name.starts_with("pipx:") || name.starts_with("npm:") {
+        list.sort_by { a, b => compare_versions(display_version(name, a), display_version(name, b)) }
+    } else {
+        list.sort_by { a, b => compare_versions(a, b) }
+    }
+    list
+}
+
+priv fn best(dirs: Roots, name: str, spec: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let candidates = versions(dirs, name)?
+    let selected = ""
+    for version in candidates {
+        if version == spec { return version.clone() }
+        if spec != "latest" && (name == "python" || name.starts_with("pipx:")) && python_prerelease(version) {
+            continue
+        }
+        if matches(spec, version) { selected = version.clone() }
+    }
+    if spec == "latest" && selected.is_empty() && !candidates.is_empty() {
+        return candidates[candidates.len() - 1].clone()
+    }
+    selected
+}
+
+// The visible alias belongs on PATH only while it still names the selected
+// installation. A locked or stale alias always uses the actual version path.
+priv fn runtime_dir(root: str, spec: str, path: str) -> str needs { std.sys.Fs } {
+    let name = std.text.strip_prefix(spec, "prefix:") ?? spec.clone()
+    let candidate = "$root/$name"
+    if candidate == path || !runtime_alias(candidate) { return path.clone() }
+    let real = std.sys.Fs.resolve(path) ?? ""
+    if !real.is_empty() && (std.sys.Fs.resolve(candidate) ?? "") == real { return candidate }
+    path.clone()
+}
+
+priv fn has_program(path: str) -> bool needs { std.sys.Fs } {
+    for file in std.sys.Fs.list(path) ?? [] {
+        if !(file.kind is .File || file.kind is .Symlink) { continue }
+        let program = std.path.OsPath.from_str("$path/${file.name}")
+        let info = std.sys.Fs.stat_follow_os(program) catch { std.sys.IoError { .. } => continue }
+        if info.kind is .File && (info.mode & 0o111) != 0 { return true }
+    }
+    false
+}
+
+// GitHub releases may retain a top-level archive folder. Inspect exactly
+// one level without recursing into a nested repository or running a tool.
+priv fn release_bins(path: str) -> Vec<str> needs { std.sys.Fs } {
+    if installed_dir("$path/bin") { return ["$path/bin"] }
+    if has_program(path) { return [path.clone()] }
+    let found: Vec<str> = []
+    for child in std.sys.Fs.list(path) ?? [] {
+        if !(child.kind is .Dir) || child.name.contains(":") { continue }
+        let sub = "$path/${child.name}"
+        if installed_dir("$sub/bin") { found.push("$sub/bin") }
+        else if has_program(sub) { found.push(sub) }
+    }
+    if found.is_empty() { [path.clone()] } else { found }
+}
+
+priv fn bin_dirs(path: str, backend: str, managed: bool = false) -> Vec<str> needs { std.sys.Fs } {
+    if installed_dir("$path/.mise-bins") { return ["$path/.mise-bins"] }
+    if managed && standalone_aqua(backend) {
+        // Rust uses the slot root for these standalone programs. A native
+        // receipt (validated in resolve) identifies our extracted bin tree.
+        if !absent("$path/.miseblood.toml") { return ["$path/bin"] }
+        return [path.clone()]
+    }
+    if backend.starts_with("github:") || backend.starts_with("gitlab:") || backend.starts_with("forgejo:") {
+        return release_bins(path)
+    }
+    let paths: Vec<str> = []
+    if backend.starts_with("npm:") && installed_dir("$path/node_modules/.bin") {
+        paths.push("$path/node_modules/.bin")
+    }
+    if installed_dir("$path/bin") { paths.push("$path/bin") }
+    if paths.is_empty() && !backend.starts_with("core:") { paths.push(path.clone()) }
+    paths
+}
+
+// Legacy lockfiles use raw prefix matching. Only an explicit prefix: request
+// requires a component boundary, so "prefix:1" must not select "10.0".
+priv fn lock_matches(spec: str, version: str) -> bool {
+    if spec == "latest" { return true }
+    let prefix = unprefixed(std.text.strip_prefix(spec, "prefix:") ?? spec.clone())
+    let value = unprefixed(version)
+    if prefix.is_empty() || !value.starts_with(prefix) { return false }
+    if !spec.starts_with("prefix:") || value == prefix || prefix.ends_with("-") { return true }
+    let sep = value.byte(prefix.len())
+    sep == '.' || sep == '-' || sep == '+'
+}
+
+// Bindings take precedence over unbound legacy rows. A missing pinned install
+// must never float to a different local version, even when the latter exists.
+priv fn select_pin(pins_for_tool: Vec<Pin>, spec: str, source: str) -> Option<Pin> fails { std.sys.IoError } {
+    let bound: Option<Pin> = .None
+    let fallback: Option<Pin> = .None
+    for pin in pins_for_tool {
+        if pin.specs.contains(spec) {
+            if bound.is_some() { fail std.sys.io(.Invalid, source) }
+            bound = .Some(pin.clone())
+        } else if pin.specs.is_empty() && lock_matches(spec, pin.version) {
+            if fallback is .Some(prior) {
+                if !pin.versioned && spec != "latest" { continue }
+                if !(compare_versions(pin.version, prior.version) is .Greater) { continue }
+            }
+            fallback = .Some(pin.clone())
+        }
+    }
+    if bound.is_some() { bound } else { fallback }
+}
+
+pub fn rust_release(version: str) -> bool {
+    if version == "stable" || version == "beta" { return true }
+    let date = std.text.strip_prefix(version, "nightly-") ?? std.text.strip_prefix(version, "beta-") ??
+        return (try semver.Version.parse(version)).is_ok()
+    (try std.time.parse_date(date)).is_ok()
+}
+
+priv fn resolve_version(
+    dirs: Roots, name: str, request: str, source: str, pinned: Option<Pin>, python: str = "", config_root: str = "",
+) -> Option<Version> needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    let backend = if pinned.is_none() { installed_backend(dirs, name) } else { guess_backend(name) }
+    let spec = request.clone()
+    let repository = pipx_repository(name)
+    if repository { check_repository_pin(name, spec, pinned)? }
+    if spec.starts_with("path:") {
+        let origin = PathOrigin { source: source.clone(), root: config_root.clone() }
+        return .Some(local_path_version(dirs, name, spec, backend, origin)?)
+    }
+    let dir = folder(name)
+    let root = "${dirs.installs}/$dir"
+    let version = std.text.strip_prefix(spec, "prefix:") ?? spec.clone()
+    if !valid_version(version) || version.contains("{{") { return .None }
+    let label = ""
+    if pinned is .Some(pin) {
+        if !valid_version(pin.version) { return .None }
+        version = pin.version.clone()
+        let .Some(extra) = suffix(pin, dirs, python) else { return .None }
+        label = extra
+        if valid_name(pin.backend) { backend = pin.backend.clone() }
+    } else if backend == "core:rust" && version == "nightly" {
+        // A bare nightly slot cannot pin a rolling channel offline.
+        for candidate in versions(dirs, name)? {
+            if candidate.starts_with("nightly-") && rust_release(candidate) { version = candidate.clone() }
+        }
+    } else if version != "system" {
+        let candidate = "$root/$version"
+        if spec.starts_with("prefix:") || version == "latest" || !installed_dir(candidate) || runtime_alias(candidate) {
+            let installed = best(dirs, name, spec)?
+            if !installed.is_empty() { version = installed }
+        }
+    }
+    if backend == "core:rust" && version == "nightly" { return .None }
+    let path = "$root/$version$label"
+    let system = version == "system"
+    let installed = system || (installed_dir(path) && !runtime_alias(path) && complete(dirs, dir, "$version$label"))
+    let linked = !system && (if installed { std.sys.Fs.lstat(path)?.kind is .Symlink } else { broken_link(path) })
+    if repository && (installed || linked) { check_repository_slot(root, name, path)? }
+    if !label.is_empty() && backend.starts_with("pipx:") && (linked || (installed && !canonical(path))) {
+        fail std.sys.io(.Denied, "a Python package slot must be a real directory")
+    }
+    let own_paths = backend == "core:go" || backend == "core:deno" || backend == "core:elixir"
+    let runtime = if installed && !system && pinned.is_none() && !own_paths {
+        runtime_dir(root, spec, path)
+    } else { path.clone() }
+    let bins: Vec<str> = if installed && !system { bin_dirs(runtime, backend, !linked) } else { [] }
+    if installed && !system && !linked {
+        if backend == "core:deno" { bins.push("$path/.deno/bin") }
+        if backend == "core:elixir" { bins.push("$path/.mix/escripts") }
+    }
+    // A user link can change after registration. Check its target on each
+    // selection, including through a runtime alias. Ordinary installed
+    // directories and backend-owned links use their existing resolver.
+    if installed && linked && selection_tool(dir) {
+        let destination = std.path.join(root, std.sys.Fs.read_link(path)?)
+        check_local_dir(dirs, destination)?
+        for bin in bins {
+            let suffix = std.text.strip_prefix(bin, runtime) ?? fail std.sys.io(.Denied, "linked tool path")
+            check_local_bin(dirs, "$destination$suffix")?
+        }
+    }
+    let display = if version == spec { version } else { display_version(backend, version) }
+    .Some(Version {
+        name: name.clone(), version: display, requested: spec, source: source.clone(), backend,
+        install_path: path, installed, bins, linked, graph_pin: !label.is_empty(),
+    })
+}
+
+priv fn effective_requests(c: Catalog) -> Map<str, Request> needs { std.sys.Env } {
+    let out: Map<str, Request> = Map.new()
+    for name in c.requests.keys_view() {
+        let .Some(req) = c.requests.lookup(name) else { continue }
+        if req.cli { out.insert(name.clone(), req) }
+    }
+    for (key, value) in std.sys.Env.vars() {
+        let .Some(name) = override_tool(key) else { continue }
+        if out.contains(name) { continue }
+        let versions = std.text.split_whitespace(value)
+        if !versions.is_empty() { out.insert(name, Request { source: key.clone(), root: c.cwd.clone(), versions }) }
+    }
+    Map.union_with(move out, c.requests.clone()) { move override, move _declared => override }
+}
+
+priv fn use_lockfile(c: Catalog) -> bool needs { std.sys.Env } fails { std.sys.IoError } {
+    let .Some(setting) = std.sys.Env.var_non_empty("MISE_LOCKFILE") else { return c.use_lockfile }
+    match std.text.ascii_lower_str(setting) {
+        "1" | "true" | "yes" | "on" => true
+        "0" | "false" | "no" | "off" => false
+        _ => fail std.sys.io(.Invalid, "invalid MISE_LOCKFILE")
+    }
+}
+
+pub fn resolve(c: Catalog, use_environment: bool = true) -> Resolved needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    let dirs = roots()
+    dirs.trusted = c.trusted_lock_roots.clone()
+    dirs.other_grants = c.other_grants.clone()
+    let r = Resolved { roots: dirs.clone(), unsupported: c.unsupported.clone() }
+    let identity = if std.sys.Env.var("MISE_INSTALL_LAYOUT") is .Some(layout) {
+        layout == "identity"
+    } else { c.identity }
+    if identity {
+        r.unsupported.push("identity layout requires the original mise resolver")
+        return r
+    }
+    if !std.path.is_abs(dirs.installs) || dirs.installs.contains(":") {
+        r.unsupported.push("MISE_INSTALLS_DIR must be one absolute directory")
+        return r
+    }
+    let disabled = disabled_names(c.disabled)
+    let locks: Map<str, Map<str, Vec<Pin>>> = Map.new()
+    let requests = if use_environment { effective_requests(c) } else { c.requests.clone() }
+    let locked = invocation_locked(c)
+    let use_lock = use_lockfile(c)?
+    if !use_lock && (locked || !c.locked_roots.is_empty()) {
+        fail std.sys.io(.Invalid, "locked mode requires lockfiles")
+    }
+    for key in requests.keys_view() {
+        if disabled.contains(key) { continue }
+        let .Some(req) = requests.lookup(key) else { continue }
+        let owner = c.requests.lookup(key) ?? req.clone()
+        let source = if owner.lock_owner.is_empty() { owner.source.clone() } else { owner.lock_owner.clone() }
+        if c.version_files.get_view(source) is .Some(meta) {
+            if !meta.use_lock && !c.require_lock { source = "" }
+            else {
+                if meta.owner.is_empty() && locked {
+                    fail std.sys.io(.Denied, "$key has no config to own its version-file lock")
+                }
+                source = meta.owner.clone()
+            }
+        }
+        let table: Vec<Pin> = []
+        let python = ""
+        if req.versions.is_empty() {
+            r.inactive.insert(key.clone(), req)
+            continue
+        }
+        if use_lock && std.path.is_abs(source) {
+            let path = lock_path(source)
+            if !locks.contains(path) { locks.insert(path.clone(), pins(path, dirs)?) }
+            if locks.get_view(path) is .Some(lock) {
+                table = lock.lookup(key) ?? []
+                if (table.any { pin => pin.graph == "uv" }) {
+                    if requests.get_view("python") is .Some(py) {
+                        let spec = py.versions.get(0) ?? ""
+                        if select_pin(lock.lookup("python") ?? [], spec, path)? is .Some(interpreter) {
+                            if interpreter.backend == "core:python" { python = interpreter.version.clone() }
+                        }
+                    }
+                }
+            }
+        }
+        let strict = std.path.is_abs(source) && (locked || c.locked_roots.contains(lock_scope(source)))
+        if strict { r.strict.insert(key.clone(), table.clone()) }
+        for spec in req.versions {
+            let pinned = select_pin(table, spec, source)?
+            // A command-line override inherits the configured tool's lock owner.
+            // Check its original specifier, even when the exact release exists.
+            // Environment-only selections, system and path requests are unbound.
+            if strict && pinned.is_none() && !req.source.starts_with("MISEBLOOD_TOOL_") &&
+                spec != "system" && !spec.starts_with("path:") {
+                fail std.sys.io(.Denied, "$key request is not in the lockfile (${lock_path(source)})")
+            }
+            let idiomatic = c.version_files.contains(req.source)
+            let lookup = if idiomatic && key == "node" { node_alias(spec) ?? spec.clone() } else { spec.clone() }
+            let .Some(v) = resolve_version(dirs, key, lookup, req.source, pinned, python, req.root)? else {
+                r.unsupported.push("unsupported version request for $key")
+                continue
+            }
+            if req.source.starts_with("MISEBLOOD_TOOL_") && req.versions.len() > 1 {
+                v.original = std.sys.Env.var(req.source) ?? spec.clone()
+            }
+            if idiomatic {
+                v.idiomatic = true
+                v.requested = spec.clone()
+            }
+            v.may_fetch = c.installing && !locked && !strict && table.is_empty() && !req.source.starts_with("MISEBLOOD_TOOL_")
+            if pinned is .Some(pin) {
+                let release = pin.release.clone()
+                if pin.simple_uv && pin.graph == "uv" && pin.backend == key && key.starts_with("pipx:") &&
+                    backend_python(python) && spec == pin.version && pin.specs == [spec.clone()] {
+                    let wheel = WheelPin { graph: pin.uv_file.clone(), digest: pin.digest.clone(), python: python.clone() }
+                    release = Release { wheel: .Some(wheel) }
+                }
+                if !valid_name(pin.backend) || pin.backend != v.backend || !pin.versioned ||
+                    (!pin.specs.contains(spec) && spec != pin.version) {
+                    release.reason = "install requires an explicit backend and matching locked version or specifier"
+                }
+                v.release = .Some(release)
+            }
+            if v.installed && v.version != "system" && !spec.starts_with("path:") {
+                // Check both generations of markers before activating a
+                // runtime. The cache can still hold a postinstall token
+                // after state migration, even between two shell prompts.
+                let slot = std.path.file_name(v.install_path) ?? v.version.clone()
+                if !clean_slot(dirs, folder(key), slot) {
+                    fail std.sys.io(.Denied, "incomplete installation for $key@${v.version}")
+                }
+                if !v.linked { verify_record(v, dirs)? }
+            }
+            if !v.installed && !c.installing && pinned.is_none() && spec.starts_with("prefix:") {
+                r.missing.push("$key@$spec")
+                r.inactive.insert(key.clone(), req.clone())
+                continue
+            }
+            if !v.installed { r.missing.push("$key@${v.version}") }
+            r.selected.push(v)
+        }
+    }
+    check_wheel_interpreters(r)?
+    r.paths = paths_for(r.selected)
+    r
+}

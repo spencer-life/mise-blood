@@ -1,0 +1,113 @@
+namespace mbl.tools
+
+test "installation records take precedence without migrating older files" {
+    provide { std.sys.MemFs } {
+        let dirs = Roots { installs: "/tools" }
+        let path = "/tools/demo"
+        std.sys.Fs.make_dir_all("$path/1.2.3")?
+        let legacy = "demo\ngithub:org/demo\n1\n"
+        std.sys.write_text("$path/.mise.backend", legacy)?
+        assert installed_backend(dirs, "demo") == "github:org/demo"
+        std.sys.write_text("$path/.mise.backend.json", "{\"id\":\"pipx:demo\",\"short\":\"demo\"}")?
+        assert installed_backend(dirs, "demo") == "pipx:demo"
+        let root = "[demo]\nshort = \"demo\"\nfull = \"aqua:org/demo\"\n"
+        std.sys.write_text("/tools/.mise-installs.toml", root)?
+        assert installed_backend(dirs, "demo") == "aqua:org/demo"
+        let current = "short = \"demo\"\nfull = \"github:current/demo[bin=demo]\"\n"
+        std.sys.write_text("$path/.mise.backend.toml", current)?
+        assert installed_backend(dirs, "demo") == "github:current/demo"
+        assert std.sys.Fs.read_text("/tools/.mise-installs.toml")? == root
+        assert std.sys.Fs.read_text("$path/.mise.backend")? == legacy
+        assert recorded_tool("demo", "elsewhere", "aqua:org/demo").is_none()
+        assert recorded_tool("demo", "demo", "https://invalid.example/unsafe").is_none()
+    }
+}
+
+test "graph identities require an adjacent trusted uv lock with a matching label" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
+        let head = "version = 1\nrevision = 5\n"
+        let options = "\n[options]\nexclude-newer = \"2026-12-31T00:07:49Z\"\n"
+        let tail = "\n[[package]]\nname = \"demo\"\nversion = \"4.1.0\"\n"
+        let raw = "$head$options$tail"
+        let digest = graph_label(raw)
+        let dirs = Roots { cache: "/cache", installs: "/tools" }
+        let file = "/project/.mise/locks/pipx-demo/uv.lock"
+        std.sys.Fs.make_dir_all("/project/.mise/locks/pipx-demo")?
+        std.sys.write_text(file, raw)?
+        let pointer = "uv = { path = \".mise/locks/pipx-demo\", digest = \"$digest\" }\n"
+        let lock = "lockfile_version = 3\n[[tools.\"pipx:demo\"]]\nversion = \"4.1.0\"\n$pointer"
+        std.sys.write_text("/project/mise.lock", lock)?
+        assert (try pins("/project/mise.lock", dirs)).is_err()
+        assert (try pins("/project/mise.lock", Roots { trusted: ["/project/.mise"] })).is_err()
+        let pinned = pins("/project/mise.lock", Roots { trusted: ["/project"] })?.get("pipx:demo")?
+        assert pinned[0].uv_file == file
+        assert uv_label(dirs, pinned[0]) == graph_label("$head$tail")
+        std.sys.write_text(file, "version = 2\n$options$tail")?
+        assert uv_label(dirs, pinned[0]) == digest
+        let multi = "$head${options}resolution = \"highest\"\n$tail"
+        assert uv_without_cutoff(multi) == .Some("$head\n[options]\nresolution = \"highest\"\n$tail")
+    }
+}
+
+test "only recognized backend graph directories use logical versions" {
+    let raw = "4.1.0~uv~391806dc1eb9bfde"
+    assert display_version("pipx:pyflakes", raw) == "4.1.0"
+    assert display_version("npm:pyflakes", raw) == raw
+    assert display_version("pipx:pyflakes", "4~uv~short") == "4~uv~short"
+    assert display_version("pipx:pyflakes", "4~uv~bogus00000000000") == "4~uv~bogus00000000000"
+    let .Some(aqua) = list_options(["ls", "ruff", "--prefix=0.17", "-b", "aqua"]) else { assert false }
+    assert aqua.prefix == "0.17"
+    assert matches_filter(aqua, "aqua:astral-sh/ruff", "aqua:astral-sh/ruff")
+    assert !matches_filter(aqua, "github:astral-sh/ruff", "github:astral-sh/ruff")
+    assert !matches_filter(aqua, "aqua:astral-sh/uv", "aqua:astral-sh/uv")
+    let .Some(pypi) = list_options(["ls", "--backend", "pypi"]) else { assert false }
+    assert matches_filter(pypi, "pipx:pyflakes", "pipx:pyflakes")
+    assert list_options(["ls", "--backend", "unknown"]).is_none()
+}
+
+test "a runtime alias cannot redirect an active path to an older installation" {
+    provide { std.sys.MemFs } {
+        let path = "/tools/node"
+        std.sys.Fs.make_dir_all("$path/26.15.0/bin")?
+        std.sys.Fs.make_dir_all("$path/26.18.1/bin")?
+        std.sys.Fs.symlink("./26.15.0", "$path/26")?
+        assert runtime_dir(path, "26", "$path/26.15.0") == "$path/26"
+        assert runtime_dir(path, "26", "$path/26.18.1") == "$path/26.18.1"
+        std.sys.Fs.symlink("/unavailable", "$path/23.0.0")?
+        std.sys.Fs.symlink("./23.0.0", "$path/23")?
+        let dirs = Roots { installs: "/tools" }
+        assert versions(dirs, "node")? == ["26.15.0", "26.18.1"]
+        assert versions(dirs, "node", true)? == ["23.0.0", "26.15.0", "26.18.1"]
+    }
+}
+
+test "release archives only expose a top level or first child executable directory" {
+    provide { std.sys.MemFs } {
+        let path = "/tools/github-org-demo/1.2.3"
+        let backend = "github:org/demo"
+        std.sys.Fs.make_dir_all("$path/demo-linux/bin")?
+        std.sys.Fs.make_dir_all("$path/other/ignored/bin")?
+        assert bin_dirs(path, backend) == ["$path/demo-linux/bin"]
+        std.sys.Fs.make_dir_all("$path/bin")?
+        assert bin_dirs(path, backend) == ["$path/bin"]
+        std.sys.Fs.make_dir_all("$path/.mise-bins")?
+        assert bin_dirs(path, backend) == ["$path/.mise-bins"]
+    }
+}
+
+test "Python version prefixes skip prereleases but allow local build labels" {
+    assert python_prerelease("3.15.0a8")
+    assert python_prerelease("1.2.0.dev3")
+    assert python_prerelease("1.2.0-preview.1")
+    assert !python_prerelease("1.2.0+gpu.dev0")
+    assert !python_prerelease("1.2.0.post1")
+    provide { std.sys.MemFs } {
+        let dirs = Roots { installs: "/tools" }
+        std.sys.Fs.make_dir_all("/tools/python/3.15.0a8/bin")?
+        assert best(dirs, "python", "3.15")?.is_empty()
+        assert best(dirs, "python", "3.15.0a8")? == "3.15.0a8"
+        assert best(dirs, "python", "latest")? == "3.15.0a8"
+        std.sys.Fs.make_dir_all("/tools/python/3.15.0/bin")?
+        assert best(dirs, "python", "3.15")? == "3.15.0"
+    }
+}

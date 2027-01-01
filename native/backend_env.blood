@@ -1,0 +1,65 @@
+namespace mbl
+
+// Backend defaults replace inherited values. Explicit environment entries,
+// including removals, keep precedence over these defaults.
+priv fn tool_default(mut delta: Changes, key: str, value: str) fails { Problem } {
+    if !delta.set.contains(key) && !delta.remove.contains(key) {
+        assign(mut delta, key, value)?
+    }
+}
+
+priv fn go_option(p: Project, key: str, env: str, fallback: bool) -> bool needs { std.sys.Env } fails { Problem } {
+    if std.sys.Env.var(env).is_some() { return flag_env(env)? }
+    let value = fallback
+    for f in p.files {
+        let .Some(settings) = f.doc.get_table("settings") else { continue }
+        if settings.get_bool("go_$key") is .Some(on) { value = on }
+        if settings.get_table("go") is .Some(go) && go.get_bool(key) is .Some(on) { value = on }
+    }
+    value
+}
+
+priv fn backend_env(mut delta: Changes, tools: mbl.tools.Resolved, p: Project)
+    needs { std.sys.Fs, std.sys.Env } fails { Problem, std.sys.IoError } {
+    for tool in tools.selected {
+        if !tool.installed || tool.version == "system" { continue }
+        let path = tool.install_path
+        match tool.backend {
+            "core:java" => tool_default(mut delta, "JAVA_HOME", path)?
+            "core:deno" => tool_default(mut delta, "DENO_INSTALL_ROOT", "$path/.deno")?
+            "core:elixir" => {
+                if std.sys.Env.var("MIX_HOME").is_none() {
+                    tool_default(mut delta, "MIX_HOME", "$path/.mix")?
+                }
+                if std.sys.Env.var("MIX_ARCHIVES").is_none() {
+                    tool_default(mut delta, "MIX_ARCHIVES", "$path/.mix/archives")?
+                }
+            }
+            "core:go" => {
+                let missing = std.sys.Env.var("GOBIN").is_none()
+                if go_option(p, "set_gobin", "MISE_GO_SET_GOBIN", missing)? {
+                    tool_default(mut delta, "GOBIN", "$path/bin")?
+                }
+                if go_option(p, "set_goroot", "MISE_GO_SET_GOROOT", true)? {
+                    let root = if std.sys.Fs.exists("$path/go")? { "$path/go" } else { path.clone() }
+                    tool_default(mut delta, "GOROOT", root)?
+                }
+                if go_option(p, "set_gopath", "MISE_GO_SET_GOPATH", false)? {
+                    tool_default(mut delta, "GOPATH", "$path/packages")?
+                }
+            }
+            "core:rust" => {
+                if tools.runtime_env.is_empty() { fail unsupported("core:rust shared runtime activation") }
+                for key in tools.runtime_env.keys_view() {
+                    let value = tools.runtime_env.lookup(key) ?? fail unsupported("missing runtime value")
+                    if delta.remove.contains(key) || (delta.set.lookup(key) ?? value.clone()) != value {
+                        fail unsupported("conflicting $key for ${tool.name}")
+                    }
+                    tool_default(mut delta, key, value)?
+                }
+            }
+            "core:dotnet" => fail unsupported("${tool.backend} shared runtime activation")
+            _ => {}
+        }
+    }
+}

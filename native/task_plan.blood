@@ -1,0 +1,83 @@
+namespace mbl
+
+// An explicit projection keeps command bodies, arguments, paths and the child
+// environment out of machine-readable output. IDs index tasks in discovery
+// order. Each prerequisite precedes its dependents in the topological order.
+@derive(std.Json)
+priv struct PlanReport {
+    schema_version: u64 = 1,
+    roots: Vec<u64>,
+    order: Vec<u64>,
+    tasks: Vec<PlannedTask> = [],
+}
+
+@derive(std.Json)
+priv struct PlannedTask {
+    id: u64,
+    name: str,
+    kind: str,
+    argument_count: u64,
+    depends_on: Vec<u64>,
+    configured_skip: bool,
+    checks: Vec<str> = [],
+}
+
+priv fn describe_plan(b: Book, ready: PreparedTasks, force: bool) -> PlanReport fails { Problem } {
+    let report = PlanReport { roots: ready.plan.roots.clone(), order: ready.plan.order.clone() }
+    for id in 0..ready.plan.calls.len() {
+        let call = ready.plan.calls[id]
+        let .Some(task) = b.tasks.get_view(call.name) else { fail invalid("missing task") }
+        let job = ready.jobs[ready.positions[id]]
+        let kind = if !task.file.is_empty() { "file" } else if task.run.is_empty() { "group" } else { "inline" }
+        let row = PlannedTask {
+            id, name: call.name.clone(), kind, argument_count: call.args.len(),
+            depends_on: call.deps.clone(), configured_skip: job.skip,
+        }
+        // At runtime, changed dependencies can bypass a freshness check,
+        // and fresh outputs can bypass skip_if. Neither probe belongs here.
+        if !force && !job.commands.is_empty() && !job.sources.is_empty() && !job.outputs.is_empty() {
+            row.checks.push("freshness")
+        }
+        if job.condition { row.checks.push("skip_if") }
+        report.tasks.push(row)
+    }
+    report
+}
+
+priv fn inspect_plan(mut cli: Cli) -> PlanReport
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let p = discover(cli)?
+    check_policy(p)?
+    task_settings(mut cli, p)?
+    let b = task_book(p, cli)?
+    let requested = task_requests(cli, cli.rest)?
+    let ready = prepare_tasks(p, cli, b, requested)?
+    describe_plan(b, ready, cli.force)?
+}
+
+// Validation failures may include local paths, rendered values or private
+// tool names. Return a fixed diagnostic and never a partial graph.
+priv fn plan_problem(message: str) -> Problem {
+    if message.starts_with("untrusted configuration ") { return invalid("untrusted configuration or task file") }
+    if message.starts_with("cannot honor ") { return invalid("cannot honor the selected security policy natively") }
+    if message.starts_with("missing local installation:") {
+        return invalid("missing local installation. Preview with miseblood install --dry-run --json")
+    }
+    if message.starts_with("requires upstream mise:") { return invalid("unsupported task plan feature") }
+    if message.starts_with("unknown task:") { return invalid("unknown task in requested plan") }
+    if message.starts_with("dependency cycle at ") { return invalid("dependency cycle in task plan") }
+    if message.starts_with("task file is not executable:") { return invalid("required file is missing or not executable") }
+    if message.ends_with(": invalid TOML") { return invalid("invalid TOML in task configuration") }
+    invalid("invalid task configuration, dependency or arguments")
+}
+
+priv fn show_task_plan(mut cli: Cli) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let report = inspect_plan(mut cli) catch {
+        Problem { message } => fail plan_problem(message)
+        std.sys.IoError { .. } => fail invalid("could not read the task configuration or a required file")
+    }
+    output(std.json.encode_pretty(report))?
+    output("\n")?
+    0
+}

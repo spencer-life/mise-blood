@@ -1,0 +1,186 @@
+namespace mbl
+
+priv fn state_root() -> Option<str> needs { std.sys.Env } {
+    // Private records already add their own miseblood component. With
+    // an explicit state root that component protects both CLIs' records.
+    let state = if std.sys.Env.var_bytes(mbl.layout.key("MISE_STATE_DIR")) is .Some(raw) {
+        raw.into_str() ?? return .None
+    } else {
+        let .Some(base) = std.sys.state_dir() else { return .None }
+        if mbl.layout.shared() { std.path.join(base, "mise") } else { base }
+    }
+    if !std.path.is_abs(state) || state.split("/").contains("..") { return .None }
+    let path = std.path.normalize(state)
+    if path == "/" { return .None }
+    .Some(path)
+}
+
+// Anchor the entire walk to the filesystem layer's real root. Descriptor
+// operations must never escape a test, virtual or read-only filesystem.
+priv fn state_anchor(create: bool) -> std.os.DirFd needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let witness = std.sys.Fs.open("/", .ReadNonBlockNoFollow) ?? fail std.os.Errno { code: std.os.EACCES }
+    defer std.sys.Fs.close_quiet(move witness)
+    if std.sys.Fs.native_fd(witness).is_none() || (create && !std.sys.Fs.allow_native_child_mutations(witness)) {
+        fail std.os.Errno { code: std.os.EPERM }
+    }
+    let original = std.sys.Fs.stat_fd(witness) ?? fail std.os.Errno { code: std.os.EACCES }
+    let dir = std.os.DirFd.open_dir_nofollow("/")?
+    errdefer std.os.DirFd.close_quiet(move dir)
+    let opened = std.sys.stat_meta(dir.borrow().fstat()?)
+    if original.file_id().is_none() || original.file_id() != opened.file_id() {
+        fail std.os.Errno { code: std.os.EPERM }
+    }
+    dir
+}
+
+priv fn state_child(parent: std.os.DirFd, name: str, create: bool) -> std.os.DirFd
+    needs { std.os.Libc } fails { std.os.Errno } {
+    if name.is_empty() || name == "." || name == ".." || name.contains("/") {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    parent.open_dir_at_nofollow(name) catch {
+        std.os.Errno { code } => {
+            if !create || code != std.os.ENOENT { fail std.os.Errno { code } }
+            // A concurrent first run may have created the same directory.
+            parent.mkdir_at_bytes(name, 0o700) catch {
+                std.os.Errno { code } if code == std.os.EEXIST => return parent.open_dir_at_nofollow(name)?,
+                e => fail e,
+            }
+            parent.open_dir_at_nofollow(name)?
+        }
+    }
+}
+
+priv fn walk_directory(path: str, create: bool) -> std.os.DirFd
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    if !std.path.is_abs(path) { fail std.os.Errno { code: std.os.EINVAL } }
+    let dir = state_anchor(create)?
+    for part in path.split("/") {
+        if part.is_empty() { continue }
+        let next = state_child(dir, part, create) catch {
+            e => {
+                std.os.DirFd.close_quiet(move dir)
+                fail e
+            }
+        }
+        std.os.DirFd.close_quiet(move dir)
+        dir = next
+    }
+    dir
+}
+
+priv fn state_dir(names: Vec<str>, native: bool, create: bool) -> std.os.DirFd
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    if create && !native { fail std.os.Errno { code: std.os.EPERM } }
+    if !native && !mbl.layout.shared() && std.sys.Env.var_bytes("MISEBLOOD_STATE_DIR").is_none() {
+        fail std.os.Errno { code: std.os.ENOENT }
+    }
+    let state = state_root() ?? fail std.os.Errno { code: std.os.EINVAL }
+    let dir = walk_directory(state, create)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let owner = std.os.current_euid() ?? fail std.os.Errno { code: std.os.EPERM }
+    if native {
+        let info = dir.borrow().fstat()?
+        if std.sys.stat_uid(info) != owner || (std.sys.stat_mode(info) & 0o022u16) != 0 {
+            fail std.os.Errno { code: std.os.EPERM }
+        }
+    }
+    let next = dir.open_dir_at_nofollow(".")?
+    for name in names {
+        let child = state_child(next, name, create) catch {
+            e => {
+                std.os.DirFd.close_quiet(move next)
+                fail e
+            }
+        }
+        std.os.DirFd.close_quiet(move next)
+        if native {
+            errdefer std.os.DirFd.close_quiet(move child)
+            let info = child.borrow().fstat()?
+            if std.sys.stat_uid(info) != owner || (std.sys.stat_mode(info) & 0o7777u16) != 0o700 {
+                fail std.os.Errno { code: std.os.EPERM }
+            }
+        }
+        next = child
+    }
+    next
+}
+
+// Never open a FIFO, symlink or device as a file. Check again after opening,
+// and bound the read before any allocation based on the file's size.
+priv fn state_bytes(dir: std.os.DirFd, filename: str, native: bool, limit: u64) -> Option<Vec<u8>>
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let original = dir.fstatat(filename, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return .None,
+        e => fail e,
+    }
+    let before = std.sys.stat_meta(original)
+    if !(before.kind is .File) || before.nlink != 1 { fail std.os.Errno { code: std.os.EINVAL } }
+    let fd = dir.open_at_bytes(filename, std.sys.open_flags(.ReadNonBlockNoFollow), 0)?
+    defer std.os.close_quiet(move fd)
+    let raw = fd.fstat()?
+    let info = std.sys.stat_meta(raw)
+    if !(info.kind is .File) || info.nlink > 1 || info.file_id().is_none() {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    if info.nlink == 0 || info.file_id() != before.file_id() {
+        fail std.os.Errno { code: std.os.EAGAIN }
+    }
+    if native && ((info.mode & 0o7777u16) != 0o600 || std.os.current_euid() != .Some(std.sys.stat_uid(raw))) {
+        fail std.os.Errno { code: std.os.EPERM }
+    }
+    if info.len > limit { fail std.os.Errno { code: std.os.EFBIG } }
+    let bytes = std.sys.Fs.read_exact_at(fd, 0, info.len) ?? fail std.os.Errno { code: std.os.EIO }
+    .Some(bytes)
+}
+
+// Keep concurrent updates from overwriting one another.
+// The directory itself is stable across atomic file replacements. No lock
+// files, subprocesses, unbounded waits or time spent holding running children.
+priv fn lock_state(dir: std.os.DirFd, cancelled: bool) -> std.os.Fd
+    needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    let lock = dir.open_at_bytes(".", std.os.o_directory() | std.os.o_nofollow() | std.os.O_RDONLY, 0)?
+    errdefer std.os.close_quiet(move lock)
+    let start = std.sys.Clock.now()
+    let budget: u64 = if cancelled { 100_000_000 } else { 2_000_000_000 }
+    loop {
+        std.os.flock(lock, .ExclusiveNonBlocking) catch {
+            std.os.Errno { code } if code == std.os.EAGAIN => {
+                if std.sys.Clock.now() - start >= budget { fail std.os.Errno { code } }
+                std.sys.Clock.sleep(std.time.millis(1))
+                continue
+            },
+            e => fail e,
+        }
+        break
+    }
+    lock
+}
+
+// A same-directory, exclusive temporary file and rename publish either the
+// old or the complete new file. Trust changes also sync the file and directory.
+priv fn publish_state(dir: std.os.DirFd, filename: str, data: str, limit: u64, sync: bool)
+    needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    if data.len() > limit { fail std.os.Errno { code: std.os.EFBIG } }
+    let temp = ".${std.os.current_pid()}.${std.sys.Clock.now()}.tmp"
+    let flags = std.sys.open_flags(.CreateNew) | std.os.o_nofollow()
+    let fd = dir.open_at_bytes(temp, flags, 0o600)?
+    errdefer { let _ = try dir.unlink_at(temp, 0) }
+    {
+        errdefer std.os.close_quiet(move fd)
+        // A restrictive umask must not replace a readable private record
+        // with an inaccessible file. Check the newly created descriptor.
+        let created = fd.fstat()?
+        if (std.sys.stat_mode(created) & 0o7777u16) != 0o600 {
+            std.os.fchmod(fd.borrow().raw_fd(), 0o600)?
+            if (std.sys.stat_mode(fd.fstat()?) & 0o7777u16) != 0o600 {
+                fail std.os.Errno { code: std.os.EPERM }
+            }
+        }
+        std.os.write_all(fd, data)?
+        if sync { std.os.sync(fd)? }
+    }
+    std.os.close(move fd)?
+    dir.rename_at_bytes(temp, dir, filename)?
+    if sync { dir.sync()? }
+}

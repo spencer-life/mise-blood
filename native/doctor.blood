@@ -1,0 +1,247 @@
+namespace mbl
+
+// Only fixed descriptions, status labels and counts may cross the reporting
+// boundary. Resolver errors can contain paths, private tool IDs and values.
+@derive(std.Json)
+priv struct DoctorReport {
+    schema_version: u64 = 1,
+    version: str = cli_identity(),
+    shell: str = "unavailable",
+    activated: bool = false,
+    shims_on_path: bool = false,
+    config: str = "skipped",
+    config_files: u64 = 0,
+    environment: str = "skipped",
+    tools: str = "skipped",
+    installed: u64 = 0,
+    missing: u64 = 0,
+    broken: u64 = 0,
+    errors: Vec<str> = [],
+    warnings: Vec<str> = [],
+    skipped: Vec<str> = ["network updates", "plugin checks", "system packages", "shim inventory", "tool execution"],
+}
+
+priv fn doctor_path(dir: str) -> bool {
+    if !std.path.is_abs(dir) || dir.contains(":") || dir.split("/").contains("..") { return false }
+    for ch in dir.chars() {
+        let cp: u32 = ch
+        if cp < 32 || (cp >= 127 && cp <= 159) { return false }
+    }
+    true
+}
+
+priv fn doctor_directory(path: str) -> bool needs { std.sys.Fs } {
+    let info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) ?? return false
+    info.kind is .Dir
+}
+
+priv fn doctor_executable(path: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) ?? return false
+    info.kind is .File && info.len > 0 && std.sys.which(path, .BinaryOnly).is_some()
+}
+
+priv fn doctor_shell(mut report: DoctorReport) needs { std.sys.Env, std.sys.Fs } {
+    let session = std.sys.Env.var("__MISEBLOOD_SHELL") ?? ""
+    report.activated = session == "bash" || session == "zsh"
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    if !std.path.is_abs(home) || !doctor_directory(home) {
+        report.errors.push("Set HOME to an accessible absolute directory before resolving user settings.")
+    }
+    let path = std.sys.Env.var("PATH") ?? ""
+    let dirs = path.split(":")
+    if path.is_empty() || (dirs.any { dir => !doctor_path(dir) }) {
+        report.errors.push("Use nonempty absolute PATH entries without parent components or control characters.")
+    }
+    let shell = std.sys.Env.var("SHELL") ?? ""
+    if !std.path.is_abs(shell) || !doctor_executable(shell) {
+        report.warnings.push("Set SHELL to an executable absolute path for shell integration.")
+    } else {
+        report.shell = match (std.path.file_name(shell) ?? "") {
+            "bash" => "bash"
+            "zsh" => "zsh"
+            "sh" => "sh"
+            _ => "other"
+        }
+        if report.shell == "other" {
+            report.warnings.push("Native shell activation supports Bash and Zsh.")
+        }
+    }
+    let data = mbl.layout.data_dir()
+    let user = std.sys.Env.var(mbl.layout.key("MISE_SHIMS_DIR")) ?? "$data/shims"
+    let shared = mbl.layout.value("MISE_SYSTEM_DATA_DIR") ?? "/usr/local/share/${mbl.layout.namespace_dir()}"
+    let system = std.sys.Env.var(mbl.layout.key("MISE_SYSTEM_SHIMS_DIR")) ?? "$shared/shims"
+    for dir in [user, system] {
+        if !doctor_path(dir) || dir == "/" {
+            report.warnings.push("Use a single absolute directory for each shim location.")
+        } else if dirs.contains(dir) {
+            report.shims_on_path = true
+            if !doctor_directory(dir) {
+                report.warnings.push("PATH includes a missing or inaccessible shim directory.")
+            }
+        }
+    }
+    if !report.activated && !report.shims_on_path {
+        report.warnings.push("No activation marker or shim directory on PATH. Shell integration is optional for run and exec.")
+    }
+}
+
+priv fn doctor_untrusted(mut report: DoctorReport) {
+    report.config = "untrusted"
+    report.errors.push("Untrusted configuration. Review files and symlink targets before running miseblood trust DIR or setting MISEBLOOD_TRUSTED_CONFIG_PATHS.")
+}
+
+priv fn doctor_project(mut report: DoctorReport, cli: Cli) needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+    report.config = "error"
+    let p = discover(cli) catch {
+        Problem { message } if message.starts_with("untrusted configuration ") => {
+            doctor_untrusted(mut report)
+            return
+        }
+        Problem { message } if message.ends_with(": invalid TOML") => {
+            report.errors.push("Invalid TOML. Check the syntax of the selected configuration files.")
+            return
+        }
+        Problem { .. } | std.sys.IoError { .. } => {
+            report.errors.push("Configuration discovery failed. Check directory access, profiles and configuration overrides.")
+            return
+        }
+    }
+    report.config_files = settings_layers(p).len()
+    if (try check_policy(p)).is_err() {
+        report.errors.push("Native commands cannot enforce the selected policy. Use upstream mise for this project.")
+        return
+    }
+    if p.trusted.contains("/") {
+        report.warnings.push("MISEBLOOD_TRUSTED_CONFIG_PATHS trusts the entire filesystem. Limit it to reviewed directories.")
+    }
+    for layer in settings_layers(p) {
+        if !(authorized(p, layer.source) ?? false) {
+            doctor_untrusted(mut report)
+            return
+        }
+    }
+    let settings = cli.clone()
+    task_settings(mut settings, p) catch {
+        Problem { .. } | std.sys.IoError { .. } => {
+            report.errors.push("Invalid task settings. Check the jobs setting.")
+            return
+        }
+    }
+    report.config = if cli.no_config { "disabled" } else if p.files.is_empty() { "none" } else { "trusted" }
+    let changes = Changes {}
+    if settings.no_env {
+        report.environment = "disabled"
+    } else {
+        let delta: Option<Changes> = try project_env(p)
+        if delta is .Some(env) {
+            changes = env
+            report.environment = "ok"
+        } else {
+            report.environment = "error"
+            report.errors.push("Cannot load the project environment. Check dotenv trust, variables, templates and unsupported hooks.")
+        }
+    }
+    doctor_tools(mut report, p, mut changes)
+}
+
+priv fn doctor_tools(mut report: DoctorReport, p: Project, mut changes: Changes) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    report.tools = "error"
+    let selection: Option<mbl.tools.Catalog> = try tool_catalog(p)
+    let .Some(catalog) = selection else {
+        report.errors.push("Cannot load tool declarations. Check tool configuration and trust.")
+        return
+    }
+    let .Some(tools) = (try mbl.tools.resolve(catalog)).ok() else {
+        report.errors.push("Tool resolution failed. Check lockfile pins, access and trusted paths.")
+        return
+    }
+    if !tools.unsupported.is_empty() {
+        report.errors.push("Unsupported tool request or installation layout. Check tool settings and MISEBLOOD_INSTALLS_DIR.")
+        return
+    }
+    report.missing = tools.missing.len()
+    if report.missing > 0 {
+        report.errors.push("Missing local installations. Run miseblood ls --missing to identify them.")
+    }
+    for tool in tools.selected {
+        if !tool.installed { continue }
+        if tool.version == "system" {
+            if !report.skipped.contains("system tool executables") { report.skipped.push("system tool executables") }
+            continue
+        }
+        report.installed += 1
+        if !mbl.tools.selection_tool(tool.name) {
+            if !report.skipped.contains("other backend executables") { report.skipped.push("other backend executables") }
+            continue
+        }
+        if !(tool.bins.any { bin => doctor_executable("$bin/${tool.name}") }) {
+            report.broken += 1
+        }
+    }
+    if report.broken > 0 {
+        report.errors.push("A core installation lacks its expected executable. Inspect miseblood bin-paths and file permissions.")
+    }
+    if report.missing > 0 || report.broken > 0 {
+        report.skipped.push("runtime activation")
+        return
+    }
+    if report.environment == "error" {
+        report.tools = "resolved"
+        report.skipped.push("runtime activation")
+        return
+    }
+    if (try runtime_paths(mut tools, p, changes)).is_err() {
+        report.errors.push("Cannot resolve a shared runtime. Check the local Rustup installation and settings.")
+        return
+    }
+    activate(mut changes, tools, p) catch {
+        Problem { .. } | std.sys.IoError { .. } => {
+            report.errors.push("Cannot activate these tools. Check backend environment settings.")
+            return
+        }
+    }
+    report.tools = "ok"
+}
+
+// Before dispatch, a malformed global MISE_* option can prevent discovery.
+// Keep a direct doctor request machine-readable without reinterpreting any
+// other command's arguments as a request for diagnostics.
+priv fn doctor_option_error(args: Vec<str>, move problem: Problem) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let name = args.get_cloned(0) ?? ""
+    if name != "doctor" && name != "dr" { fail problem }
+    doctor(Cli { rest: args.slice(1, args.len()) }, true)?
+}
+
+priv fn doctor(cli: Cli, invalid_options: bool = false) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let json = cli.rest == ["--json"] || cli.rest == ["-J"]
+    if !json && !cli.rest.is_empty() {
+        std.sys.Stdio.eprintln("usage: miseblood doctor [--json | -J]")
+        return 2
+    }
+    let report = DoctorReport {}
+    doctor_shell(mut report)
+    if invalid_options {
+        report.errors.push("Invalid global options. Check MISE_JOBS and boolean MISE settings.")
+    } else if report.errors.is_empty() {
+        doctor_project(mut report, cli)
+    }
+    if json {
+        output(std.json.encode_pretty(report))?
+        output("\n")?
+    } else {
+        output("${report.version} doctor\n")?
+        output("shell: ${report.shell}\nactivated: ${report.activated}\nshims on PATH: ${report.shims_on_path}\n")?
+        output("configuration: ${report.config} (${report.config_files} files)\nenvironment: ${report.environment}\n")?
+        output("tools: ${report.tools}")?
+        if report.tools != "skipped" {
+            output(" (${report.installed} installed, ${report.missing} missing, ${report.broken} broken)")?
+        }
+        output("\n")?
+        for warning in report.warnings { output("warning: $warning\n")? }
+        for problem in report.errors { output("error: $problem\n")? }
+        output("skipped: ${std.text.join(report.skipped, ", ")}\n")?
+    }
+    if report.errors.is_empty() { 0 } else { 1 }
+}

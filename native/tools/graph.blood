@@ -1,0 +1,102 @@
+namespace mbl.tools
+
+// The legacy layout appends the first 16 hex digits of a graph label to
+// package versions. This is only a directory name, never an integrity or
+// authenticity check. Payload verification remains the installer's job.
+priv fn valid_label(digest: str) -> bool {
+    if digest.len() != 71 || !digest.starts_with("sha256:") { return false }
+    for i in 7..71 {
+        if !std.text.is_ascii_hexdigit(digest.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn graph_suffix(graph: str, label: str) -> str {
+    let key = std.enc.hex_str(std.crypto.sha256(label))
+    "~$graph~${key[0..16]}"
+}
+
+// The cutoff changes the lock each time uv resolves it, but does not change
+// a frozen install. Preserve all other bytes of uv's standard TOML output.
+priv fn uv_without_cutoff(text: str) -> Option<str> {
+    let doc = toml.parse(text) catch { toml.Error { .. } => return .None }
+    let .Some(options) = doc.get_table("options") else { return .None }
+    if options.get("exclude-newer").is_none() { return .None }
+    let .Table(fields) = options else { return .None }
+    let remove_header = true
+    for field in fields {
+        if field.key != "exclude-newer" && !(field.value is .Table(_)) { remove_header = false }
+    }
+    let lines = text.split("\n")
+    let output: Vec<str> = []
+    let inside = false
+    let removed = false
+    for line in lines {
+        let key = line.trim()
+        if key.starts_with("[") { inside = key == "[options]" }
+        if inside && remove_header && key == "[options]" {
+            if !output.is_empty() && output[output.len() - 1].is_empty() { let _ = output.pop() ?? "" }
+            continue
+        }
+        if inside && key.starts_with("exclude-newer") {
+            let parts = std.text.splitn(key, "=", 2)
+            if parts.len() == 2 && parts[0].trim() == "exclude-newer" {
+                removed = true
+                continue
+            }
+        }
+        output.push(line.clone())
+    }
+    if removed { .Some(std.text.join(output, "\n")) } else { .None }
+}
+
+priv fn graph_label(text: str) -> str {
+    "sha256:${std.enc.hex_str(std.crypto.sha256(text))}"
+}
+
+// Only use a directly adjacent graph in a trusted project. These labels
+// reproduce legacy directory names, never an authentication decision.
+priv fn uv_label(dirs: Roots, pin: Pin) -> str needs { std.sys.Fs } {
+    let path = pin.uv_file.clone()
+    if path.is_empty() || (std.sys.Fs.resolve(path) ?? "") != path { return pin.digest.clone() }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 16 * 1024 * 1024) catch {
+        std.sys.IoError { .. } => return pin.digest.clone()
+    }
+    let raw = bytes.to_str() catch { std.Malformed { .. } => return pin.digest.clone() }
+    let text = raw.replace("\r\n", "\n")
+    let key = graph_label(text)
+    if key != pin.digest && (text == raw || graph_label(raw) != pin.digest) { return pin.digest.clone() }
+    let cache = "${dirs.cache}/uv-install-identity/2026.12.19/${key[7..key.len()]}"
+    if (try std.sys.Fs.read_regular_bounded_nofollow(cache, 71)).ok() is .Some(data) {
+        let cached = data.to_str() ?? ""
+        if valid_label(cached) { return cached }
+        if cached == "no-cutoff" { return pin.digest.clone() }
+    }
+    if uv_without_cutoff(text) is .Some(filtered) { return graph_label(filtered) }
+    pin.digest.clone()
+}
+
+// Only pipx and npm encode dependency graphs in these directory names.
+priv fn display_version(backend: str, raw: str) -> str {
+    let marker = if backend.starts_with("pipx:") { "~uv~" }
+        else if backend.starts_with("npm:") { "~aube~" }
+        else { return raw.clone() }
+    let pair = std.text.rsplit_once(raw, marker) catch { NotFound => return raw.clone() }
+    if pair.before.is_empty() || pair.after.len() != 16 { return raw.clone() }
+    for i in 0..16 {
+        if !std.text.is_ascii_hexdigit(pair.after.byte(i)) { return raw.clone() }
+    }
+    pair.before
+}
+
+priv fn suffix(pin: Pin, dirs: Roots, python: str) -> Option<str> needs { std.sys.Fs } {
+    if pin.graph.is_empty() { return .Some("") }
+    if !valid_label(pin.digest) { return .None }
+    if pin.graph == "aube" {
+        return .Some(graph_suffix("aube", "${pin.digest}\n"))
+    }
+    if !valid_version(python) || python == "system" { return .None }
+    let label = uv_label(dirs, pin)
+    let interpreter = "core:python:$python:${dirs.installs}/python/$python"
+    .Some(graph_suffix("uv", "$label\n$interpreter\n"))
+}

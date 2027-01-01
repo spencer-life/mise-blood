@@ -1,0 +1,146 @@
+namespace mbl.tools
+
+// Use the system trust store and checksum utility. Do not read curlrc, pass
+// through project credentials or run a downloader selected by a project's PATH.
+pub fn fetch_https(url: str, dir: str, filename: str, limit: u64) -> str
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/curl")
+    cmd.args = ["--disable", "--globoff", "--proto", "=https", "--proto-redir", "=https",
+        "--fail", "--silent", "--show-error", "--max-filesize", "$limit",
+        "--connect-timeout", "10", "--max-time", "150", "--retry", "2",
+        "--location", "--max-redirs", "5", "--write-out", "\n%{http_code}"]
+    if !filename.is_empty() {
+        cmd.args.push("--output")
+        cmd.args.push(filename.clone())
+    }
+    cmd.args.push("--")
+    cmd.args.push(url.clone())
+    cmd.env = .Some(["PATH=/usr/bin:/bin", "LC_ALL=C"])
+    cmd.cwd = dir.clone()
+    cmd.timeout_ns = 480000000000
+    let result = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { .. } => fail std.sys.io(.Invalid, "HTTPS download failed")
+        std.sys.IoError { kind, .. } => fail std.sys.io(kind, "/usr/bin/curl")
+    }
+    if result.timed_out || !result.stdout.ends_with("\n200") || result.stdout.len() - 4 > limit {
+        fail std.sys.io(.Invalid, "incomplete or invalid HTTPS response")
+    }
+    result.stdout[0..result.stdout.len() - 4].clone()
+}
+
+priv fn checksum(dir: str, file: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/sha256sum")
+    cmd.env = .Some(["PATH=/usr/bin:/bin", "LC_ALL=C"])
+    cmd.cwd = dir.clone()
+    cmd.args = ["--", file.clone()]
+    cmd.timeout_ns = 30000000000
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { .. } => fail std.sys.io(.Invalid, "checksum failed")
+        std.sys.IoError { kind, .. } => fail std.sys.io(kind, "/usr/bin/sha256sum")
+    }
+    let value = std.text.split_whitespace(out.stdout).get(0) ?? ""
+    if out.timed_out || !valid_sha256(value) { fail std.sys.io(.Invalid, "invalid checksum output") }
+    value
+}
+
+priv fn stage_install(stage: str, index: u64, item: Pending, local: str)
+    needs { std.sys.Fs, std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
+    let asset = item.asset
+    let target = "$stage/payload-$index"
+    let archive = "archive-$index"
+    let path = "$stage/$archive"
+    let size = if item.version.release is .Some(pin) { pin.size } else { 0 }
+    let limit = if size > 0 { size } else { MAX_MEMBER }
+    if local.is_empty() {
+        let _ = fetch_https(asset.url, stage, archive, limit)?
+    } else {
+        let info = std.sys.Fs.lstat(local)?
+        if !(info.kind is .File) || info.len > limit { fail std.sys.io(.Invalid, "invalid local archive") }
+        let opts = std.sys.CopyOptions { overwrite: .FailIfExists, mode: .Default }
+        let _ = std.sys.Fs.copy_file_with(local, path, opts)?
+    }
+    if checksum(stage, archive)? != asset.checksum { fail std.sys.io(.Invalid, "SHA-256 checksum mismatch") }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, limit)?
+    if size > 0 && raw.len() != size { fail std.sys.io(.Invalid, "incorrect locked archive size") }
+    std.sys.Fs.create_dir_mode(target, 0o700)?
+    unpack_asset(target, item, raw) catch {
+        std.os.Errno { .. } => fail std.sys.io(.Invalid, "invalid, unsafe or unsupported archive")
+    }
+    for name in asset.layout.programs {
+        if !verify_program(target, name) {
+            fail std.sys.io(.Invalid, "missing or invalid Linux x64 executable: $name")
+        }
+    }
+    write_marker(target, item) catch {
+        std.os.Errno { .. } => fail std.sys.io(.Invalid, "cannot record the installation")
+    }
+}
+
+priv fn store_data(dirs: Roots) -> str needs { std.sys.Env } fails { std.sys.IoError } {
+    let data = std.path.parent(dirs.installs) ?? fail std.sys.io(.Invalid, "invalid install root")
+    if mbl.layout.value("MISE_INSTALLS_DIR").is_some() || dirs.installs != "$data/installs" ||
+        nested(dirs.installs, dirs.cache) || nested(dirs.installs, dirs.state) ||
+        nested(dirs.cache, dirs.installs) || nested(dirs.state, dirs.installs) ||
+        !std.path.is_abs(dirs.state) || !std.path.is_normalized(dirs.state) {
+        fail std.sys.io(.Invalid, "unsupported installation roots")
+    }
+    data
+}
+
+// Reject an unavailable store before requesting release metadata. Do not
+// create a missing directory here. Publication repeats the slot checks.
+pub fn check_destinations(versions: Vec<Version>, project: str)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if !project.is_empty() {
+        let dir = pinned_root(project) ?? fail std.sys.io(.Denied, "project directory changed")
+        defer std.os.DirFd.close_quiet(move dir)
+        if !writable_directory(dir) { fail std.sys.io(.Denied, "cannot update the local configuration") }
+    }
+    let dirs = roots()
+    let paths: Vec<str> = [store_data(dirs)?, dirs.installs.clone(), dirs.cache.clone(), dirs.state.clone()]
+    for v in versions {
+        if !valid_slot(dirs, v, true) ||
+            (v.release.is_none() && !stable_triple(v.version) && interrupted(dirs, v.name, v.version)?) {
+            fail std.sys.io(.Denied, "unsafe, occupied or incomplete installation slot")
+        }
+        paths.push("${dirs.installs}/${folder(v.name)}")
+    }
+    for path in paths {
+        ensure_store(path, false) catch {
+            std.os.Errno { .. } => fail std.sys.io(.Denied, "expected user-owned, canonical installation directories")
+        }
+    }
+}
+
+pub fn install_all(items: Vec<Pending>, local: str, quiet: bool)
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.os.Libc, std.sys.Process, Publish } fails { std.sys.IoError } {
+    if items.is_empty() { return }
+    if items.len() > 1 && !local.is_empty() { fail std.sys.io(.Invalid, "one archive can install only one tool") }
+    let dirs = roots()
+    let data = store_data(dirs)?
+    let seen: std.Set<str> = std.Set.new()
+    for item in items {
+        if !seen.insert(item.version.install_path.clone()) || !valid_slot(dirs, item.version) {
+            fail std.sys.io(.Denied, "unsafe, occupied or incomplete installation slot")
+        }
+    }
+    for root in [data.clone(), dirs.cache.clone(), dirs.state.clone()] {
+        ensure_store(root) catch {
+            std.os.Errno { .. } => fail std.sys.io(.Denied, "expected user-owned, canonical data and cache directories")
+        }
+    }
+    // Complete every download, digest check and extraction before publishing
+    // the first version. Each version is committed in a single no-replace call.
+    let stage = std.r#test.TempDir.new_in(data, "miseblood-install")?
+    defer std.r#test.TempDir.close_quiet(move stage)
+    for i in 0..items.len() {
+        stage_install(stage.path(), i, items[i], local)?
+    }
+    for i in 0..items.len() {
+        let v = items[i].version
+        publish(dirs, data, stage.path(), "payload-$i", v) catch {
+            std.os.Errno { .. } => fail std.sys.io(.Denied, "busy or unsafe installation slot: ${v.name}@${v.version}")
+        }
+        if !quiet { std.sys.Stdio.eprintln("miseblood ${v.name}@${v.version}  ⇢ installed") }
+    }
+}

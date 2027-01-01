@@ -1,0 +1,47 @@
+namespace mbl
+
+// Path exclusions apply to script and include discovery. Ordinary inline tasks
+// and tool execution remain available in projects using this setting.
+priv fn exclude(mut b: Book, root: str, name: str) needs { std.sys.Fs, std.sys.Env } fails { Problem, std.sys.IoError } {
+    if name.is_empty() || name.contains("{{") || name.contains("\0") { fail invalid("invalid task exclusion") }
+    let input = if name.starts_with("~/") {
+        let home = std.sys.Env.var_non_empty("HOME") ?? fail invalid("HOME is unset")
+        std.path.join(home, name[2..].clone())
+    } else { std.path.join(root, name) }
+    let actual = if b.preview { input.clone() } else { std.path.resolve(input)? }
+    b.excluded.push(std.path.normalize(input))
+    if actual != input { b.excluded.push(actual) }
+}
+
+priv fn load_exclusions(mut b: Book, p: Project) needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    exclude_layers(mut b, settings_layers(p))?
+    for value in (std.sys.Env.var_non_empty("MISE_TASK_DISABLE_PATHS") ?? "").split(":") {
+        if !value.is_empty() { exclude(mut b, p.cwd, value)? }
+    }
+}
+
+priv fn exclude_layers(mut b: Book, layers: Vec<Layer>) needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    for layer in layers {
+        let .Some(settings) = layer.doc.get_table("settings") else { continue }
+        if settings.get_table("task") is .Some(task) {
+            for value in field_list(task, "disable_paths")? {
+                exclude(mut b, layer.root, value)?
+            }
+        }
+        for value in field_list(settings, "task_disable_paths")? {
+            exclude(mut b, layer.root, value)?
+        }
+    }
+}
+
+priv fn excluded(b: Book, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if b.excluded.is_empty() { return false }
+    let logical = std.path.normalize(path)
+    for base in b.excluded { if below(logical, base) { return true } }
+    if b.preview { return false }
+    let actual = std.path.resolve(path)?
+    if actual != logical {
+        for base in b.excluded { if below(actual, base) { return true } }
+    }
+    false
+}

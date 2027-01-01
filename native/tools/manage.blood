@@ -1,0 +1,315 @@
+namespace mbl.tools
+
+// Tool management is limited to configurations that require no backend
+// hooks, plugins, package graphs or additional lockfile writes.
+priv fn local_config(doc: toml.Value) -> bool {
+    for key in ["plugins", "hooks", "alias", "packages", "skills", "bootstrap", "flake"] {
+        if doc.get(key).is_some() { return false }
+    }
+    if doc.get_table("settings") is .Some(s) {
+        if s.get_bool("lockfile") ?? false { return false }
+        if (s.get_str("install_layout") ?? "legacy") != "legacy" { return false }
+    }
+    true
+}
+
+priv fn local_spec(item: toml.Value) -> bool {
+    if item is .Str(_) { return true }
+    if item is .Table(options) {
+        let allowed: Vec<str> = ["version", "prefix", "path", "os"]
+        for opt in options {
+            if !allowed.contains(opt.key) { return false }
+        }
+        return true
+    }
+    false
+}
+
+pub fn install_selection(c: Catalog, specs: Vec<str>, explicit_owner: str = "") -> Vec<Version>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    if !std.os.linux() || c.identity || c.management_unsupported || !c.unsupported.is_empty() ||
+        (std.sys.Env.var_non_empty("MISE_INSTALL_LAYOUT") ?? "legacy") != "legacy" {
+        fail std.sys.io(.Invalid, "unsupported install layout, backend option or hook")
+    }
+    let selected: Vec<Version> = []
+    if specs.is_empty() {
+        let r = resolve(c)?
+        if !r.unsupported.is_empty() || (r.missing.any { item => item.contains("@prefix:") }) {
+            fail std.sys.io(.Invalid, "unsupported install selection")
+        }
+        return r.selected
+    }
+    // Each explicit specifier retains its own lock owner. Unrelated missing
+    // tools must not block a named install or a dry run.
+    for spec in specs {
+        let (name, _) = split_spec(spec)
+        let requested = c.clone()
+        requested.requests = Map.new()
+        if name.starts_with("pipx:") && c.requests.lookup("python") is .Some(interpreter) {
+            requested.requests.insert("python", interpreter)
+        }
+        if c.requests.lookup(name) is .Some(req) {
+            if req.versions.is_empty() { fail std.sys.io(.Invalid, "tool excluded on this platform") }
+            requested.requests.insert(name.clone(), req)
+        }
+        if !set_request(mut requested, spec, explicit_owner) { fail std.sys.io(.Invalid, "invalid tool request") }
+        let r = resolve(requested)?
+        if !r.unsupported.is_empty() { fail std.sys.io(.Invalid, "unsupported install request") }
+        let before = selected.len()
+        for v in r.selected {
+            if v.name == name { selected.push(v.clone()) }
+        }
+        if selected.len() == before { fail std.sys.io(.Invalid, "no matching tool to install") }
+    }
+    selected
+}
+
+// Match 64-bit Linux std::path::Path::hash and mise-util's hash_to_str.
+// The cache key identifies an advisory lock. It conveys no authenticity.
+priv fn lock_name(marker: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    let chunks: u64 = 0
+    for part in marker.split("/") {
+        if part.is_empty() || part == "." { continue }
+        bytes.push_str(part)
+        chunks = chunks.wrapping_add(part.len()).rotate_right(2)
+    }
+    bytes.push_u64_le(chunks)
+    std.text.fmt_hex_u64(std.crypto.siphash24(0, 0, bytes), 0)
+}
+
+priv fn nested(root: str, path: str) -> bool {
+    root == path || path.starts_with("$root/")
+}
+
+priv fn trusted_path(path: str, trusted: Vec<str>) -> bool {
+    if !std.path.is_abs(path) || !std.path.is_normalized(path) { return false }
+    for root in trusted {
+        if root != "/" && std.path.is_abs(root) && std.path.is_normalized(root) && nested(root, path) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn canonical(path: str) -> bool needs { std.sys.Fs } {
+    path != "/" && !path.contains(":") && std.path.is_abs(path) && std.path.is_normalized(path)
+        && (std.sys.Fs.resolve(path) ?? "") == path && installed_dir(path)
+}
+
+// The lock and the install slot live under different roots. Anchor each one
+// at a host directory and reject symbolic links in *every* parent component.
+priv fn pinned_root(path: str) -> std.os.DirFd needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let witness = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch {
+        std.sys.IoError { .. } => fail std.os.Errno { code: std.os.EACCES }
+    }
+    defer std.sys.Fs.close_quiet(move witness)
+    if !std.sys.Fs.allow_native_child_mutations(witness) { fail std.os.Errno { code: std.os.EPERM } }
+    let original = std.sys.Fs.stat_fd(witness) catch {
+        std.sys.IoError { .. } => fail std.os.Errno { code: std.os.EACCES }
+    }
+    let dir = std.os.DirFd.open_dir("/")?
+    for part in path.split("/") {
+        if part.is_empty() { continue }
+        let next = dir.open_dir_at_nofollow(part) catch {
+            std.os.Errno { code } => {
+                std.os.DirFd.close_quiet(move dir)
+                fail std.os.Errno { code }
+            },
+        }
+        std.os.DirFd.close_quiet(move dir)
+        dir = next
+    }
+    errdefer std.os.DirFd.close_quiet(move dir)
+    let current = std.sys.stat_meta(dir.borrow().fstat()?)
+    if original.file_id().is_none() || original.file_id() != current.file_id() {
+        fail std.os.Errno { code: std.os.EPERM }
+    }
+    dir
+}
+
+priv fn subdir(parent: std.os.DirFd, name: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    parent.open_dir_at_nofollow(name) catch {
+        std.os.Errno { code } => {
+            if code != std.os.ENOENT { fail std.os.Errno { code } }
+            parent.mkdir_at_bytes(name, 0o700)?
+            parent.open_dir_at_nofollow(name)?
+        },
+    }
+}
+
+priv fn absent(path: str) -> bool needs { std.sys.Fs } {
+    let _ = std.sys.Fs.lstat(path) catch { std.sys.IoError { kind, .. } => return kind is .NotFound }
+    false
+}
+
+priv fn clean_slot(dirs: Roots, tool: str, version: str) -> bool needs { std.sys.Fs } {
+    let state = "${dirs.state}/incomplete-installs/$tool/$version"
+    let cache = "${dirs.cache}/$tool/$version"
+    absent("$state/incomplete") && absent("$state/postinstall-token") &&
+        absent("$cache/incomplete") && absent("$cache/postinstall-token")
+}
+
+// Refuse legacy slots that another backend owns. A new user link has no
+// sidecar. Existing Rust manifests are only read and are never rewritten.
+priv fn core_slot(installs: str, tool: str) -> bool needs { std.sys.Fs } {
+    compatible_slot(installs, tool, InstalledTool { name: tool.clone(), backend: "core:$tool" })
+}
+
+priv fn compatible_slot(installs: str, tool: str, expected: InstalledTool) -> bool needs { std.sys.Fs } {
+    for path in [installs.clone(), "$installs/$tool"] {
+        if !absent(path) && !canonical(path) { return false }
+    }
+    // The legacy records can carry backend-specific ownership and options.
+    // They are readable for queries, but only upstream may migrate them.
+    for name in [".mise.backend", ".mise.backend.json"] {
+        if !absent("$installs/$tool/$name") { return false }
+    }
+    let sidecar = "$installs/$tool/.mise.backend.toml"
+    for path in ["$installs/.mise-installs.toml", sidecar.clone()] {
+        if absent(path) { continue }
+        let doc = read_toml(path) catch { std.sys.IoError { .. } => return false }
+        let entry: Option<toml.Value> = if path == sidecar { .Some(doc) } else { doc.get(tool) }
+        if entry is .Some(meta) {
+            if (meta.get_str("short") ?? "") != expected.name || (meta.get_str("full") ?? "core:$tool") != expected.backend {
+                return false
+            }
+            if meta.get("opts").is_some() { return false }
+        }
+    }
+    true
+}
+
+// A linked install may expose either directory as its contents change.
+// Validate both before touching the store, then again under the version lock.
+priv fn safe_link_source(dirs: Roots, source: str) -> bool needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+    if !approved(dirs, source) || !canonical(source) { return false }
+    for name in ["bin", ".mise-bins"] {
+        let dir = "$source/$name"
+        if absent(dir) { continue }
+        if !canonical(dir) || (try check_local_bin(dirs, dir)).is_err() { return false }
+    }
+    true
+}
+
+priv struct Link {
+    pub tool: str,
+    pub version: str,
+    pub source: str,
+}
+
+priv fn slot_lock(dirs: Roots, tool: str, version: str) -> std.os.Fd
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let cache = pinned_root(dirs.cache)?
+    defer std.os.DirFd.close_quiet(move cache)
+    owned_dir(cache)?
+    let locks = subdir(cache, "lockfiles")?
+    defer std.os.DirFd.close_quiet(move locks)
+    owned_dir(locks)?
+    let id = lock_name("${dirs.cache}/$tool/$version/incomplete")
+    let flags = std.sys.open_flags(.ReadWriteCreateNoFollow) | std.os.O_NONBLOCK | std.os.O_CLOEXEC
+    let lock = locks.open_at_bytes(id, flags, 0o600)?
+    errdefer std.os.close_quiet(move lock)
+    let st = lock.fstat()?
+    let info = std.sys.stat_meta(st)
+    if !(info.kind is .File) || info.nlink != 1 || (info.mode & 0o022) != 0 ||
+        std.os.current_euid() != .Some(std.sys.stat_uid(st)) {
+        fail std.os.Errno { code: std.os.EPERM }
+    }
+    std.os.flock(lock, .ExclusiveNonBlocking)?
+    lock
+}
+
+priv fn create_link(dirs: Roots, data: str, link: Link) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc } fails { std.os.Errno } {
+    let tool = link.tool.clone()
+    let version = link.version.clone()
+    let source = link.source.clone()
+    let store = pinned_root(data)?
+    defer std.os.DirFd.close_quiet(move store)
+    owned_dir(store)?
+    let lock = slot_lock(dirs, tool, version)?
+    defer std.os.close_quiet(move lock)
+    if !clean_slot(dirs, tool, version) { return reject("installation is incomplete or busy") }
+    let installs = subdir(store, "installs")?
+    defer std.os.DirFd.close_quiet(move installs)
+    owned_dir(installs)?
+    let dir = subdir(installs, tool)?
+    defer std.os.DirFd.close_quiet(move dir)
+    owned_dir(dir)?
+    if !safe_link_source(dirs, source) { return reject("link source or executable target changed") }
+    // symlinkat is the no-replace operation. Never delete a slot, including
+    // dangling links. A repeat of the exact same absolute link is harmless.
+    std.os.symlinkat(source, dir, version) catch {
+        std.os.Errno { code } => {
+            if code != std.os.EEXIST { fail std.os.Errno { code } }
+            let buf: Vec<u8> = Vec.filled(source.len() + 1, 0)
+            let count = std.os.readlinkat(dir, version, mut buf.items.slice_mut(0, buf.len())) ?? 0
+            if count != source.len() || buf.slice(0, count) != std.bytes.of_str(source) {
+                return reject("tool version already exists")
+            }
+        },
+    }
+    0
+}
+
+priv fn local_link(c: Catalog, args: Vec<str>, cwd: str, trusted: Vec<str>) -> Option<u8>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    if args.len() != 3 || args[1].starts_with("-") || args[2].starts_with("-") { return .None }
+    let (tool, version) = split_spec(args[1])
+    if !selection_tool(tool) { return .None }
+    if !valid_version(version) || version.len() > 255 { return .Some(reject("expected a concrete tool version")) }
+    let labels: Vec<str> = ["local", "custom", "brew"]
+    if !labels.contains(version) && (try semver.Version.parse(version)).is_err() {
+        return .None
+    }
+    if c.disabled.contains(tool) || std.sys.Env.var_non_empty("MISE_DISABLE_TOOLS").is_some() {
+        return .None
+    }
+    let data = mbl.layout.value("MISE_DATA_DIR") ?? ""
+    let dirs = roots()
+    dirs.trusted = trusted.clone()
+    dirs.other_grants = c.other_grants.clone()
+    if !canonical(data) { return .Some(reject("link requires an explicit existing canonical MISEBLOOD_DATA_DIR")) }
+    if dirs.installs != "$data/installs" { return .None }
+    if !core_slot(dirs.installs, tool) { return .Some(reject("unsafe install path or incompatible backend")) }
+    if !absent("${dirs.installs}/.mise") { return .None }
+    if mbl.layout.value("MISE_CACHE_DIR").is_none() || !canonical(dirs.cache) {
+        return .Some(reject("link requires an explicit existing canonical MISEBLOOD_CACHE_DIR"))
+    }
+    let raw = std.path.join(cwd, args[2])
+    let source = std.path.normalize(raw)
+    if args[2].is_empty() || !canonical(cwd) || !trusted_path(cwd, trusted) ||
+        !approved(dirs, source) || (std.sys.Fs.resolve(raw) ?? "") != source {
+        return .Some(reject("link requires a trusted working directory and an existing trusted directory"))
+    }
+    if nested(source, data) || nested(data, source) || nested(source, dirs.cache) || nested(dirs.cache, source) {
+        return .Some(reject("link source would overlap the data or cache directory"))
+    }
+    if !clean_slot(dirs, tool, version) { return .Some(reject("installation is incomplete or busy")) }
+    if !safe_link_source(dirs, source) {
+        return .Some(reject("link requires existing, trusted directories and executable targets"))
+    }
+    let link = Link { tool: tool.clone(), version: version.clone(), source }
+    let result = create_link(dirs, data, link) catch {
+        std.os.Errno { code } => reject("cannot link $tool@$version: ${std.os.Errno { code }.message()}"),
+    }
+    .Some(result)
+}
+
+// None means an upstream operation. It is never returned after a write.
+pub fn manage(c: Catalog, args: Vec<str>, cwd: str, trusted: Vec<str>) -> Option<u8>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    if args.is_empty() || !std.os.linux() || c.identity || c.locked || c.management_unsupported || !c.unsupported.is_empty() {
+        return .None
+    }
+    if (std.sys.Env.var_non_empty("MISE_INSTALL_LAYOUT") ?? "legacy") != "legacy" { return .None }
+    for key in ["MISE_LOCKED", "MISE_LOCKFILE", "MISE_FORCE"] {
+        let value = std.sys.Env.var_non_empty(key) ?? "0"
+        if value != "0" && value != "false" { return .None }
+    }
+    match args[0] {
+        "link" | "ln" => local_link(c, args, cwd, trusted),
+        _ => .None,
+    }
+}

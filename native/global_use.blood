@@ -1,0 +1,86 @@
+namespace mbl
+
+// Global selection cannot inherit a project, task settings, lockfile or
+// backend. This path has no installer, subprocess or publication capability.
+priv fn global_selection(cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let scope = cli.global_only
+    let argv: Vec<str> = [cli.verb.clone()]
+    for arg in cli.rest {
+        if arg == "-g" || arg == "--global" {
+            if scope { fail invalid("specify --global once") }
+            scope = true
+        } else if arg != "--offline" || cli.verb != "use" { argv.push(arg.clone()) }
+    }
+    if !scope || cli.local_only || !cli.profile.is_empty() || flag_env("MISE_AUTO_ENV")? ||
+        flag_env("MISE_ENV_CONF_D")? || (argv.contains("--pin") && argv.contains("--fuzzy")) {
+        fail invalid("global tool selection requires a single scope and pin policy without profiles")
+    }
+    if cli.dir != "." {
+        let dir = std.path.resolve(cli.dir)?
+        let root = mbl.layout.config_dir()
+        if !(std.sys.Fs.stat(dir)?.kind is .Dir) || dir == root || std.path.is_under_in(.Posix, dir, root) {
+            fail invalid("choose a working directory outside the global configuration directory")
+        }
+    }
+    let empty = Project { cwd: "", config_dir: "" }
+    check_policy(empty)?
+    if cli.verb == "use" { check_tree_policy(empty)? }
+    if cli.quiet || cli.silent { argv.push("--quiet") }
+    let pin: Option<bool> = .None
+    if std.sys.Env.var_non_empty("MISE_PIN").is_some() { pin = .Some(flag_env("MISE_PIN")?) }
+    mbl.editor.select_global(argv, pin)?
+}
+
+// Permit a local override after global use, including after the last global
+// tool is removed. No project inputs are passed to an installer on this path.
+priv fn select_over_defaults(p: Project, cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let target = std.path.join(p.cwd, "mise.toml")
+    if !p.roots.contains(p.cwd) || !p.unfiltered.is_empty() { fail invalid("expected full local discovery") }
+    require_trust(p, target)?
+    for layer in p.files {
+        if layer.global && mbl.editor.plain_defaults(layer.doc, layer.source) { continue }
+        if layer.global || layer.source != target {
+            fail invalid("local tool selection supports only a trusted, tools-only global config.toml alongside mise.toml")
+        }
+    }
+    if cli.verb == "use" { check_tree_policy(p)? }
+    let plan = mbl.editor.Selection { installed_only: true, offline: true }
+    if std.sys.Env.var_non_empty("MISE_PIN").is_some() { plan.pin = .Some(flag_env("MISE_PIN")?) }
+    let args = args_for(cli).filter { arg => cli.verb != "use" || arg != "--offline" }
+    if cli.quiet || cli.silent { args.push("--quiet") }
+    mbl.editor.run_with_plan(p.cwd, args, p.trusted, mut plan)?
+}
+
+// A recursive project grant must never implicitly authorize an edit to the
+// user's configuration. The opened directory must have its own exact grant.
+pub fn global_approved(path: str, opened: std.sys.Stat) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let grant = grant_identity(path) ?? return false
+    if grant.device != opened.dev || grant.inode != opened.inode { return false }
+    let dir = store_directory(path, false) ?? return false
+    defer std.os.DirFd.close_quiet(move dir)
+    let key = "MISEBLOOD_TRUSTED_CONFIG_PATHS"
+    if std.sys.Env.var_bytes(key).is_none() {
+        let saved = stored_grants() ?? return false
+        return saved.roots.contains(grant)
+    }
+    let home = std.sys.Env.var_non_empty("HOME") ?? return false
+    let approved = false
+    for entry in (std.sys.Env.var(key) ?? "").split(":") {
+        if entry.is_empty() { continue }
+        let root = if entry.starts_with("~/") { "$home/${entry[2..]}" } else { entry.clone() }
+        if !std.path.is_abs(root) || std.text.escape_term_hazards(root) != root { return false }
+        if root == path { approved = true }
+    }
+    approved
+}
+
+// Use the same read-only ownership and ancestor checks as shim dispatch.
+// Check the search directory itself even when the binary is an in-tree link.
+pub fn global_bin(dir: str, target: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let search = store_directory(dir, false) ?? return false
+    defer std.os.DirFd.close_quiet(move search)
+    target.is_empty() || (try shim_executable(target)).is_ok()
+}

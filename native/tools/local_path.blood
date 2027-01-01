@@ -1,0 +1,92 @@
+namespace mbl.tools
+
+priv struct PathOrigin {
+    pub source: str,
+    pub root: str,
+}
+
+// Resolve the path as written before following links. Rust keeps ".." in
+// display paths. Collapsing it first would change which directory a parent
+// component names immediately after a symlink.
+priv fn tool_path(raw: str, origin: PathOrigin, home: str) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if raw.is_empty() || raw.contains("{{") { fail std.sys.io(.Invalid, "tool path") }
+    let parent = std.path.parent(origin.source) ?? ""
+    let fragment = (std.path.parent(parent) ?? "").ends_with("/conf.d")
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b < 32 || b == 127 || b == '"' || b == '\'' || b == '`' || b == '\\' || b == '$' || b == ':' {
+            fail std.sys.io(.Invalid, "tool path")
+        }
+    }
+    let base = if std.path.is_abs(raw) { "/" }
+        else if raw == "~" || raw.starts_with("~/") { home.clone() }
+        // Environment selections see -C, explicit CLI selectors retain the original cwd.
+        else if origin.source.starts_with("MISEBLOOD_TOOL_") && !origin.root.is_empty() { origin.root.clone() }
+        else if !std.path.is_abs(origin.source) { std.path.resolve(".")? }
+        else if fragment || origin.root.is_empty() { parent }
+        else { origin.root.clone() }
+    if !std.path.is_abs(base) || base.contains(":") { fail std.sys.io(.Invalid, "tool path root") }
+    let rest = if raw == "~" { "" } else { std.text.strip_prefix(raw, "~/") ?? raw.clone() }
+    for part in rest.split("/") {
+        if part.is_empty() || part == "." { continue }
+        base = std.path.join(base, part)
+    }
+    base
+}
+
+priv fn approved(dirs: Roots, path: str) -> bool needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+    trusted_path(path, dirs.trusted) ||
+        (!dirs.other_grants.is_empty() && mbl.approved_tool_path(path, dirs.other_grants))
+}
+
+// Validate both the spelling and the final target, including links in parent
+// directories. Security failures are I/O errors, never delegable options.
+priv fn trusted_target(dirs: Roots, path: str) -> str needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    if !approved(dirs, std.path.normalize(path)) {
+        fail std.sys.io(.Denied, "untrusted local tool path")
+    }
+    let physical = std.sys.Fs.resolve(path)?
+    if !approved(dirs, physical) || physical.contains(":") {
+        fail std.sys.io(.Denied, "untrusted local tool target")
+    }
+    physical
+}
+
+priv fn check_local_dir(dirs: Roots, path: str) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    let physical = trusted_target(dirs, path)?
+    if !installed_dir(physical) || !installed_dir(path) {
+        fail std.sys.io(.NotFound, "local tool directory")
+    }
+}
+
+// A command or task shell may search every entry exposed on PATH.
+// Verify each link before exposing a directory or registering an install.
+priv fn check_local_bin(dirs: Roots, bin: str) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    check_local_dir(dirs, bin)?
+    for entry in std.sys.Fs.list(bin)? {
+        if !(entry.kind is .Symlink) { continue }
+        let target = trusted_target(dirs, "$bin/${entry.name}")?
+        let _ = std.sys.Fs.stat(target)?
+    }
+}
+
+priv fn local_path_version(dirs: Roots, name: str, spec: str, backend: str, origin: PathOrigin) -> Version
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    if backend.is_empty() { fail std.sys.io(.Invalid, "unknown tool backend for a local path") }
+    let raw = std.text.strip_prefix(spec, "path:") ?? ""
+    let home = dirs.tilde_home.clone()
+    let path = tool_path(raw, origin, home)?
+    check_local_dir(dirs, path)?
+    let bins = bin_dirs(path, backend)
+    if bins.is_empty() { fail std.sys.io(.NotFound, "local tool executable directory") }
+    for bin in bins { check_local_bin(dirs, bin)? }
+    let display = if home.is_empty() || !nested(home, path) { path.clone() }
+        else { "~${path[home.len()..path.len()]}" }
+    let label = "path:$display"
+    Version {
+        name: name.clone(), version: label.clone(), requested: label, source: origin.source.clone(),
+        original: spec.clone(), backend: backend.clone(), install_path: path.clone(),
+        installed: true, bins, linked: (try std.sys.Fs.read_link(path)).is_ok(),
+    }
+}

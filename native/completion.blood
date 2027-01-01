@@ -1,0 +1,182 @@
+namespace mbl
+
+// Keep command names and their aliases together. No registry queries, remote
+// versions, command execution, environment expansion or argument completers.
+priv const COMPLETE_COMMANDS: str = """
+activate backends backend backend-list b bin-paths capabilities completion completions config cfg toml
+current deactivate dirs doctor dr env e exec x fmt help hook-env install i latest link ln
+list ls list-all list-remote ls-remote outdated registry reshim run r search set settings shell sh status tasks task
+tool trust untrust uninstall upgrade up unuse unset use vars version where which
+"""
+
+priv const COMPLETE_GLOBALS: str = """
+-C --cd -E --env -P --profile -j --jobs -g --global -l --local --no-config --no-env
+--offline --no-color --quiet -q --verbose -v --silent -S --help -h --version -V
+"""
+
+priv const COMPLETE_RUN: str = """
+-C --cd -E --env -P --profile -j --jobs -g --global --no-global --no-config --no-env
+--offline --verbose --quiet -q --silent -S --dry-run -n --json --force -f --continue-on-error -c
+--timings --no-timings --skip-deps --skip-tools --timeout --output -o --shell -s
+--dir -d --tool -t --help -h
+"""
+
+priv const COMPLETE_LIST: str = """
+--json --name-only --extended -x --global -g --local -l --no-global --include-global
+--hidden --tag --no-header
+"""
+
+priv fn completion_flags(verb: str, sub: str) -> str {
+    match verb {
+        "tasks" => match sub {
+            "info" => "--json"
+            "deps" => "--dot"
+            "history" => "--summary -s --json -J --source"
+            "validate" => ""
+            _ => COMPLETE_LIST
+        }
+        "config" if sub == "" || sub == "ls" || sub == "list" => "--json --no-header"
+        "settings" if sub == "get" || sub == "set" || sub == "unset" => "--local -l"
+        "settings" => "--local -l --json -J"
+        "vars" => "--json --json-extended"
+        "trust" => "--show --json --untrust"
+        "activate" => "--shims"
+        "reshim" | "uninstall" => "--dry-run -n"
+        "shell" | "sh" => "--unset -u --all --offline"
+        "hook-env" => "--shell -s --shell-pid --force -f --quiet -q"
+        "completion" | "completions" => "--no-config"
+        "env" => "--json --paths --dotenv --shell -s"
+        "exec" => "--"
+        "ls" | "list" => "--json -J --current -c --installed -i --missing -m --backend -b --prefix --no-header --offline --global -g --local -l --no-global --project"
+        "which" => "--tool -t --version --plugin --complete"
+        "tool" => "--json -J --backend --installed --active --requested --config-source --description --url --tool-options"
+        "bin-paths" => "--json -J --bin-names"
+        "install" | "i" => "--locked --archive --dry-run -n --dry-run-code --json -J --offline --quiet -q --silent -S"
+        "use" => "--global -g --pin --fuzzy --offline --dry-run -n --dry-run-code --quiet -q"
+        "unuse" => "--global -g --no-prune --quiet -q"
+        "registry" => "--json -J --backend -b --hide-aliased --complete"
+        "search" => "--all -a --match-type -m --no-header --complete --complete-ids"
+        "latest" => "--installed -i --offline --minimum-release-age --before"
+        "ls-remote" | "list-remote" | "list-all" => "--json -J --prerelease --offline --minimum-release-age --before --no-versions-host"
+        "outdated" => "--json -J --bump -b --installed --offline --global -g --no-global --local"
+        "upgrade" | "up" => "--dry-run -n --dry-run-code --bump --pin --prune --no-prune --exclude -x --installed --global --local --no-global --offline"
+        "fmt" => "--check -c --stdin -s"
+        "capabilities" | "dirs" => "--json"
+        "status" | "doctor" | "dr" => "--json -J"
+        _ => ""
+    }
+}
+
+priv fn completion_words(verb: str) -> str {
+    match verb {
+        "help" | "capabilities" => COMPLETE_COMMANDS
+        "tasks" => "ls list info deps history validate"
+        "config" => "ls list get set unset"
+        "settings" => "ls list get set unset"
+        "vars" | "backends" | "backend" | "backend-list" | "b" => "ls list"
+        "activate" | "deactivate" | "completion" | "completions" => "bash zsh"
+        _ => ""
+    }
+}
+
+priv struct Suggestions {
+    words: str = "",
+    tasks: bool = false,
+    top: bool = false,
+}
+
+// The sentinel is appended only after splitting the line. The ordinary CLI
+// parser consumes completed global/run flags, their values and scope options.
+// No dispatch path is available to the input line.
+priv const COMPLETION_CURSOR: str = "__miseblood_completion_cursor"
+
+priv fn completion_context(mut cli: Cli, prefix: str) -> Suggestions {
+    let flag = prefix.starts_with("-")
+    if cli.verb == COMPLETION_CURSOR {
+        return Suggestions { words: if flag { COMPLETE_GLOBALS } else { COMPLETE_COMMANDS }, tasks: !flag, top: true }
+    }
+    if cli.verb == "run" && cli.output_mode == COMPLETION_CURSOR {
+        return Suggestions { words: "interleave silent" }
+    }
+    if (cli.rest.pop() ?? "") != COMPLETION_CURSOR { return Suggestions {} }
+    let last = if cli.rest.is_empty() { "" } else { cli.rest[cli.rest.len() - 1].clone() }
+    if cli.verb == "run" {
+        if cli.rest.is_empty() {
+            return if flag { Suggestions { words: COMPLETE_RUN } } else { Suggestions { tasks: true } }
+        }
+        return Suggestions { tasks: last == ":::" && !flag }
+    }
+    let sub = cli.rest.get_cloned(0) ?? ""
+    if (cli.verb == "hook-env" || cli.verb == "env") && (last == "-s" || last == "--shell") {
+        return Suggestions { words: if cli.verb == "env" { "bash sh zsh" } else { "bash zsh" } }
+    }
+    if cli.verb == "search" && (last == "-m" || last == "--match-type") {
+        return Suggestions { words: "contains equal fuzzy" }
+    }
+    if cli.verb == "tasks" && sub == "history" && last == "--source" {
+        return Suggestions { words: "native upstream" }
+    }
+    if flag { return Suggestions { words: completion_flags(cli.verb, sub) } }
+    if cli.verb == "tasks" && (sub == "info" || sub == "deps" || sub == "history") {
+        for i in 1..cli.rest.len() {
+            if sub != "deps" && !cli.rest[i].starts_with("-") { return Suggestions {} }
+        }
+        return Suggestions { tasks: true }
+    }
+    if cli.rest.is_empty() || (cli.verb == "activate" && cli.rest == ["--shims"]) ||
+        ((cli.verb == "completion" || cli.verb == "completions") && cli.rest == ["--no-config"]) {
+        return Suggestions { words: completion_words(cli.verb) }
+    }
+    Suggestions {}
+}
+
+priv fn candidates(line: str, disabled: bool, colon: bool) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.os.Libc } {
+    if line.is_empty() || line.contains("\n") || line.contains("\r") || line.contains("\0") || line.ends_with("\\") {
+        return []
+    }
+    // A literal trailer retains the empty word after a space and permits
+    // quoted paths in preceding arguments without evaluating shell syntax.
+    let words = split_words("${line}x") ?? return []
+    if words.len() < 2 || words.len() > 256 { return [] }
+    let cursor = words.pop() ?? return []
+    if cursor.is_empty() || cursor.len() > 1025 || words.contains("--") { return [] }
+    let prefix = cursor[0..cursor.len() - 1].clone()
+    let offset: u64 = if words[0] == "command" { 1 } else { 0 }
+    let name = words.get_cloned(offset) ?? return []
+    if (std.path.file_name(name) ?? "") != "miseblood" { return [] }
+    let input = words.slice(offset + 1, words.len())
+    input.push(COMPLETION_CURSOR.clone())
+    let cli = options(input) ?? return []
+    if disabled { cli.no_config = true }
+    let context = completion_context(mut cli, prefix)
+    let values = std.text.split_whitespace(context.words)
+    if context.tasks && !cli.no_config {
+        let tasks = completion_tasks(cli, context.top, prefix) ?? []
+        for task in tasks { values.push(task.clone()) }
+    }
+    let skip: u64 = 0
+    if colon && (try std.text.rfind(prefix, ":")).ok() is .Some(pos) { skip = pos + 1 }
+    let out: Vec<str> = []
+    for word in values {
+        if word.starts_with(prefix) && word.len() > skip { out.push(word[skip..].clone()) }
+    }
+    out.sort()
+    out.dedup()
+    out
+}
+
+priv fn complete_line(args: Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
+    let shell = args.get_cloned(1) ?? ""
+    if shell != "bash" && shell != "zsh" { return 2 }
+    for i in 2..args.len() {
+        if args[i] != "--no-config" && !(shell == "bash" && args[i] == "--colon") { return 2 }
+    }
+    if std.sys.Stdio.is_tty(0) { return 2 }
+    let bytes = std.sys.Stdio.read_all_bytes(16 * 1024) ?? return 0
+    let line = bytes.into_str() ?? return 0
+    let matches = candidates(line, args.contains("--no-config"), args.contains("--colon"))
+    if !matches.is_empty() { output("${std.text.join(matches, "\n")}\n")? }
+    0
+}

@@ -1,0 +1,103 @@
+namespace mbl.tools
+
+// A uv graph is eligible only when the lock names one exact pipx tool and
+// a locked core Python. A graph label used for lookup is never a checksum.
+pub struct WheelPin {
+    pub graph: str,
+    pub digest: str,
+    pub python: str,
+    pub slot: str = "",
+    pub identity: str = "",
+}
+
+priv fn only_fields(value: toml.Value, keys: Vec<str>) -> bool {
+    let .Table(fields) = value else { return false }
+    for field in fields { if !keys.contains(field.key) { return false } }
+    true
+}
+
+priv fn wheel_name(name: str) -> bool {
+    if !asset_label(name) || !std.text.is_ascii_lower(name.byte(0)) { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_lower(b) && !std.text.is_ascii_digit(b) && b != '-' { return false }
+    }
+    !name.ends_with("-") && !name.contains("--")
+}
+
+priv fn backend_python(version: str) -> bool {
+    version.starts_with("3.") && stable_triple(version)
+}
+
+// Limit this subset to simple lower bounds, as emitted by uv for a
+// dependency-free Python application. Refuse markers, ranges and exclusions.
+priv fn python_satisfies(version: str, spec: str) -> bool {
+    let bound = std.text.strip_prefix(spec, ">=") ?? return false
+    let parts = bound.split(".")
+    if parts.len() < 2 || parts.len() > 3 || parts[0] != "3" || !version.starts_with("3.") { return false }
+    let minimum = if parts.len() == 2 { "$bound.0" } else { bound.clone() }
+    if !stable_triple(version) || !stable_triple(minimum) { return false }
+    let current = semver.Version.parse(version) ?? return false
+    let needed = semver.Version.parse(minimum) ?? return false
+    !(current.cmp_precedence(needed) is .Less)
+}
+
+priv fn pyhost_file(url: str) -> Option<str> {
+    let tail = std.text.strip_prefix(url, "https://files.pythonhosted.org/packages/") ?? return .None
+    let parts = tail.split("/")
+    if parts.len() != 4 || parts[0].len() != 2 || parts[1].len() != 2 || parts[2].len() != 60 { return .None }
+    for i in 0..3 {
+        for j in 0..parts[i].len() {
+            if !std.text.is_ascii_hexdigit(parts[i].byte(j)) { return .None }
+        }
+    }
+    .Some(parts[3].clone())
+}
+
+priv struct PythonApp {
+    name: str,
+    version: str,
+    python: str,
+}
+
+priv fn pinned_wheel(text: str, app: PythonApp) -> Option<Release> {
+    let PythonApp { name, version, python } = app
+    if !wheel_name(name) || !stable_triple(version) { return .None }
+    let doc = toml.parse(text) catch { toml.Error { .. } => return .None }
+    if !only_fields(doc, ["version", "revision", "requires-python", "options", "package"]) ||
+        doc.get_int("version") != .Some(1) || doc.get_int("revision") != .Some(5) ||
+        !python_satisfies(python, doc.get_str("requires-python") ?? "") { return .None }
+    if doc.get("options") is .Some(options) && !only_fields(options, ["exclude-newer"]) { return .None }
+    let .Array(entries) = doc.get("package") ?? return .None else { return .None }
+    if entries.len() != 2 { return .None }
+    let root = entries[0]
+    let pkg = entries[1]
+    if pkg.get_str("name") == .Some("mise-pypi-tool-environment") {
+        root = entries[1]
+        pkg = entries[0]
+    }
+    let source = root.get_table("source") ?? return .None
+    if !only_fields(root, ["name", "version", "source", "dependencies", "metadata"]) ||
+        root.get_str("name") != .Some("mise-pypi-tool-environment") || root.get_str("version") != .Some("0.0.0") ||
+        !only_fields(source, ["virtual"]) || source.get_str("virtual") != .Some(".") { return .None }
+    let .Array(deps) = root.get("dependencies") ?? return .None else { return .None }
+    let meta = root.get_table("metadata") ?? return .None
+    let .Array(reqs) = meta.get("requires-dist") ?? return .None else { return .None }
+    if deps.len() != 1 || !only_fields(deps[0], ["name"]) || deps[0].get_str("name") != .Some(name.clone()) ||
+        !only_fields(meta, ["requires-dist"]) || reqs.len() != 1 || !only_fields(reqs[0], ["name", "specifier"]) ||
+        reqs[0].get_str("name") != .Some(name.clone()) || reqs[0].get_str("specifier") != .Some("==$version") { return .None }
+    let src = pkg.get_table("source") ?? return .None
+    if !only_fields(pkg, ["name", "version", "source", "sdist", "wheels"]) ||
+        pkg.get_str("name") != .Some(name.clone()) || pkg.get_str("version") != .Some(version.clone()) ||
+        !only_fields(src, ["registry"]) || src.get_str("registry") != .Some("https://pypi.org/simple/") { return .None }
+    let .Array(wheels) = pkg.get("wheels") ?? return .None else { return .None }
+    if wheels.len() != 1 || !only_fields(wheels[0], ["url", "hash", "size", "upload-time"]) { return .None }
+    let url = wheels[0].get_str("url") ?? return .None
+    let file = pyhost_file(url) ?? return .None
+    let stem = name.replace("-", "_")
+    if file != "$stem-$version-py3-none-any.whl" && file != "$stem-$version-py2.py3-none-any.whl" { return .None }
+    let hash = wheels[0].get_str("hash") ?? return .None
+    let size = wheels[0].get_int("size") ?? 0
+    if !valid_label(hash) || size < 1 || size > 33554432 { return .None }
+    .Some(Release { url, sha256: std.text.ascii_lower_str(hash[7..hash.len()].clone()), size: size.to_u64() })
+}

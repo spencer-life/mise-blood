@@ -1,0 +1,113 @@
+namespace mbl
+
+priv struct Listing {
+    offline: bool = false,
+    mirror: bool = true,
+    age: str = "24h",
+    prerelease: bool = false,
+    bump: bool = true,
+}
+
+// Only a public, bundled shorthand can become an outbound request. Reject
+// overrides that could change the source or weaken a restrictive setting.
+priv fn release_policy(p: Project, name: str, offline: bool) -> Listing
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let policy = Listing { offline: offline || flag_env("MISE_OFFLINE")? }
+    let names: Vec<str> = [name.clone()]
+    if name == "node" { names.push("nodejs") }
+    if name == "go" { names.push("golang") }
+    if mbl.registry.lookup(name) is .Some(tool) {
+        for key in tool.aliases { if key != name { names.push(key.clone()) } }
+        for key in tool.backends { names.push(key.clone()) }
+        if name != tool.canonical { names.push(tool.canonical.clone()) }
+    }
+    let tool_age = ""
+    for layer in settings_layers(p) {
+        let doc = layer.doc
+        for key in ["alias", "tool_alias", "plugins", "hooks", "secrets"] {
+            if doc.get(key).is_some() { policy.mirror = false }
+        }
+        if doc.get("settings").is_some() || doc.get("tools").is_some() {
+            require_trust(p, layer.source)?
+        }
+        for key in names {
+            let .Some(tools) = doc.get_table("tools") else { break }
+            let .Some(value) = tools.get(key) else { continue }
+
+            if value is .Table(entries) {
+                for e in entries {
+                    match e.key {
+                        "minimum_release_age" => tool_age = value.get_str(e.key) ?? fail invalid("invalid release age")
+                        "bump" => policy.bump = value.get_bool(e.key) ?? fail invalid("invalid bump setting")
+                        "prerelease" => policy.prerelease = value.get_bool(e.key) ?? fail invalid("invalid prerelease setting")
+                        "version" | "prefix" | "os" => {}
+                        _ => policy.mirror = false
+                    }
+                }
+            } else if value is .Array(items) {
+                for item in items { if !(item is .Str(_)) { policy.mirror = false } }
+            } else if !(value is .Str(_)) { policy.mirror = false }
+        }
+        let .Some(settings) = doc.get_table("settings") else { continue }
+        if settings.get("offline").is_some() {
+            if settings.get_bool("offline") ?? fail invalid("invalid offline setting") { policy.offline = true }
+        }
+        if settings.get_bool("prefer_offline") ?? settings.get("prefer_offline").is_some() { policy.mirror = false }
+        if !(settings.get_bool("use_versions_host") ?? settings.get("use_versions_host").is_none()) { policy.mirror = false }
+        if settings.get("minimum_release_age").is_some() {
+            policy.age = settings.get_str("minimum_release_age") ?? fail invalid("invalid release age")
+        }
+        if settings.get_bool("prereleases") is .Some(on) { policy.prerelease = on }
+        for key in ["url_replacements", "versions_host_exclude", "minimum_release_age_excludes", "before",
+            "github", "aqua", "http_proxy", "https_proxy", "http_timeout", "version_order", "registry"] {
+            if settings.get(key).is_some() { policy.mirror = false }
+        }
+        if settings.get_table(name) is .Some(options) {
+            for key in ["mirror_url", "download_mirror", "registry_url", "flavor", "version_url"] {
+                if options.get(key).is_some() { policy.mirror = false }
+            }
+        }
+        for item in settings.get_array("disable_tools") ?? [] {
+            if item is .Str(key) && names.contains(key.trim()) { policy.mirror = false }
+        }
+    }
+    if flag_env("MISE_PREFER_OFFLINE")? { policy.mirror = false }
+    if std.sys.Env.var("MISE_USE_VERSIONS_HOST").is_some() && !flag_env("MISE_USE_VERSIONS_HOST")? { policy.mirror = false }
+    if std.sys.Env.var("MISE_PRERELEASES").is_some() { policy.prerelease = flag_env("MISE_PRERELEASES")? }
+    if std.sys.Env.var("MISE_MINIMUM_RELEASE_AGE") is .Some(age) { policy.age = age }
+    if !tool_age.is_empty() { policy.age = tool_age }
+    for key in mbl.tools.disabled_names([]) {
+        if names.contains(key) { policy.mirror = false }
+    }
+    for key in ["MISE_VERSIONS_HOST_EXCLUDE", "MISE_URL_REPLACEMENTS", "MISE_MINIMUM_RELEASE_AGE_EXCLUDES",
+        "MISE_NODE_MIRROR_URL", "NODE_BUILD_MIRROR_URL", "MISE_GO_DOWNLOAD_MIRROR", "MISE_VERSION_ORDER",
+        "MISE_GITHUB_API_URL", "MISE_GITHUB_ENTERPRISE_HOSTS", "MISE_HTTP_TIMEOUT", "MISE_BEFORE",
+        "MISE_REGISTRY_URL", "MISE_AQUA_REGISTRY_URL", "MISE_VERSIONS_HOST", "MISE_NODE_FLAVOR"] {
+        if std.sys.Env.var_non_empty(key).is_some() { policy.mirror = false }
+    }
+    for (key, _) in std.sys.Env.vars() {
+        if key.starts_with("MISE_BACKENDS_") { policy.mirror = false }
+    }
+    policy
+}
+
+priv fn release_cutoff(age: str, now: i64) -> i64 fails { Problem } {
+    if age.len() == 10 && age.byte(4) == '-' {
+        let t = std.time.parse_rfc3339("${age}T00:00:00Z") ?? fail invalid("invalid release date")
+        return t.ns
+    }
+    if age.contains("T") {
+        let t = std.time.parse_rfc3339(age) ?? fail invalid("invalid release date")
+        return t.ns
+    }
+    let end: u64 = 0
+    while end < age.len() && std.text.is_ascii_digit(age.byte(end)) { end += 1 }
+    let amount = numeric(age[0..end].clone())?
+    let unit: u64 = match age[end..] {
+        "s" => 1, "m" => 60, "h" => 3600, "d" => 86400, "w" => 604800,
+        _ => fail invalid("expected a date or release age in s, m, h, d, w"),
+    }
+    if amount == 0 { return std.i64.MAX }
+    if now < 0 || amount > 3153600000 / unit { fail invalid("release age out of range") }
+    now - (amount * unit * 1000000000).to_i64()
+}

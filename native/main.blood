@@ -1,0 +1,217 @@
+namespace mbl
+
+priv const CLI_VERSION: str = "0.1.0"
+
+priv fn cli_identity() -> str { "miseblood $CLI_VERSION" }
+
+pub struct Problem {
+    pub message: str,
+}
+
+priv fn invalid(message: str) -> Problem {
+    Problem { message: message.clone() }
+}
+
+priv fn unsupported(feature: str) -> Problem {
+    Problem { message: "requires upstream mise: $feature" }
+}
+
+priv fn output(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(s)?
+}
+
+priv fn text_file(path: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, 16 * 1024 * 1024)?
+    bytes.to_str() ?? fail invalid("invalid UTF-8 in $path")
+}
+
+priv fn parsed(text: str, source: str) -> toml.Value fails { Problem } {
+    toml.parse(text) catch {
+        toml.Error { line, col, .. } => fail invalid("$source:$line:$col: invalid TOML")
+    }
+}
+
+priv fn numeric(s: str) -> u64 fails { Problem } {
+    std.num.parse_u64(s) catch {
+        std.Malformed { .. } => fail invalid("expected a positive number")
+        std.Overflow { .. } => fail invalid("number out of range")
+    }
+}
+
+priv fn args_for(cli: Cli) -> Vec<str> {
+    let result = [cli.verb.clone()]
+    for arg in cli.rest { result.push(arg.clone()) }
+    result
+}
+
+priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random,
+    std.sys.Process, std.sys.ProcSys, ExecDir, mbl.tools.Publish, std.sys.Signals, std.os.EpollSys, std.os.Libc, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    if (args.get_cloned(0) ?? "") == "--_shim" { return run_shim(args)? }
+    if (args.get_cloned(0) ?? "") == "--complete-line" { return complete_line(args)? }
+    let cli = options(args) catch { problem => return doctor_option_error(args, move problem)? }
+    if cli.verb == "version" {
+        output("${cli_identity()} (mise 2026.12.19 compatibility target)\n")?
+        return 0
+    }
+    if cli.verb == "capabilities" { print_capabilities(cli.rest)?; return 0 }
+    if cli.verb == "dirs" { print_dirs(cli.rest)?; return 0 }
+    if cli.verb == "status" { return status_command(cli)? }
+    if cli.verb == "doctor" || cli.verb == "dr" { return doctor(cli)? }
+    if cli.verb == "help" {
+        output(help_text(cli.help_topic))?
+        return 0
+    }
+    if cli.plan_json { return show_task_plan(mut cli)? }
+    if cli.verb == "trust" || cli.verb == "untrust" { return grant_command(cli)? }
+    if cli.verb == "completion" || cli.verb == "completions" { return completion_script(cli)? }
+    if cli.verb == "deactivate" {
+        if cli.rest.is_empty() { return mbl.shell.deactivation()? }
+        return mbl.shell.run(args_for(cli))?
+    }
+    if cli.verb == "activate" && cli.rest.contains("--shims") {
+        check_policy(Project { cwd: "", config_dir: "" })?
+        return mbl.shell.run(args_for(cli))?
+    }
+    if cli.verb == "activate" || cli.verb == "hook-env" { return dynamic_shell(cli)? }
+    if cli.verb == "shell" || cli.verb == "sh" { return select_shell_tools(cli)? }
+    let sub = cli.rest.get_cloned(0) ?? ""
+    let selecting = cli.verb == "use" || cli.verb == "unuse"
+    let reading_values = cli.verb == "vars" || (cli.verb == "set" && !(cli.rest.any { s => s.contains("=") }))
+    let setting_edit = cli.verb == "settings" && (cli.rest.contains("set") || cli.rest.contains("unset"))
+    let editing = selecting || setting_edit || (cli.verb == "set" && !reading_values) || cli.verb == "unset" || cli.verb == "fmt" ||
+        (cli.verb == "config" && (sub == "get" || sub == "set" || sub == "unset"))
+    if editing && cli.verb == "fmt" && (cli.rest.contains("-s") || cli.rest.contains("--stdin")) {
+        return mbl.editor.run("", args_for(cli), [])?
+    }
+    if cli.no_config && (editing || cli.verb == "link" || cli.verb == "ln" ||
+        cli.verb == "install" || cli.verb == "i" || cli.verb == "uninstall") {
+        fail invalid("local configuration and tool updates require configuration discovery")
+    }
+    if selecting && (cli.global_only || cli.rest.contains("-g") || cli.rest.contains("--global")) {
+        return global_selection(cli)?
+    }
+    let p = discover(cli)?
+    check_policy(p)?
+    if cli.verbose && !cli.silent {
+        std.sys.Stdio.eprintln("miseblood: loaded ${p.files.len()} configuration files")
+    }
+    if cli.verb == "settings" && !setting_edit {
+        read_settings(p, cli)?
+        return 0
+    }
+    task_settings(mut cli, p)?
+    if reading_values {
+        read_values(p, cli)?
+        return 0
+    }
+    if editing {
+        if cli.global_only || !cli.profile.is_empty() || mbl.layout.value("MISE_CONFIG_FILE").is_some() ||
+            std.sys.Env.var_non_empty("MISE_OVERRIDE_CONFIG_FILENAMES").is_some() ||
+            std.sys.Env.var_non_empty("MISE_DEFAULT_CONFIG_FILENAME").is_some() ||
+            std.sys.Env.var_non_empty("MISE_WRITE_TARGETS_ENV").is_some() ||
+            std.sys.Env.var_non_empty("MISE_WRITE_TARGETS_TOOLS").is_some() {
+            fail invalid("editing is limited to the local mise.toml without profile or filename overrides")
+        }
+        if setting_edit { check_settings_target(p, cli)? }
+        let argv = args_for(cli)
+        for layer in p.files {
+            if setting_edit && layer.version_file.is_some() { continue }
+            if !layer.global && layer.root == p.cwd && layer.source != std.path.join(p.cwd, "mise.toml") && layer.asdf.is_empty() {
+                fail invalid("multiple or alternate local files. Specify the target with upstream mise")
+            }
+        }
+        if selecting {
+            if cli.local_only { fail invalid("tool selection needs the full configuration view") }
+            if (p.files.any { layer => layer.global }) {
+                return select_over_defaults(p, cli)?
+            }
+            for layer in p.files {
+                if layer.source != std.path.join(p.cwd, "mise.toml") {
+                    fail invalid("tool selection requires a single local mise.toml")
+                }
+            }
+            if cli.quiet || cli.silent { argv.push("--quiet") }
+            if cli.verb == "use" { return use_tools(p, cli, argv)? }
+        }
+        return mbl.editor.run(p.cwd, argv, p.trusted)?
+    }
+    if cli.verb == "config" {
+        show_sources(p, cli.rest)?
+        return 0
+    }
+    match cli.verb {
+        "reshim" => return reshim(p, cli)?
+        "outdated" | "upgrade" | "up" => return update_report(p, cli)?
+        "latest" | "ls-remote" | "list-remote" | "list-all" => return release_query(p, cli)?
+        "backends" | "backend" | "backend-list" | "b" => return mbl.registry.backends(cli.rest)?
+        "registry" | "search" => return discover_tools(p, cli)?
+        "install" | "i" | "link" | "ln" | "uninstall" => {
+            if !p.unfiltered.is_empty() { fail invalid("tool management needs the full configuration view") }
+            for layer in p.files { require_trust(p, layer.source)? }
+            let catalog = tool_catalog(p)?
+            if cli.verb == "uninstall" {
+                if cli.global_only || cli.local_only { fail invalid("uninstall requires the full configuration view") }
+                check_tree_policy(p)?
+                let sources = p.files.map { layer => layer.source.clone() }
+                return mbl.tools.uninstall(catalog, cli.rest, sources)?
+            }
+            if cli.verb == "install" || cli.verb == "i" { return install_tools(p, cli, catalog)? }
+            let result = mbl.tools.manage(catalog, args_for(cli), p.cwd, p.trusted)
+            if result is .Some(code) { return code }
+            fail invalid("unsupported link request. Use --upstream explicitly for other forms")
+        }
+        "env" | "exec" | "bin-paths" | "where" | "current" | "which" | "ls" | "list" | "tool" => {
+            return with_environment(p, cli, inherited)?
+        }
+        _ => {}
+    }
+    if cli.verb != "tasks" && cli.verb != "run" && reserved(cli.verb) { fail unsupported(cli.verb) }
+    let b = task_book(p, cli)?
+    if cli.verb == "run" { return run_tasks(p, cli, b, cli.rest)? }
+    if cli.verb != "tasks" {
+        if !b.tasks.contains(canonical_name(b, cli.verb)) { fail unsupported(cli.verb) }
+        let rest = cli.rest.clone()
+        rest.insert(0, cli.verb.clone()) ?? return 2
+        return run_tasks(p, cli, b, rest)?
+    }
+    if sub == "deps" || sub == "validate" {
+        show_dependencies(b, cli.rest)?
+    } else if sub == "info" {
+        print_info(b, cli.rest, p)?
+    } else if sub == "history" {
+        history(p, b, cli.rest)?
+    } else {
+        list_tasks(b, cli.rest, p)?
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.ProcSys, ExecDir, mbl.tools.Publish, std.os.EpollSys, std.os.Libc } {
+        let args = std.os.args()
+        if (args.get_cloned(0) ?? "") == "--upstream" {
+            let fallback = std.sys.Env.var_non_empty("MISEBLOOD_FALLBACK") ?? ""
+            return upstream(args.slice(1, args.len()), fallback)
+        }
+        let patch = grant_filter() catch {
+            Problem { message } => {
+                std.sys.Stdio.eprintln("miseblood: ${std.text.escape_term_hazards(message)}")
+                return 1
+            }
+        }
+        let inherited: Option<std.sys.EnvMap> = if patch.is_empty() { .None } else { .Some(std.sys.Env.snapshot()) }
+        provide { std.sys.Env.Overlay(move patch) } {
+            dispatch(args, inherited) catch {
+                Problem { message } => {
+                    std.sys.Stdio.eprintln("miseblood: ${std.text.escape_term_hazards(message)}")
+                    1
+                }
+                std.sys.IoError { kind: .BrokenPipe, .. } => 0
+                std.sys.IoError { path, kind } => {
+                    std.sys.Stdio.eprintln("miseblood: ${std.text.escape_term_hazards(path)}: ${kind.message()}")
+                    1
+                }
+            }
+        }
+    }
+}

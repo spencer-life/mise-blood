@@ -1,0 +1,18 @@
+namespace mbl
+
+test "shim names are single unambiguous program names" {
+    for name in ["node", "cargo-fmt", "python3.13", "g++", "7z", "my_script"] { assert shim_name(name) }
+    for name in ["", "mise", "miseblood", "mise-blood", "/x", "tool/../x", "-x", ".x", "x..y", "a:b", "a b", "a\nb", "x$"] {
+        assert !shim_name(name)
+    }
+}
+
+test "shim interpreter lines contain one fixed argument" {
+    assert shim_body("/usr/bin/miseblood")? == "#!/usr/bin/miseblood --_shim\n"
+    for path in ["relative", "/bin/miseblood --upstream", "/a\tb", "/x\nexec", "/bin/app (deleted)"] {
+        assert (try shim_body(path)).is_err()
+    }
+    let long = "/bin/"
+    for _ in 0..120 { long.push("a") }
+    assert (try shim_body(long)).is_err()
+}

@@ -1,0 +1,192 @@
+namespace mbl.runner
+
+priv fn script(cwd: str, line: str) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = std.sys.shell_command(line)
+    cmd.cwd = cwd.clone()
+    cmd
+}
+
+test "reject invalid plan before launching any commands" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.EpollSys, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-plan-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let a = Job { name: "a", commands: [script(dir.path(), "touch ran")] }
+        let bad = Job { name: "bad", deps: [2] }
+        assert run([a.clone(), bad], Options {}) != 0
+        assert run([a], Options { jobs: 0 }) == 2
+        assert !std.sys.Fs.exists(dir.join("ran")?)?
+    }
+}
+
+test "serial graph preserves task and command order including an aggregation node" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.EpollSys, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-series-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        let first = Job { name: "first", commands: [script(root, "printf a >> trace"), script(root, "printf b >> trace")] }
+        let left = Job { name: "left", deps: [0], commands: [script(root, "printf l >> trace")] }
+        let right = Job { name: "right", deps: [0], commands: [script(root, "printf r >> trace")] }
+        let join = Job { name: "join", deps: [1, 2] }
+        let last = Job { name: "last", deps: [3], commands: [script(root, "printf x >> trace")] }
+        assert run([first, left, right, join, last], Options { jobs: 1, quiet: true }) == 0
+        assert std.sys.Fs.read_text(dir.join("trace")?)? == "ablrx"
+    }
+}
+
+test "dry run prints labels but never executes commands" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Signals.Live, std.sys.ProcSys, std.os.EpollSys, std.os.Libc, std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-dry-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let job = Job {
+            name: "dry",
+            commands: [script(dir.path(), "touch ran"), script(dir.path(), "exit 1")],
+            display: ["build artifact", "check artifact"],
+        }
+        assert run([job], Options { dry_run: true }) == 0
+        assert !std.sys.Fs.exists(dir.join("ran")?)?
+        assert std.sys.Stdio.Capture.stderr_text()? == "[dry] $$ build artifact\n[dry] $$ check artifact\n"
+    }
+}
+
+test "an unsuccessful command stops its array and blocks following work unless requested" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.EpollSys, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-error-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        let bad = Job { name: "bad", commands: [script(root, "exit 9"), script(root, "touch forbidden")] }
+        let dep = Job { name: "dep", deps: [0], commands: [script(root, "touch allowed")] }
+        let jobs: Vec<Job> = [bad, dep]
+        assert run(jobs, Options { quiet: true }) == 9
+        assert !std.sys.Fs.exists(dir.join("allowed")?)?
+        assert !std.sys.Fs.exists(dir.join("forbidden")?)?
+        assert run(jobs, Options { quiet: true, continue_on_error: true }) == 9
+        assert std.sys.Fs.exists(dir.join("allowed")?)?
+        assert !std.sys.Fs.exists(dir.join("forbidden")?)?
+    }
+}
+
+test "preserve signal and spawn failures" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.EpollSys, std.os.Libc } {
+        let signal = Job { name: "signal", commands: [script(".", "kill -TERM $$$$")] }
+        assert run([signal], Options { quiet: true }) == 143
+        let missing = Job { name: "missing", commands: [std.sys.command("/missing-mbl-binary")] }
+        assert run([missing], Options { quiet: true }) == 127
+    }
+}
+
+// Prove refill after *the first completion*, without a fragile wall-clock threshold.
+// The first child waits for a successor of the second. Waiting in launch order
+// deadlocks until the bounded loop exits with 72.
+test "parallel graph refills freed slots before a slow sibling completes" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.EpollSys, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-overlap-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        let wait = r"i=0; while [ ! -f next ]; do i=$((i+1)); [ $i -lt 200 ] || exit 72; sleep 0.01; done; touch end"
+        let slow = Job { name: "slow", commands: [script(root, wait)] }
+        let fast = Job { name: "fast", commands: [script(root, "touch first")] }
+        let next = Job { name: "next", deps: [1], commands: [script(root, "test -f first && touch next")] }
+        let done = Job { name: "done", deps: [0, 2], commands: [script(root, "test -f end && test -f next")] }
+        assert run([slow, fast, next, done], Options { jobs: 2, quiet: true }) == 0
+    }
+}
+
+test "fresh output must be newer than every source and definition" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/demo")?
+        let job = Job { name: "build", cwd: "/demo", sources: ["a", "b"], outputs: ["out"], definitions: ["/demo/mise.toml"] }
+        for path in ["mise.toml", "a", "b", "out"] {
+            let full = std.path.join("/demo", path)
+            std.sys.write_text(full, "")?
+            std.sys.Fs.set_times(full, .Omit, .Now)?
+        }
+        assert fresh(job, Options {})
+        std.sys.Fs.set_times("/demo/mise.toml", .Omit, .Now)?
+        assert !fresh(job, Options {})
+        std.sys.Fs.set_times("/demo/out", .Omit, .Now)?
+        assert fresh(job, Options {})
+        std.sys.Fs.remove("/demo/b")?
+        assert !fresh(job, Options {})
+    }
+}
+
+test "glob sources include shallow and nested matches and every output must exist" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/demo/src/sub")?
+        std.sys.Fs.make_dir_all("/demo/dist")?
+        let job = Job { name: "build", cwd: "/demo", sources: ["src/**/*.rs"], outputs: ["dist/*.txt", "dist/b.txt"] }
+        for file in ["src/a.rs", "src/sub/b.rs", "dist/a.txt", "dist/b.txt", "src/unrelated.md"] {
+            let path = std.path.join("/demo", file)
+            std.sys.write_text(path, "")?
+            std.sys.Fs.set_times(path, .Omit, .Now)?
+        }
+        assert fresh(job, Options {})
+        assert stamp("/demo", "src", true) == .Some(5)
+        assert stamp("/demo", "src/**/*.rs", true) == .Some(2)
+        assert stamp("/demo", "src/**/*.rs", false) == .Some(1)
+        assert stamp("/demo", "src/**/*.go", true).is_none()
+        std.sys.Fs.set_times("/demo/src/sub/b.rs", .Omit, .Now)?
+        assert !fresh(job, Options {})
+        std.sys.Fs.set_times("/demo/dist/a.txt", .Omit, .Now)?
+        assert !fresh(job, Options {})
+        std.sys.Fs.set_times("/demo/dist/b.txt", .Omit, .Now)?
+        assert fresh(job, Options {})
+        std.sys.Fs.remove("/demo/dist/b.txt")?
+        assert !fresh(job, Options {})
+    }
+}
+
+test "mtime ties are stale by default and Unix epoch is never trusted" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/demo")?
+        let job = Job { name: "build", cwd: "/demo", sources: ["a"], outputs: ["out"] }
+        for path in ["/demo/a", "/demo/out"] {
+            std.sys.write_text(path, "")?
+            std.sys.Fs.set_times(path, .Omit, .At(std.time.Timestamp { ns: 123 }))?
+        }
+        assert !fresh(job, Options {})
+        assert fresh(job, Options { equal_mtime_is_fresh: true })
+        std.sys.Fs.set_times("/demo/a", .Omit, .At(std.time.Timestamp { ns: 0 }))?
+        assert !fresh(job, Options {})
+    }
+}
+
+test "force overrides freshness and a rebuilt dependency invalidates the current plan" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.EpollSys, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-fresh-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        let job = Job {
+            name: "build", cwd: root.clone(), sources: ["in"], outputs: ["out"],
+            commands: [script(root, "printf x >> trace")],
+        }
+        std.sys.write_text(dir.join("in")?, "")?
+        std.sys.write_text(dir.join("out")?, "")?
+        std.sys.Fs.set_times(dir.join("in")?, .Omit, .At(std.time.Timestamp { ns: 1000000000 }))?
+        assert run([job.clone()], Options { quiet: true }) == 0
+        assert !std.sys.Fs.exists(dir.join("trace")?)?
+        assert run([job.clone()], Options { quiet: true, force: true }) == 0
+        assert std.sys.Fs.read_text(dir.join("trace")?)? == "x"
+        let dep = Job { name: "dep", commands: [script(root, "printf d >> trace")] }
+        job.deps.push(0)
+        assert run([dep, job], Options { quiet: true }) == 0
+        assert std.sys.Fs.read_text(dir.join("trace")?)? == "xdx"
+    }
+}
+
+test "the nearest task deadline cancels a sleeping group and still honors continue-on-error" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.EpollSys, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-timeout-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        let slow = script(root, "sleep 1; touch unexpected")
+        std.sys.timeout(mut slow, 30_000_000)
+        let job = Job { name: "limited", commands: [slow, script(root, "touch unexpected")] }
+        let other = Job { name: "other", commands: [script(root, "sleep 0.05; touch other")] }
+        let after = Job { name: "after", deps: [1], commands: [script(root, "touch after")] }
+        assert run([other, job, after], Options { jobs: 2, quiet: true, continue_on_error: true }) == 1
+        assert std.sys.Fs.exists(dir.join("other")?)?
+        assert std.sys.Fs.exists(dir.join("after")?)?
+        assert !std.sys.Fs.exists(dir.join("unexpected")?)?
+    }
+}

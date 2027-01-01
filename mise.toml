@@ -1,21 +1,21 @@
-min_version = "2026.9.17"
+min_version = "2026.12.19"
 
 [tool_config]
 locked = true
 
 [tools]
-python = "3.12.15"
-uv = "0.12.23"
-"pipx:pyflakes" = "4.0.3"
-"aqua:astral-sh/ruff" = "0.16.10"
+python = "3.15.3"
+uv = "0.14.0"
+"pipx:pyflakes" = "4.1.0"
+"aqua:astral-sh/ruff" = "0.17.8"
 "aqua:tamasfe/taplo" = "0.10.0"
-"aqua:rvben/rumdl" = "0.2.78"
+"aqua:rvben/rumdl" = "0.4.5"
 
 [tasks.setup]
 description = "Install repository tools and validate task configuration"
 run = [
-  "mise install --locked",
-  "mise tasks validate",
+  '"${MISEBLOOD_EXE:-mise}" install --locked',
+  '"${MISEBLOOD_EXE:-mise}" tasks validate',
   "python scripts/check.py",
 ]
 
@@ -25,22 +25,25 @@ run = "python scripts/project_init.py"
 
 [tasks.format]
 description = "Format Python and TOML"
-run = ["ruff format scripts tests", "taplo fmt mise.toml ruff.toml .rumdl.toml"]
+run = [
+  "ruff format scripts tests bench integration",
+  "taplo fmt mise.toml ruff.toml .rumdl.toml",
+]
 
 [tasks."format:check"]
 description = "Check Python and TOML formatting"
 run = [
-  "ruff format --check scripts tests",
+  "ruff format --check scripts tests bench integration",
   "taplo fmt --check mise.toml ruff.toml .rumdl.toml",
 ]
 
 [tasks.lint]
 description = "Lint Python, Markdown, and repository configuration"
 run = [
-  "ruff check scripts tests",
+  "ruff check scripts tests bench integration",
   "rumdl check .",
   "python scripts/check.py",
-  "mise tasks validate",
+  '"${MISEBLOOD_EXE:-mise}" tasks validate',
 ]
 
 [tasks.test]
@@ -48,8 +51,29 @@ description = "Test initialization behavior without network or credentials"
 run = "python -m unittest discover -s tests -v"
 
 [tasks.ci]
-description = "Run meaningful checks for repository infrastructure"
-depends = ["format:check", "lint", "test"]
+description = "Validate the native port, Rust compatibility and repository infrastructure"
+depends = ["format:check", "lint", "test", "blood:ci"]
+
+[tasks."blood:setup"]
+description = "Fetch the pinned project-local compiler and locked Blood dependencies"
+run = "python scripts/blood_cli.py setup"
+
+[tasks."blood:build"]
+description = "Compile the release CLI to build/miseblood"
+run = "python scripts/blood_cli.py build"
+
+[tasks."blood:package"]
+description = "Build the Linux binary archive and its SHA-256 checksum"
+run = "python scripts/blood_cli.py package"
+
+[tasks."blood:ci"]
+description = "Check, lint, release-test, build and compare native commands with Rust"
+run = "python scripts/blood_cli.py ci"
+
+[tasks.benchmark]
+description = "Measure Rust and Blood with isolated, output-checked fixtures"
+depends = ["blood:build"]
+run = 'python bench/compare.py --repository --local-install --before "$(command -v mise)" --after "$PWD/build/miseblood" --out "build/bench-$(date -u +%Y%m%dT%H%M%SZ)"'
 
 [tasks.checkpoint]
 description = "Scan and push reviewed commits to the current private task branch"
@@ -58,12 +82,12 @@ run = "python scripts/checkpoint.py"
 
 [tasks.security]
 description = "Audit workflow definitions and scan Git history for secrets"
-tools = { "aqua:rhysd/actionlint" = "1.7.12", "aqua:zizmorcore/zizmor" = "1.30.1", "aqua:gitleaks/gitleaks" = "8.30.1" }
+tools = { "aqua:rhysd/actionlint" = "1.7.12", "aqua:zizmorcore/zizmor" = "1.34.0", "aqua:gitleaks/gitleaks" = "8.30.1" }
 run = "python scripts/security.py"
 
 [tasks."security:workflows"]
 description = "Audit workflow definitions; CI core already scans committed secrets"
-tools = { "aqua:rhysd/actionlint" = "1.7.12", "aqua:zizmorcore/zizmor" = "1.30.1" }
+tools = { "aqua:rhysd/actionlint" = "1.7.12", "aqua:zizmorcore/zizmor" = "1.34.0" }
 run = "python scripts/security.py --workflows-only"
 
 [tasks."security:secrets"]
@@ -110,12 +134,12 @@ run = "python scripts/freshness.py"
 
 [tasks."pilot:check"]
 description = "Optional check-only hk pilot; never installs Git hooks"
-tools = { hk = "2.5.0", "github:jdx/jactionlint" = "2.0.2" }
+tools = { hk = "2.19.0", "github:jdx/jactionlint" = "2.7.2" }
 run = "hk check --all --check --no-stage --stash none --safe"
 
 [tasks."pilot:workflows"]
 description = "Optional offline jactionlint correctness pilot, only with active workflows"
-tools = { "github:jdx/jactionlint" = "2.0.2" }
+tools = { "github:jdx/jactionlint" = "2.7.2" }
 run = "python scripts/workflow_pilot.py"
 
 [tasks."project:adapt"]

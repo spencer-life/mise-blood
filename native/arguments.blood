@@ -1,0 +1,71 @@
+namespace mbl
+
+// Split literal argument lists in dependency and shell declarations. This
+// parser never performs a command substitution, glob or variable expansion.
+priv fn split_words(text: str) -> Vec<str> fails { Problem } {
+    if !text.contains("'") && !text.contains("\"") && !text.contains("\\") {
+        return std.text.split_whitespace(text)
+    }
+    let words: Vec<str> = []
+    let piece = std.bytes.Bytes.new()
+    let quote: u8 = 0
+    let active = false
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        i += 1
+        if c == '\\' && quote != '\'' {
+            if i == text.len() { fail invalid("trailing backslash in an argument list") }
+            let next = text.byte(i)
+            i += 1
+            if next == '\n' { continue }
+            if quote == '"' && next != '\\' && next != '"' && next != 36 && next != 96 {
+                piece.push_byte(c)
+            }
+            piece.push_byte(next)
+        } else if quote != 0 {
+            if c == quote { quote = 0 } else { piece.push_byte(c) }
+        } else if c == '\'' || c == '"' {
+            quote = c
+        } else if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            if active {
+                words.push(piece.to_str() ?? fail invalid("invalid argument encoding"))
+                piece.clear()
+                active = false
+            }
+            continue
+        } else { piece.push_byte(c) }
+        active = true
+    }
+    if quote != 0 { fail invalid("unclosed quote in an argument list") }
+    if active { words.push(piece.to_str() ?? fail invalid("invalid argument encoding")) }
+    words
+}
+
+priv fn dependency_list(doc: toml.Value, field: str) -> Vec<str> fails { Problem } {
+    let .Some(value) = doc.get(field) else { return [] }
+    let .Array(items) = value else { return as_list(value, field)? }
+    let result: Vec<str> = []
+    for item in items {
+        if item is .Str(s) {
+            result.push(s.clone())
+        } else if item is .Array(args) {
+            if args.is_empty() { fail invalid("empty dependency") }
+            let parts: Vec<str> = []
+            for arg in args {
+                let .Str(s) = arg else { fail unsupported("non-string dependency argument") }
+                parts.push(std.os.shell_quote(s))
+            }
+            result.push(std.text.join(parts, " "))
+        } else { fail unsupported("structured $field declaration") }
+    }
+    result
+}
+
+test "dependency arguments retain quotes and empty strings" {
+    assert split_words("build 'a b' \"two three\" '' a\\ b")? == ["build", "a b", "two three", "", "a b"]
+    let text = "printf 'a b' = ☃"
+    assert split_words(std.os.shell_quote(text))? == [text]
+    assert (try split_words("one 'two")).is_err()
+    assert (try split_words("one \\")).is_err()
+}

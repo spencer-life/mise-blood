@@ -1,0 +1,76 @@
+namespace mbl.tools
+
+test "project, folder fragment, home and command paths keep distinct bases" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
+        std.sys.Env.Test.set("MISEBLOOD_INSTALLS_DIR", "/tools")
+        std.sys.Env.Test.set("MISE_TILDE_HOME", "/project/home")
+        let dirs: Vec<str> = ["/project", "/project/.mise/conf.d/demo", "/project/home"]
+        for base in dirs { std.sys.Fs.make_dir_all("$base/vendor/bin")? }
+        let c = Catalog { trusted_lock_roots: ["/project"] }
+        let doc = toml.parse("[tools]\nnode = {path = \"./vendor\"}")?
+        load(mut c, doc, "/project/.mise/config.toml", "/project")
+        assert resolve(c)?.paths == ["/project/vendor/bin"]
+        load(mut c, doc, "/project/.mise/conf.d/demo/mise.toml", "/project")
+        assert resolve(c)?.paths == ["/project/.mise/conf.d/demo/vendor/bin"]
+        assert set_request(mut c, "node@path:~/vendor")
+        let r = resolve(c)?
+        assert r.paths == ["/project/home/vendor/bin"]
+        assert r.selected[0].version == "path:~/vendor"
+        assert set_request(mut c, "node@system")
+        let system = resolve(c)?
+        assert system.paths.is_empty()
+        assert system.selected[0].installed
+        assert system.selected[0].install_path == "/tools/node/system"
+        assert system.selected[0].version == "system"
+    }
+}
+
+test "a local tool path must be an existing directory inside explicit trust" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
+        std.sys.Env.Test.set("MISEBLOOD_INSTALLS_DIR", "/tools")
+        std.sys.Fs.make_dir_all("/project/vendor/bin")?
+        std.sys.Fs.make_dir_all("/project-other/vendor/bin")?
+        std.sys.write_text("/project/vendor/bin/node", "placeholder")?
+        std.sys.Fs.symlink("node", "/project/vendor/bin/nodejs")?
+        std.sys.Fs.symlink("vendor", "/project/alias")?
+        let c = Catalog {}
+        assert set_request(mut c, "node@path:/project/alias")
+        assert (try resolve(c)).is_err()
+        c.trusted_lock_roots = ["/project"]
+        let result = resolve(c)?
+        assert result.paths == ["/project/alias/bin"]
+        assert result.selected[0].linked
+        assert named(result, "node@path:/project/vendor")?.is_some()
+        for path in [
+            "/project/missing", "/project/vendor/bin/node", "/project-other/vendor",
+            "/project/../project-other/vendor", "/project/vendor:/usr", "/project/vendor\n",
+        ] {
+            assert set_request(mut c, "node@path:$path")
+            assert (try resolve(c)).is_err()
+            assert (try named(result, "node@path:$path", true)).is_err()
+        }
+    }
+}
+
+test "a linked tool, bin directory or binary cannot cross a trust boundary" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
+        std.sys.Env.Test.set("MISEBLOOD_INSTALLS_DIR", "/tools")
+        std.sys.Fs.make_dir_all("/project/local/bin")?
+        std.sys.Fs.make_dir_all("/project/linked-bin")?
+        std.sys.Fs.make_dir_all("/other/vendor/bin")?
+        std.sys.write_text("/other/vendor/bin/node", "outside")?
+        std.sys.Fs.symlink("/other/vendor", "/project/link")?
+        std.sys.Fs.symlink("/other/vendor/bin", "/project/linked-bin/bin")?
+        std.sys.Fs.symlink("/other/vendor/bin/node", "/project/local/bin/node")?
+        let c = Catalog {}
+        for path in ["link", "linked-bin", "local"] {
+            c.trusted_lock_roots = ["/project"]
+            assert set_request(mut c, "node@path:/project/$path")
+            assert (try resolve(c)).is_err()
+            c.trusted_lock_roots.push("/other")
+            assert resolve(c)?.paths == ["/project/$path/bin"]
+        }
+        std.sys.Fs.symlink("missing", "/project/local/bin/broken")?
+        assert (try resolve(c)).is_err()
+    }
+}

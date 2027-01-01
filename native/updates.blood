@@ -1,0 +1,201 @@
+namespace mbl
+
+@derive(std.Json)
+priv struct UpdateInfo {
+    name: str,
+    requested: str,
+    current: Option<str>,
+    bump: Option<str>,
+    latest: str,
+    @std.Json(omit_empty)
+    release_url: Option<str>,
+    source: Map<str, str>,
+}
+
+priv struct Change {
+    info: UpdateInfo,
+    backend: str,
+    source: str,
+    install: bool,
+    write_request: Option<str> = .None,
+    prior: str = "",
+}
+
+priv struct Report {
+    rows: Vec<Change> = [],
+    unchecked: Vec<str> = [],
+    feeds: Map<str, Vec<Release>> = Map.new(),
+}
+
+priv fn update_prefix(request: str) -> str fails { Problem } {
+    let raw = std.text.strip_prefix(request, "prefix:") ?? request.clone()
+    if raw == "latest" || raw == "*" { return "latest" }
+    let prefix = std.text.strip_prefix(raw, "v") ?? raw.clone()
+    let parts = prefix.split(".")
+    if parts.len() > 3 { fail invalid("unsupported version request") }
+    for part in parts { let _ = numeric(part)? }
+    prefix
+}
+
+// Keep the precision and spelling of the configured request, unless the CLI
+// explicitly asked the upgrade preview for a full pin.
+priv fn update_bump(request: str, latest: str) -> Option<str> fails { Problem } {
+    let prefix = update_prefix(request)?
+    if prefix == "latest" { return .None }
+    let full = std.text.strip_prefix(latest, "v") ?? latest.clone()
+    let parts = full.split(".")
+    let n = std.num.min(parts.len(), prefix.split(".").len())
+    let next = std.text.join(parts.slice(0, n), ".")
+    if next == prefix { return .None }
+    let leading = request[0..request.len() - prefix.len()]
+    .Some("$leading$next")
+}
+
+priv fn current_order(current: str, next: str) -> Ordering fails { Problem } {
+    if current == next { return .Equal }
+    let left = semver.Version.parse(std.text.strip_prefix(current, "v") ?? current.clone()) ??
+        fail invalid("unsupported current version")
+    let right = semver.Version.parse(std.text.strip_prefix(next, "v") ?? next.clone()) ??
+        fail invalid("unsupported candidate version")
+    semver.Version.cmp_precedence(left, right)
+}
+
+priv fn update_candidate(p: Project, o: UpdateOptions, v: mbl.tools.Version, policy: Listing,
+    prefix: str, mut report: Report) -> Release
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { Problem, std.sys.IoError } {
+    let name = v.name
+    let cutoff = release_cutoff(policy.age, std.sys.Clock.wall().ns)?
+    if o.installed {
+        let selected = mbl.tools.latest_installed(name, prefix, policy.prerelease, cutoff)? ??
+            fail invalid("no eligible local version")
+        if !release_label(selected) { fail invalid("invalid installed label") }
+        return Release { version: selected, created_at: "" }
+    }
+    let .Some(tool) = mbl.registry.lookup(name) else { fail invalid("no bundled public feed") }
+    if !v.backend.is_empty() && (tool.backends.get(0) ?? "") != v.backend {
+        fail invalid("configured backend differs from public feed")
+    }
+    if policy.offline {
+        if prefix == "latest" || v.requested.starts_with("prefix:") {
+            fail invalid("offline, no release list")
+        }
+        // With no feed, mise reports the literal request for an absent tool.
+        // A selected lock entry remains authoritative even when missing.
+        if prefix.split(".").len() < 3 { report.unchecked.push("$name (offline, local selection only)") }
+        return Release { version: v.version.clone(), created_at: "" }
+    }
+    if !policy.mirror { fail invalid("public feed disabled or options unsupported") }
+    if !report.feeds.contains(name) {
+        // Remember a failed lookup too. Several requests can share one tool.
+        report.feeds.insert(name.clone(), [])
+        let releases = list_releases(p, tool, false, "", false, false)?
+        report.feeds.insert(name.clone(), releases)
+    }
+    let .Some(versions) = report.feeds.get_view(name) else { fail invalid("missing version feed") }
+    let selected = newest(versions, prefix, tool.order, policy.prerelease) ?? fail invalid("no eligible release")
+    for item in versions { if item.version == selected { return item.clone() } }
+    fail invalid("missing eligible release")
+}
+
+priv fn check_request(p: Project, o: UpdateOptions, v: mbl.tools.Version,
+    original: mbl.tools.Catalog, mut report: Report)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { Problem, std.sys.IoError } {
+    if v.linked || v.requested == "system" || v.requested.starts_with("path:") {
+        fail invalid("externally managed")
+    }
+    let prefix = update_prefix(v.requested)?
+    let policy = release_policy(p, v.name, o.offline)?
+    let explicit = o.preview && v.source.is_empty()
+    let bump = o.bump && (!o.named.is_empty() || policy.bump) && !explicit
+    let wanted = if bump { "latest" } else { prefix.clone() }
+    // An exact, installed version is already the only allowed version.
+    if !bump && v.installed && prefix.split(".").len() == 3 && !(explicit && o.bump) {
+        if !(current_order(v.version, prefix)? is .Equal) { fail invalid("request differs from installed pin") }
+        return
+    }
+    let target = update_candidate(p, o, v, policy, wanted, mut report)?
+    let next = target.version
+    if !release_label(next) { fail invalid("invalid release label") }
+    let current: Option<str> = if v.installed { .Some(v.version.clone()) } else { .None }
+    let install = true
+    if v.installed {
+        install = current_order(v.version, next)? is .Less
+    } else if (v.version != prefix || prefix.split(".").len() == 3) &&
+        (current_order(v.version, next)? is .Greater) {
+        fail invalid("candidate predates the missing requested or locked version")
+    }
+    let changed: Option<str> = if bump { update_bump(v.requested, next)? } else { .None }
+    let info = UpdateInfo {
+        name: v.name.clone(), requested: v.requested.clone(), current, bump: changed.clone(),
+        latest: next.clone(), release_url: target.release_url.clone(),
+        source: mbl.tools.source_of(v.source, v.requested, v.idiomatic),
+    }
+    let row = Change {
+        info, backend: v.backend.clone(), source: v.source.clone(), install,
+    }
+    if o.preview {
+        if explicit && original.requests.lookup(v.name) is .Some(req) {
+            if req.versions.len() == 1 {
+                row.source = req.source.clone()
+                row.prior = req.versions[0].clone()
+                if o.bump {
+                    let pin = o.pin && !v.requested.starts_with("prefix:")
+                    row.write_request = .Some(if pin { next.clone() } else { v.requested.clone() })
+                } else if install {
+                    let old = std.text.strip_prefix(row.prior, "prefix:") ?? row.prior.clone()
+                    row.write_request = update_bump(old, v.requested) ?? .None
+                }
+            } else {
+                report.unchecked.push("${v.name} (ambiguous configuration edit)")
+            }
+        } else if bump && std.path.is_abs(v.source) {
+            let pin = o.pin && !v.requested.starts_with("prefix:") && next != v.requested
+            row.write_request = if pin { .Some(next.clone()) } else { changed }
+        }
+    }
+    if row.install || row.write_request.is_some() { report.rows.push(row) }
+}
+
+priv fn update_report(p: Project, cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.os.Libc }
+    fails { Problem, std.sys.IoError } {
+    let .Some(o) = update_options(p, cli)? else {
+        std.sys.Stdio.eprintln("usage: outdated [--json] [--bump] [TOOL...] or upgrade --dry-run [--bump] [TOOL...]")
+        return 2
+    }
+    let original = update_catalog(p, o)?
+    let catalog = original.clone()
+    request_tools(mut catalog, o.explicit)?
+    let selected = mbl.tools.resolve(catalog, !o.global && !o.local)?
+    if !selected.unsupported.is_empty() { fail unsupported(selected.unsupported[0]) }
+    let report = Report {}
+    if o.named.is_empty() {
+        for layer in p.files {
+            if layer.doc.get("skills").is_some() || layer.doc.get("plugins").is_some() {
+                report.unchecked.push("skills or plugins (upstream required)")
+                break
+            }
+        }
+    }
+    let seen: Set<str> = Set.new()
+    for v in selected.selected {
+        if !o.named.is_empty() && !o.named.contains(v.name) || o.exclude.contains(v.name) { continue }
+        let _ = seen.insert(v.name.clone())
+        check_request(p, o, v, original, mut report) catch {
+            Problem { message } => report.unchecked.push("${v.name} ($message)")
+            std.sys.IoError { .. } => report.unchecked.push("${v.name} (metadata unavailable)")
+        }
+    }
+    for name in o.named {
+        if !seen.contains(name) && !o.exclude.contains(name) { report.unchecked.push("$name (no active request)") }
+    }
+    for name in selected.inactive.keys_view() {
+        if !o.named.is_empty() && !o.named.contains(name) || o.exclude.contains(name) { continue }
+        if selected.inactive.get_view(name) is .Some(req) && !req.versions.is_empty() {
+            report.unchecked.push("$name (unresolved prefix)")
+        }
+    }
+    display_updates(o, report)?
+}

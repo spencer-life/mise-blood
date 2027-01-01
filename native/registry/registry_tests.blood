@@ -1,0 +1,55 @@
+namespace mbl.registry
+
+test "snapshot identifies aliases and has no hidden executable commands" {
+    let .Some(node) = lookup("node") else { assert false }
+    assert node.backends == ["core:node"]
+    assert node.bins == ["node", "npm", "npx"]
+    let .Some(gh) = lookup("gh") else { assert false }
+    assert gh.canonical == "github-cli"
+    assert gh.backends == ["aqua:cli/cli"]
+    assert gh.bins == ["gh"]
+    assert (lookup("blaze") ?? node.clone()).backends.is_empty()
+    assert lookup("1password").is_some() && lookup("zstd").is_some()
+    for bad in ["", "node|node", "core:node", "gh\nnode", "../node", "unknown-tool-xyz"] {
+        assert lookup(bad).is_none()
+    }
+}
+
+test "all registry rows round-trip with stable primary names and aliases" {
+    let names: Set<str> = Set.new()
+    let primary: u64 = 0
+    for row in ROWS.lines() {
+        if row.is_empty() { continue }
+        assert row.split("|").len() == 8
+        let tool = decode(row)
+        assert names.insert(tool.short.clone())
+        if tool.short == tool.canonical { primary += 1 }
+        else {
+            let .Some(parent) = lookup(tool.canonical) else { assert false }
+            assert parent.aliases.contains(tool.short)
+            assert parent.backends == tool.backends && parent.bins == tool.bins
+        }
+    }
+    assert primary == 1053 && names.len() == 1107
+}
+
+test "catalog filters preserve the order of alternative backends" {
+    provide { std.sys.Stdio.Capture } {
+        let opts = Options {}
+        assert list(["-b", "cargo", "rg"], opts)? == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "cargo:ripgrep\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        assert list(["node", "-b", "github"], opts)? == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "\n"
+        assert list(["-b", "invalid"], opts)? == 2
+        assert list(["--security"], opts)? == 2
+    }
+}
+
+test "ASCII fuzzy rank favors adjacent matches and word boundaries" {
+    assert (fuzzy("jq", "jq") ?? 0) > (fuzzy("jaq", "jq") ?? 0)
+    assert (fuzzy("jaq", "jq") ?? 0) > (fuzzy("gojq", "jq") ?? 0)
+    assert (fuzzy("go-jq", "jq") ?? 0) > (fuzzy("gojq", "jq") ?? 0)
+    assert fuzzy("qj", "jq").is_none()
+    assert rank("node", "Node", "contains").is_none()
+}

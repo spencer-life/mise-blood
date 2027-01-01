@@ -1,0 +1,135 @@
+namespace mbl
+
+@derive(std.Json)
+priv struct UsageChoices {
+    choices: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct UsageArgument {
+    name: str,
+    usage: str,
+    @std.Json(omit_empty)
+    help: Option<str> = .None,
+    @std.Json(omit_empty)
+    help_first_line: Option<str> = .None,
+    required: bool,
+    double_dash: str = "Optional",
+    hide: bool = false,
+    @std.Json(omit_empty)
+    default: Vec<str> = [],
+    @std.Json(omit_empty)
+    env: str = "",
+    @std.Json(omit_empty)
+    choices: Option<UsageChoices> = .None,
+}
+
+@derive(std.Json)
+priv struct UsageOption {
+    name: str,
+    usage: str,
+    @std.Json(omit_empty)
+    help: Option<str> = .None,
+    @std.Json(omit_empty)
+    help_first_line: Option<str> = .None,
+    short: Vec<str> = [],
+    long: Vec<str> = [],
+    @std.Json(omit_empty)
+    required: Option<bool> = .None,
+    hide: bool = false,
+    global: bool = false,
+    @std.Json(omit_empty)
+    arg: Option<UsageArgument> = .None,
+    @std.Json(omit_empty)
+    default: Vec<str> = [],
+    @std.Json(omit_empty)
+    env: str = "",
+}
+
+priv fn usage_label(name: str, required: bool) -> str {
+    if required { "<$name>" } else { "[$name]" }
+}
+
+priv fn usage_first_line(help: str) -> str {
+    std.text.lines(help).get_cloned(0) ?? ""
+}
+
+priv fn usage_argument(f: UsageField, required: bool) -> UsageArgument {
+    let arg = UsageArgument {
+        name: f.name.clone(), usage: usage_label(f.name, required), required, env: f.env.clone(),
+        help: f.help.clone(),
+    }
+    if f.help is .Some(help) { arg.help_first_line = .Some(usage_first_line(help)) }
+    if f.fallback is .Some(value) { arg.default.push(value.clone()) }
+    if !f.choices.is_empty() { arg.choices = .Some(UsageChoices { choices: f.choices.clone() }) }
+    arg
+}
+
+priv fn usage_option(f: UsageField, required: bool) -> UsageOption {
+    let flag = UsageOption { name: f.name.clone(), usage: "", env: f.env.clone(), help: f.help.clone() }
+    if f.help is .Some(help) { flag.help_first_line = .Some(usage_first_line(help)) }
+    if required { flag.required = .Some(true) }
+    if f.fallback is .Some(value) { flag.default.push(value.clone()) }
+    let parts: Vec<str> = []
+    if !f.short.is_empty() {
+        flag.short.push(f.short[1..].clone())
+        parts.push(f.short.clone())
+    }
+    if !f.long.is_empty() {
+        flag.long.push(f.long[2..].clone())
+        parts.push(f.long.clone())
+    }
+    if !f.boolean {
+        // A flag and its placeholder have separate required markers. Choices
+        // belong to the placeholder; help, defaults and env belong to the flag.
+        let value = f.placeholder
+        let arg = UsageArgument {
+            name: value[1..value.len() - 1].clone(), usage: value.clone(), required: value.starts_with("<"),
+        }
+        if !f.choices.is_empty() { arg.choices = .Some(UsageChoices { choices: f.choices.clone() }) }
+        flag.arg = .Some(arg)
+        parts.push(value.clone())
+    }
+    flag.usage = std.text.join(parts, " ")
+    flag
+}
+
+priv fn usage_metadata(row: TaskInfo) -> Usage fails { Problem } {
+    let cmd = UsageCommand {
+        name: row.name.clone(), help: row.description.clone(), aliases: row.aliases.clone(),
+    }
+    // Use the same bounded parser as run, without consulting argument values,
+    // running hooks or reading any of the declaration's environment variables.
+    let fields = usage_fields(row.usage) ?? fail unsupported("task usage specification")
+    let args: Vec<str> = []
+    let flags: Vec<str> = []
+    let required_arg = false
+    let required_flag = false
+    for field in fields {
+        let required = field.required && field.fallback.is_none()
+        if field.positional {
+            let arg = usage_argument(field, required)
+            args.push(arg.usage.clone())
+            required_arg = required_arg || required
+            cmd.args.push(arg)
+        } else {
+            let flag = usage_option(field, required)
+            flags.push(usage_label(flag.usage, required))
+            required_flag = required_flag || required
+            cmd.flags.push(flag)
+        }
+    }
+    // The command synopsis shortens each group independently after two items.
+    let synopsis: Vec<str> = []
+    if flags.len() > 2 { synopsis.push(usage_label("FLAGS", required_flag)) }
+    else { for item in flags { synopsis.push(item.clone()) } }
+    if args.len() > 2 { synopsis.push("${usage_label("ARGS", required_arg)}…") }
+    else { for item in args { synopsis.push(item.clone()) } }
+    cmd.usage = std.text.join(synopsis, " ")
+    let usage = Usage { name: row.name.clone(), bin: row.name.clone(), cmd }
+    if !row.description.is_empty() && (!fields.is_empty() || (row.file.is_none() && !row.usage.trim().is_empty())) {
+        usage.about = .Some(usage_first_line(row.description))
+        if row.description.contains("\n") { usage.about_long = .Some(row.description.clone()) }
+    }
+    usage
+}

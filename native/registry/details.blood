@@ -1,0 +1,51 @@
+namespace mbl.registry
+
+// Offline backend metadata describes what upstream can verify. It is not
+// evidence that a local installation has been verified by either program.
+pub struct Details {
+    pub description: Option<str> = .None,
+    pub url: Option<str> = .None,
+    pub deprecated: Option<str> = .None,
+    pub defaults: Map<str, std.json.Value> = Map.new(),
+    pub capabilities: str = "",
+}
+
+priv fn metadata_value(rows: str, key: str) -> Option<str> {
+    if key.is_empty() || key.contains("\n") || key.contains("|") { return .None }
+    let start: u64 = 0
+    if !rows.starts_with("$key|") { start = (rows.find("\n$key|") ?? return .None) + 1 }
+    start += key.len() + 1
+    let end = rows.find_from("\n", start) ?? rows.len()
+    .Some(rows[start..end].clone())
+}
+
+pub fn details(name: str, backend: str) -> Details {
+    let info = Details {}
+    if lookup(name) is .Some(t) {
+        if !t.url.is_empty() { info.url = .Some(t.url.clone()) }
+        info.deprecated = metadata_value(DEPRECATIONS, t.canonical)
+        if metadata_value(TOOL_DEFAULTS, "${t.canonical}:$backend") is .Some(raw) {
+            info.defaults = std.json.decode(raw) ?? Map.new()
+        }
+    }
+    let id = std.text.strip_prefix(backend, "aqua:") ?? return info
+    let key = metadata_value(AQUA_ALIASES, id) ?? id
+    if metadata_value(AQUA_DESCRIPTIONS, key) is .Some(raw) {
+        info.description = .Some(std.json.decode(raw) ?? "")
+    } else if metadata_value(AQUA, key) is .Some(line) {
+        let text = std.text.splitn(line, "|", 3).get(2) ?? ""
+        if !text.is_empty() { info.description = .Some(text) }
+    }
+    info.capabilities = metadata_value(AQUA_CAPABILITIES, key) ?? ""
+    info
+}
+
+pub fn known_backend(name: str) -> bool {
+    name == "pipx" || TYPES.split(" ").contains(name)
+}
+
+// The reference eagerly initializes these backends for version-file
+// detection, so their installations are listed even without a manifest.
+pub fn has_version_files(name: str) -> bool {
+    IDIOMATIC_TOOLS.split(" ").contains(name)
+}

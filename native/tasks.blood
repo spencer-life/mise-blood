@@ -1,0 +1,351 @@
+namespace mbl
+
+priv struct Task {
+    // Keep the full task identity for resolution, history and task.skip.
+    name: str,
+    short_name: str = "",
+    root: str,
+    source: str,
+    global: bool,
+    spec: toml.Value,
+    file: str = "",
+    description: str = "",
+    aliases: Vec<str> = [],
+    depends: Vec<str> = [],
+    post: Vec<str> = [],
+    wait_for: Vec<str> = [],
+    run: Vec<str> = [],
+    sources: Vec<str> = [],
+    outputs: Vec<str> = [],
+    tags: Vec<str> = [],
+    hidden: bool = false,
+    usage: str = "",
+    blocked: str = "",
+    extra_sources: Vec<str> = [],
+    from_script: bool = false,
+}
+
+priv struct Book {
+    tasks: std.SecureMap<str, Task>,
+    aliases: std.SecureMap<str, str>,
+    scripts: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new(),
+    templates: Map<str, Template> = Map.new(),
+    excluded: Vec<str> = [],
+    visited: u64 = 0,
+    preview: bool = false,
+    skipped: Vec<StatusSource> = [],
+}
+
+priv fn task_label(t: Task) -> str {
+    if t.short_name.is_empty() { t.name.clone() } else { t.short_name.clone() }
+}
+
+priv fn as_list(value: toml.Value, label: str) -> Vec<str> fails { Problem } {
+    if value is .Str(s) { return [s.clone()] }
+    let .Array(items) = value else { fail unsupported("$label must be a string or an array of strings") }
+    let result: Vec<str> = []
+    for item in items {
+        let .Str(s) = item else { fail unsupported("structured $label entry") }
+        result.push(s.clone())
+    }
+    result
+}
+
+priv fn field_list(doc: toml.Value, field: str) -> Vec<str> fails { Problem } {
+    let .Some(value) = doc.get(field) else { return [] }
+    as_list(value, field)?
+}
+
+priv fn task_spec(name: str, raw: toml.Value, root: str, source: str, global: bool) -> Task fails { Problem } {
+    if name.is_empty() || name.contains("\n") { fail invalid("invalid task name in $source") }
+    let t = Task { name: name.clone(), source: source.clone(), root: root.clone(), global, spec: raw.clone() }
+    if raw is .Table(entries) {
+        t.description = raw.get_str("description") ?? ""
+        t.hidden = raw.get_bool("hide") ?? false
+        t.aliases = field_list(raw, "alias")?
+        t.tags = field_list(raw, "tags")?
+        t.depends = dependency_list(raw, "depends")?
+        t.post = dependency_list(raw, "depends_post")?
+        t.wait_for = dependency_list(raw, "wait_for")?
+        t.sources = field_list(raw, "sources")?
+        t.outputs = field_list(raw, "outputs")?
+        t.run = field_list(raw, "run")?
+        t.usage = raw.get_str("usage") ?? ""
+        if raw.get_str("file") is .Some(path) {
+            t.file = std.path.join(root, path)
+        }
+        for e in entries {
+            match e.key {
+                "description" | "dir" | "file" | "shell" | "usage" | "timeout" | "skip_if" => {
+                    if !(e.value is .Str(_)) { fail invalid("expected text for $name.${e.key}") }
+                }
+                "raw" | "quiet" | "silent" | "interactive" | "raw_args" | "hide" => {
+                    if !(e.value is .Bool(_)) { fail invalid("expected a boolean for $name.${e.key}") }
+                }
+                "env" | "tools" | "vars" => {
+                    if !(e.value is .Table(_)) { fail invalid("expected a table for $name.${e.key}") }
+                }
+                "alias" | "tags" | "depends" | "depends_post" | "wait_for" | "sources" | "outputs" | "run" => {}
+                "run_windows" if e.value is .Array(a) && a.is_empty() => {}
+                _ => t.blocked = "task $name uses ${e.key}"
+            }
+        }
+    } else {
+        t.run = as_list(raw, "run")?
+    }
+    t
+}
+
+priv fn insert_tasks(mut b: Book, entries: Vec<toml.Entry>, root: str, source: str, global: bool) fails { Problem } {
+    for e in entries {
+        let task = with_template(b, task_spec(e.key, e.value, root, source, global)?)?
+        b.tasks.insert(e.key.clone(), task)
+    }
+}
+
+priv fn file_name(name: str) -> str {
+    let extensions: Vec<str> = ["bash", "bat", "cjs", "cmd", "com", "exe", "fish", "js", "ksh", "lua",
+        "mjs", "mts", "nu", "php", "pl", "ps1", "py", "rb", "sh", "ts", "vbs", "zsh"]
+    let pair = std.text.rsplit_once(name, ".") ?? return name.clone()
+    if !pair.before.is_empty() && extensions.contains(std.text.ascii_lower_str(pair.after)) {
+        return pair.before
+    }
+    name.clone()
+}
+
+priv struct TaskHeaders {
+    config: str = "",
+    usage: str = "",
+}
+
+// Distinguish a TOML key (including quoted or spaced dotted parts) from a
+// usage directive with properties. Parse the key even when its value is
+// malformed so the caller's TOML parser reports the invalid declaration.
+priv fn header_assignment(line: str) -> bool {
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < line.len() {
+        let ch = line.byte(i)
+        if quote != 0 {
+            if quote == '"' && ch == '\\' { i += 1 }
+            else if ch == quote { quote = 0 }
+        } else if ch == '\'' || ch == '"' { quote = ch }
+        else if ch == '=' {
+            let key = line[0..i].trim()
+            if std.text.split_whitespace(key).len() == 1 { return true }
+            return (try toml.parse("$key = true")).is_ok()
+        }
+        i += 1
+    }
+    false
+}
+
+// A single block of usage comments, optionally interleaved with MISE
+// configuration or empty comments. Ignore later examples in the script body.
+priv fn task_headers(text: str) -> TaskHeaders {
+    let headers = TaskHeaders {}
+    let ended = false
+    for line in text.lines() {
+        let header = false
+        for mark in ["#", "//", "::", "--"] {
+            if !line.starts_with(mark) { continue }
+            let body = line[mark.len()..].trim()
+            if body.is_empty() { header = true; break }
+            let off: u64 = if body.starts_with("USAGE") { 5 }
+                else if body.starts_with("[USAGE]") { 7 }
+                else if body.starts_with("MISE") { 4 }
+                else if body.starts_with("[MISE]") { 6 }
+                else { 0 }
+            if off == 0 || off == body.len() || !std.text.is_ascii_space(body.byte(off)) { break }
+            let declaration = body[off..].trim()
+            if (off == 4 || off == 6) && header_assignment(declaration) {
+                // Config requires a literal space after MISE. Usage supports
+                // tabs too. Neither can start inside an indented shell block.
+                if body.byte(off) != ' ' { break }
+                headers.config.push(declaration)
+                headers.config.push("\n")
+                header = true
+                break
+            }
+            if !ended {
+                headers.usage.push(declaration)
+                headers.usage.push("\n")
+                header = true
+            }
+            break
+        }
+        if !header && !headers.usage.is_empty() { ended = true }
+    }
+    headers
+}
+
+priv fn script_task(name: str, path: str, root: str, global: bool, text: str) -> Task fails { Problem } {
+    let headers = task_headers(text)
+    let t = task_spec(name, parsed(headers.config, path)?, root, path, global)?
+    t.file = path.clone()
+    t.usage = headers.usage
+    t.from_script = true
+    t
+}
+
+priv fn files_at(mut b: Book, p: Project, path: str, prefix: str, root: str, global: bool, depth: u64)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if depth > 64 { fail invalid("task directories nested too deeply under $root") }
+    let entries = if p.preview { status_list(path)? } else { std.sys.Fs.list(path)? }
+    for entry in entries {
+        b.visited += 1
+        if b.visited > 100000 { fail invalid("task discovery exceeded 100000 directory entries") }
+        if entry.hidden || entry.name.starts_with(".") { continue }
+        let child = std.path.join(path, entry.name)
+        if excluded(b, child)? { continue }
+        let leaf = entry.name.replace(":", "_")
+        if p.preview && entry.kind is .Symlink {
+            if status_stat(child)? is .Some(info) { b.skipped.push(status_review(p, child, global, info)) }
+        } else if entry.kind is .Dir {
+            files_at(mut b, p, child, "$prefix$leaf:", root, global, depth + 1)?
+        } else if entry.kind is .File {
+            // A non-executable must never contribute aliases or dependency edges,
+            // including when a caller skips the file by its full task name.
+            if p.preview {
+                let .Some(info) = status_stat(child)? else { continue }
+                if (info.mode & 0o111u16) == 0 { continue }
+                let src = status_review(p, child, global, info)
+                if !src.loaded { b.skipped.push(src); continue }
+            } else if (std.sys.Fs.stat(child)?.mode & 0o111u16) == 0 { continue }
+            let short = file_name(leaf)
+            let default_file = short == "_default" && !prefix.is_empty()
+            let name = if default_file { std.text.strip_suffix(prefix, ":") ?? "" }
+                else { "$prefix$leaf" }
+            let text = if p.preview { status_text(child)? } else { text_file(child)? }
+            let t = with_template(b, script_task(name, child, root, global, text)?)?
+            if !default_file && short != leaf {
+                let stem = "$prefix$short"
+                let variants = b.scripts.remove(stem) ?? []
+                if !variants.contains(name) { variants.push(name.clone()) }
+                b.scripts.insert(stem, variants)
+            }
+            b.tasks.insert(name.clone(), t)
+        }
+    }
+}
+
+priv fn include_tasks(mut b: Book, p: Project, root: str, entry: str, global: bool, custom: bool)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if entry.contains("://") || entry.contains("*") { fail unsupported("task include $entry") }
+    let path = std.path.join(root, entry)
+    let stat = if p.preview {
+        if path.split("/").contains("..") { fail invalid("parent traversal in task include") }
+        path = std.path.normalize(path)
+        let .Some(info) = status_stat(path)? else { return }
+        if excluded(b, path)? { return }
+        if info.kind is .Dir {
+            if custom && !authorized(p, path)? { fail invalid("untrusted task include") }
+        } else {
+            let src = status_review(p, path, global, info)
+            if !src.loaded { b.skipped.push(src); return }
+        }
+        info
+    } else {
+        if !std.sys.Fs.exists(path)? || excluded(b, path)? { return }
+        // Listing reads script headers, so validate linked built-in directories
+        // before walking them, even if no task body will be run.
+        if custom || std.path.resolve(path)? != std.path.normalize(path) { require_trust(p, path)? }
+        std.sys.Fs.stat(path)?
+    }
+    if stat.kind is .Dir {
+        files_at(mut b, p, path, "", root, global, 0)?
+    } else if stat.kind is .File && path.ends_with(".toml") {
+        let doc = parsed(if p.preview { status_text(path)? } else { text_file(path)? }, path)?
+        let data = doc.get_table("tasks") ?? doc.clone()
+        if data is .Table(entries) { insert_tasks(mut b, entries, root, path, global)? }
+    } else { fail unsupported("include file $path") }
+}
+
+priv fn task_dirs(p: Project, global: bool) -> Vec<str> {
+    if global { return [std.path.join(p.config_dir, "tasks")] }
+    ["mise-tasks", ".mise-tasks", ".mise/tasks", ".config/mise/tasks", "mise/tasks"]
+}
+
+priv fn tasks_at(mut b: Book, p: Project, root: str, global: bool) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let boundary = b.excluded.len()
+    let custom = false
+    let includes = task_dirs(p, global)
+    let selected: u64 = 0
+    for index in 0..p.files.len() {
+        let f = p.files[index]
+        if f.global != global || (!global && f.root != root) { continue }
+        if f.doc.get_table("task_config") is .Some(cfg) {
+            if cfg.get("includes").is_some() || cfg.get("excludes").is_some() { require_trust(p, f.source)? }
+            if cfg.get("includes").is_some() {
+                selected = index
+                custom = true
+                includes = field_list(cfg, "includes")?
+            }
+            for value in field_list(cfg, "excludes")? { exclude(mut b, f.root, value)? }
+        }
+    }
+    for path in includes {
+        // The ancestor walk can reach the same global directory a second
+        // time through HOME/.config/mise. Do not relabel it as local.
+        if !global {
+            let target = std.path.normalize(std.path.join(root, path))
+            if target == "${p.config_dir}/tasks" || (p.global_dirs.any { dir => target == "$dir/tasks" }) { continue }
+        }
+        include_tasks(mut b, p, root, path, global, custom)?
+    }
+    while b.excluded.len() > boundary { let _ = b.excluded.pop() ?? break }
+    merge_scope(mut b, p, root, global, selected)?
+}
+
+// The short spelling selects all remaining siblings in lexical order.
+// Exact names win. Build the index after merging all layers and templates.
+priv fn index_scripts(mut b: Book) {
+    for stem in b.scripts.keys_cloned() {
+        let variants = b.scripts.remove(stem) ?? continue
+        if b.tasks.contains(stem) { continue }
+        let selected: Vec<str> = []
+        for key in variants {
+            let .Some(t) = b.tasks.remove(key) else { continue }
+            if t.from_script {
+                t.short_name = stem.clone()
+                selected.push(key.clone())
+            }
+            b.tasks.insert(key.clone(), t)
+        }
+        if selected.is_empty() { continue }
+        selected.sort()
+        b.scripts.insert(stem.clone(), selected)
+    }
+}
+
+priv fn task_book(p: Project, cli: Cli) -> Book needs { std.sys.Fs, std.sys.Random, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let b = Book { tasks: std.SecureMap.new()?, aliases: std.SecureMap.new()?, preview: p.preview }
+    if cli.no_config { return b }
+    load_exclusions(mut b, p)?
+    load_templates(mut b, p)?
+    if !cli.local_only && !cli.no_global_tasks && !(cli.verb == "tasks" && (cli.rest.contains("-l") || cli.rest.contains("--local") || cli.rest.contains("--no-global"))) {
+        tasks_at(mut b, p, p.config_dir, true)?
+    }
+    for root in p.roots { tasks_at(mut b, p, root, false)? }
+    if !b.scripts.is_empty() { index_scripts(mut b) }
+    for t in b.tasks.values_view() {
+        for alias in t.aliases { b.aliases.insert(alias.clone(), t.name.clone()) }
+    }
+    b
+}
+
+priv fn canonical_name(b: Book, name: str) -> str {
+    if b.tasks.contains(name) { return name.clone() }
+    if b.aliases.get_cloned(name) is .Some(key) { return key }
+    if b.scripts.get_view(name) is .Some(keys) { return keys[0].clone() }
+    name.clone()
+}
+
+test "short and long task definitions" {
+    let doc = parsed("alias = ['b']\nrun = ['one', 'two']\ndepends = 'fetch'", "test")?
+    let t = task_spec("build", doc, "/p", "/p/mise.toml", false)?
+    assert t.aliases == ["b"] && t.run == ["one", "two"] && t.depends == ["fetch"]
+    assert file_name("lint.sh") == "lint"
+    assert file_name("test.unit") == "test.unit"
+    assert task_spec("a", .Str("true"), "/", "/mise.toml", false)?.run == ["true"]
+}

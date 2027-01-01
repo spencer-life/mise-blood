@@ -22,3 +22,9 @@ coverage/
 
 # Optional local design tools
 .impeccable/
+
+# Local Blood stores and products
+.blood/
+/native/mbl
+/native/*.o
+/native/*.exe

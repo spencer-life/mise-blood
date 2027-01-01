@@ -1,0 +1,188 @@
+namespace mbl
+
+priv struct Installation {
+    specs: Vec<str> = [],
+    dry: bool = false,
+    json: bool = false,
+    status: bool = false,
+    quiet: bool = false,
+    locked: bool = false,
+    offline: bool = false,
+    local: str = "",
+}
+
+// A release archive checksum does not verify a tree that may have changed
+// since installation. Respect this policy even for an already populated slot.
+priv fn check_tree_policy(p: Project) needs { std.sys.Env } fails { Problem } {
+    if flag_env("MISE_VERIFY_INSTALLS")? { fail unsupported("install with MISE_VERIFY_INSTALLS") }
+    for layer in settings_layers(p) {
+        let .Some(settings) = layer.doc.get_table("settings") else { continue }
+        if settings.get("verify_installs").is_some() &&
+            (settings.get_bool("verify_installs") ?? fail invalid("invalid verify_installs setting")) {
+            fail unsupported("install with settings.verify_installs")
+        }
+    }
+}
+
+priv fn install_options(p: Project, cli: Cli) -> Installation needs { std.sys.Env } fails { Problem } {
+    check_tree_policy(p)?
+    let opts = Installation { quiet: cli.quiet || cli.silent, offline: cli.offline || flag_env("MISE_OFFLINE")? }
+    let i: u64 = 0
+    while i < cli.rest.len() {
+        let arg = cli.rest[i]
+        match arg {
+            "--dry-run" | "-n" => opts.dry = true
+            "--dry-run-code" => opts.status = true
+            "--json" | "-J" => opts.json = true
+            "--quiet" | "-q" | "--silent" | "-S" => opts.quiet = true
+            "--locked" => opts.locked = true
+            "--offline" => opts.offline = true
+            "--archive" => {
+                if !opts.local.is_empty() { fail invalid("specify one archive per install") }
+                let file = option_value(cli.rest, mut i)?
+                if file.is_empty() || file.starts_with("-") { fail invalid("expected a path after --archive") }
+                opts.local = std.path.join(p.cwd, file)
+            }
+            _ if arg.starts_with("-") => fail unsupported("install option $arg")
+            _ => opts.specs.push(arg.clone())
+        }
+        i += 1
+    }
+    for layer in settings_layers(p) {
+        let .Some(settings) = layer.doc.get_table("settings") else { continue }
+        if settings.get("offline").is_some() && (settings.get_bool("offline") ?? fail invalid("invalid offline setting")) {
+            opts.offline = true
+        }
+    }
+    if opts.json && !opts.dry && !opts.status {
+        fail invalid("install --json requires --dry-run or --dry-run-code")
+    }
+    for key in ["MISE_FORCE", "MISE_GENERATE_LOCKFILES", "MISE_LOCKED_VERIFY_PROVENANCE"] {
+        if flag_env(key)? { fail unsupported("install with $key") }
+    }
+    opts
+}
+
+// A checksum in a project lock is a trust decision. Only use the trusted
+// layout, without redirecting an existing policy to a different mirror.
+priv fn check_download_policy(p: Project) needs { std.sys.Env } fails { Problem } {
+    for (key, _) in std.sys.Env.vars() {
+        if key == "MISE_VERIFY_INSTALLS" { continue } // Parsed before selection in install_options.
+        for override in ["MISE_OS", "MISE_ARCH", "MISE_LIBC", "MISE_PLATFORM", "MISE_LOCKED_SCOPES",
+            "NODE_BUILD_MIRROR_URL", "BUN_INSTALL_MIRROR", "BUN_DOWNLOAD_MIRROR", "BUN_INSTALL_URL",
+            "DENO_INSTALL_MIRROR", "DENO_DOWNLOAD_MIRROR", "DENO_INSTALL_URL",
+            "MISE_GPG_VERIFY", "MISE_ALL_COMPILE", "MISE_TRUST_LOCKFILES", "MISE_PROVENANCE_API_FAILURES_FATAL"] {
+            if key == override { fail unsupported("install with $key") }
+        }
+        for prefix in ["MISE_BACKENDS_", "MISE_NODE_", "MISE_GO_", "MISE_PYTHON_", "MISE_AQUA_", "MISE_BUN_", "MISE_DENO_",
+            "MISE_GITHUB_", "MISE_PIPX_", "MISE_UV_", "MISE_LOCKFILE_", "MISE_URL_REPLACEMENTS", "MISE_ALWAYS_KEEP_", "MISE_VERIFY_"] {
+            if key.starts_with(prefix) && key != "MISE_BUN_VERSION" && key != "MISE_DENO_VERSION" &&
+                key != "MISE_NODE_VERSION" && key != "MISE_GO_VERSION" && key != "MISE_PYTHON_VERSION" {
+                fail unsupported("install with $key")
+            }
+        }
+    }
+    for layer in settings_layers(p) {
+        let .Some(settings) = layer.doc.get_table("settings") else { continue }
+        for key in ["arch", "os", "libc", "platform", "locked_verify_provenance", "locked_scopes", "gpg_verify",
+            "all_compile", "trust_lockfiles", "provenance_api_failures_fatal", "github_attestations", "url_replacements", "node", "go", "python", "bun", "deno", "aqua", "github", "pipx", "uv", "verify",
+            "always_keep_install", "always_keep_download", "lockfile_mode", "generate_lockfiles"] {
+            if settings.get(key).is_some() { fail unsupported("install with settings.$key") }
+        }
+    }
+}
+
+priv fn direct_request(v: mbl.tools.Version) -> bool {
+    if !v.may_fetch || v.backend != "core:${v.name}" || v.linked || v.graph_pin ||
+        !mbl.tools.direct_tool(v.name) { return false }
+    v.version == "latest" || v.version == "*" || mbl.tools.stable_selector(v.version)
+}
+
+priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let opts = install_options(p, cli)?
+    let catalog = c.clone()
+    catalog.require_lock = opts.locked
+    catalog.installing = true
+    // A task-only tool has no [tools] entry. Bind an explicit locked
+    // request to a reviewed project file in this directory only.
+    let owner = ""
+    if opts.locked && !opts.specs.is_empty() {
+        let local = std.path.join(p.cwd, "mise.toml")
+        for layer in p.files {
+            if !layer.global && layer.source == local { owner = local.clone() }
+        }
+    }
+    let versions = mbl.tools.install_selection(catalog, opts.specs, owner)?
+    if opts.json { return show_install_plan(versions, opts.status)? }
+    let missing: Vec<mbl.tools.Version> = []
+    for v in versions {
+        if !v.installed { missing.push(v.clone()) }
+        if opts.quiet { continue }
+        if !v.installed && (opts.dry || opts.status) {
+            std.sys.Stdio.eprintln("miseblood ${v.name}@${v.version}  ⇢ would install")
+        } else if v.installed && !opts.specs.is_empty() {
+            std.sys.Stdio.eprintln("miseblood ${v.name}@${v.version}  ⇢ already installed")
+        }
+    }
+    if missing.is_empty() {
+        if !opts.quiet && opts.specs.is_empty() { std.sys.Stdio.eprintln("miseblood all tools are installed") }
+        return 0
+    }
+    if opts.status { return 1 }
+    if opts.dry { return 0 }
+    let _ = install_missing(p, opts, missing)?
+    0
+}
+
+// Return the exact identities that reached the store. A subsequent local
+// selection must not accept a different version installed concurrently.
+priv fn install_missing(p: Project, opts: Installation, selected: Vec<mbl.tools.Version>, project: str = "") -> Vec<str>
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    check_download_policy(p)?
+    if opts.offline && opts.local.is_empty() { fail invalid("offline: supply a locked local release with --archive PATH") }
+    if opts.local.is_empty() && (flag_env("MISE_PREFER_OFFLINE")? ||
+        (settings_layers(p).any { layer => layer.doc.get_table("settings") is .Some(s) && (s.get_bool("prefer_offline") ?? false) })) {
+        fail invalid("prefer_offline: specify a locked local archive")
+    }
+    let missing = mbl.tools.prepare_wheels(selected)?
+    let pending: Vec<mbl.tools.Pending> = []
+    // Refuse unsupported requests in the whole batch before any network IO.
+    for v in missing {
+        let id = "${v.name}@${v.version}"
+        if v.release is .Some(locked) {
+            if !locked.reason.is_empty() { fail invalid("$id: ${locked.reason}") }
+            if mbl.tools.plan_asset(v, locked).is_none() { fail invalid("$id: unsupported release or URL mismatch") }
+        } else {
+            if !opts.local.is_empty() || !direct_request(v) {
+                fail invalid("$id needs a matching release in mise.lock")
+            }
+            if v.name == "python" && mbl.tools.stable_triple(v.version) && mbl.tools.python_build(v.version).is_none() {
+                fail invalid("$id has no reviewed CPython build. Supply a trusted lock")
+            }
+            let policy = release_policy(p, v.name, opts.offline)?
+            if !policy.mirror || policy.offline { fail invalid("public versions host disabled or source overridden") }
+            let _ = release_cutoff(policy.age, std.sys.Clock.wall().ns)?
+        }
+    }
+    if opts.local.is_empty() { mbl.tools.check_destinations(missing, project)? }
+    for item in missing {
+        let v = item.clone()
+        let release = if item.release is .Some(pin) { pin.clone() } else {
+            if !mbl.tools.stable_triple(item.version) {
+                let version = latest_release(p, item.name, item.version, opts.offline)? ??
+                    fail invalid("no matching stable release for ${item.name}@${item.version}")
+                v = mbl.tools.direct_version(item, version)?
+            }
+            mbl.tools.official_release(v.name, v.version)?
+        }
+        let asset = mbl.tools.plan_asset(v, release) ?? fail invalid("unsupported release or URL mismatch")
+        pending.push(mbl.tools.Pending { version: v, asset })
+    }
+    mbl.tools.install_all(pending, opts.local, opts.quiet)?
+    let installed: Vec<str> = []
+    for item in pending { installed.push("${item.version.name}@${item.version.version}") }
+    installed
+}

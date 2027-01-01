@@ -1,0 +1,96 @@
+namespace mbl
+
+// Shared runtimes select a directory outside installs/TOOL/VERSION. Resolve
+// the existing provider only. Never start rustup or construct proxy links.
+priv fn shared_runtime(tool: mbl.tools.Version) -> bool {
+    tool.installed && tool.version != "system" && tool.backend == "core:rust"
+}
+
+priv fn runtime_paths(mut tools: mbl.tools.Resolved, p: Project, env: Changes)
+    needs { std.sys.Fs, std.sys.Env } fails { Problem } {
+    if !(tools.selected.any { tool => shared_runtime(tool) }) { return }
+    if !std.os.linux() || !(std.os.host_arch_raw() is .Some(.X86_64)) {
+        fail unsupported("Rustup host")
+    }
+    for key in ["RUSTUP_OVERRIDE_HOST_TRIPLE", "RUSTUP_OVERRIDE_HOST_TUPLE"] {
+        if lookup(env, key).is_some() { fail unsupported("Rustup host override") }
+    }
+    let cargo = rust_home(p, env, "CARGO_HOME", ".cargo")?
+    let rustup = rust_home(p, env, "RUSTUP_HOME", ".rustup")?
+    let bin = "$cargo/bin"
+    if (std.sys.Fs.resolve(bin) ?? "") != bin || (std.sys.Fs.resolve(rustup) ?? "") != rustup ||
+        !local_executable(bin, "rustup") || !local_executable(bin, "rustc") || !local_executable(bin, "cargo") {
+        fail unsupported("unrecognized Rustup provider")
+    }
+    let first = ""
+    for tool in mut tools.selected {
+        if shared_runtime(tool) {
+            if !tool.linked || (std.sys.Fs.read_link(tool.install_path) ?? "") != bin ||
+                !mbl.tools.rust_release(tool.version) || !installed_rustup(rustup, tool.version) {
+                fail unsupported("unrecognized or incomplete Rustup installation")
+            }
+            tool.bins = [bin.clone()]
+            if first.is_empty() { first = tool.version.clone() }
+        }
+    }
+    tools.paths = mbl.tools.paths_for(tools.selected)
+    tools.runtime_env.insert("CARGO_HOME", cargo)
+    tools.runtime_env.insert("RUSTUP_HOME", rustup)
+    tools.runtime_env.insert("RUSTUP_TOOLCHAIN", first)
+}
+
+priv fn rust_home(p: Project, env: Changes, key: str, default_dir: str) -> str
+    needs { std.sys.Env } fails { Problem } {
+    let configured: Option<str> = .None
+    let setting = std.text.ascii_lower_str(key)
+    for layer in p.files {
+        let .Some(settings) = layer.doc.get_table("settings") else { continue }
+        if settings.get_table("rust") is .Some(rust) && rust.get(setting).is_some() {
+            configured = .Some(rust.get_str(setting) ?? fail unsupported("rust.$setting"))
+        }
+    }
+    let home = std.sys.home_dir() ?? fail unsupported("Rustup without a home directory")
+    let path = env.set.lookup(key) ?? env.set.lookup("MISE_$key") ??
+        std.sys.Env.var("MISE_$key") ?? configured ?? std.sys.Env.var(key) ?? "$home/$default_dir"
+    if path.starts_with("~/") { path = std.path.join(home, path[2..].clone()) }
+    for ch in path.chars() {
+        let cp: u32 = ch
+        if cp < 32 || (cp >= 127 && cp <= 159) { fail unsupported("invalid $key for Rustup") }
+    }
+    if !std.path.is_abs(path) || path == "/" || path.contains(":") || !std.path.is_normalized(path) {
+        fail unsupported("ambiguous $key for Rustup")
+    }
+    path
+}
+
+priv fn local_executable(bin: str, name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let file = "$bin/$name"
+    let target = std.sys.Fs.resolve(file) ?? return false
+    if !std.path.is_under_in(.Posix, target, bin) { return false }
+    let stat = std.sys.Fs.stat(target) ?? return false
+    stat.kind is .File && stat.len > 0 && std.sys.which(file, .BinaryOnly).is_some()
+}
+
+// Follow the ordinary Linux rustup settings v12 layout. Custom linked
+// toolchains, a different host and mixed-host defaults require upstream.
+priv fn installed_rustup(home: str, version: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let host = "x86_64-unknown-linux-gnu"
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$home/settings.toml", 1024 * 1024) ?? return false
+    let doc = toml.parse(bytes.to_str() ?? "") ?? return false
+    if (doc.get_str("version") ?? "") != "12" { return false }
+    if doc.get("default_host_tuple").is_some() && doc.get("default_host_triple").is_some() { return false }
+    let selected = doc.get("default_host_tuple")
+    if selected.is_none() { selected = doc.get("default_host_triple") }
+    let all = "$home/toolchains"
+    if selected is .Some(value) {
+        let .Str(name) = value else { return false }
+        if name != host { return false }
+    } else {
+        if !(doc.get_str("default_toolchain") ?? "").ends_with("-$host") { return false }
+        for entry in std.sys.Fs.list(all) ?? return false {
+            if entry.kind is .Dir && !entry.name.ends_with("-$host") { return false }
+        }
+    }
+    let bin = "$all/$version-$host/bin"
+    (std.sys.Fs.resolve(bin) ?? "") == bin && local_executable(bin, "rustc") && local_executable(bin, "cargo")
+}

@@ -1,0 +1,157 @@
+namespace mbl
+
+@derive(std.Json)
+priv struct StatusSource {
+    path: str,
+    global: bool,
+    loaded: bool,
+    @std.Json(omit_empty)
+    untrusted: str = "",
+}
+
+// The status walk never resolves a project-controlled link. Reuse the
+// descriptor walk and bounded, identity-checked reader used for state files.
+// Missing ancestors are normal during config discovery.
+pub fn status_stat(path: str) -> Option<std.sys.Stat>
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if !std.path.is_abs(path) || !std.path.is_normalized(path) {
+        fail std.sys.io(.Invalid, "status path")
+    }
+    let parent = std.path.parent(path) ?? fail std.sys.io(.Invalid, "status path")
+    let leaf = std.path.file_name(path) ?? fail std.sys.io(.Invalid, "status path")
+    let dir = walk_directory(parent, false) catch {
+        std.os.Errno { code } if code == std.os.ENOENT || code == std.os.ENOTDIR => return .None,
+        _ => fail std.sys.io(.Denied, "status directory"),
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let raw = dir.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return .None,
+        _ => fail std.sys.io(.Denied, "status file"),
+    }
+    .Some(std.sys.stat_meta(raw))
+}
+
+// Hold the three store roots for one read-only report. Child lookups stay
+// relative to the checked descriptors and never traverse a directory link.
+pub linear struct StatusStore {
+    installs: Option<std.os.DirFd>,
+    pending: Option<std.os.DirFd>,
+    cache: Option<std.os.DirFd>,
+}
+
+priv fn status_root(path: str) -> Option<std.os.DirFd>
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if !std.path.is_abs(path) || !std.path.is_normalized(path) { fail std.sys.io(.Invalid, "status root") }
+    let dir = walk_directory(path, false) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return .None,
+        _ => fail std.sys.io(.Denied, "status store"),
+    }
+    .Some(move dir)
+}
+
+priv fn close_status_root(move root: Option<std.os.DirFd>) needs { std.os.Libc } {
+    if move root is .Some(dir) { std.os.DirFd.close_quiet(move dir) }
+}
+
+pub fn open_status_store(installs_path: str, state_path: str, cache_path: str) -> StatusStore
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let installs = status_root(installs_path)?
+    errdefer close_status_root(move installs)
+    let pending = status_root("$state_path/incomplete-installs")?
+    errdefer close_status_root(move pending)
+    let cache = status_root(cache_path)?
+    StatusStore { installs: move installs, pending: move pending, cache: move cache }
+}
+
+pub fn close_status_store(move store: StatusStore) needs { std.os.Libc } {
+    let StatusStore { installs, pending, cache } = move store
+    close_status_root(move installs)
+    close_status_root(move pending)
+    close_status_root(move cache)
+}
+
+priv fn status_child(dir: std.os.DirFd, name: str) -> Option<std.os.DirFd>
+    needs { std.os.Libc } fails { std.sys.IoError } {
+    let child = state_child(dir, name, false) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return .None,
+        _ => fail std.sys.io(.Denied, "status slot"),
+    }
+    .Some(move child)
+}
+
+priv fn status_marked(root: Option<std.os.DirFd>, tool: str, slot: str) -> bool
+    needs { std.os.Libc } fails { std.sys.IoError } {
+    let .Some(base) = root else { return false }
+    let .Some(folder) = status_child(base, tool)? else { return false }
+    defer std.os.DirFd.close_quiet(move folder)
+    let .Some(dir) = status_child(folder, slot)? else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    for name in ["incomplete", "postinstall-token"] {
+        let _ = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+            std.os.Errno { code } if code == std.os.ENOENT => continue,
+            _ => fail std.sys.io(.Denied, "status marker"),
+        }
+        return true
+    }
+    false
+}
+
+pub fn status_clean(store: StatusStore, tool: str, slot: str) -> bool
+    needs { std.os.Libc } fails { std.sys.IoError } {
+    !status_marked(store.pending, tool, slot)? && !status_marked(store.cache, tool, slot)?
+}
+
+pub fn status_installed(store: StatusStore, tool: str, slot: str) -> bool
+    needs { std.os.Libc } fails { std.sys.IoError } {
+    let .Some(base) = store.installs else { return false }
+    let .Some(dir) = status_child(base, tool)? else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    if slot.is_empty() || slot == "." || slot == ".." || slot.contains("/") { fail std.sys.io(.Invalid, "status slot") }
+    let raw = dir.fstatat(slot, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return false,
+        _ => fail std.sys.io(.Denied, "status slot"),
+    }
+    std.sys.stat_meta(raw).kind is .Dir && status_clean(store, tool, slot)?
+}
+
+pub fn status_list(path: str) -> Vec<std.sys.DirEntry>
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let dir = walk_directory(path, false) ?? fail std.sys.io(.Denied, "status directory")
+    defer std.os.DirFd.close_quiet(move dir)
+    dir.list_dir() ?? fail std.sys.io(.Denied, "status directory")
+}
+
+pub fn status_text(path: str) -> str needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let parent = std.path.parent(path) ?? fail std.sys.io(.Invalid, "status path")
+    let leaf = std.path.file_name(path) ?? fail std.sys.io(.Invalid, "status path")
+    let dir = walk_directory(parent, false) ?? fail std.sys.io(.Denied, "status directory")
+    defer std.os.DirFd.close_quiet(move dir)
+    let bytes = state_bytes(dir, leaf, false, 16 * 1024 * 1024) ?? fail std.sys.io(.Denied, "status file")
+    let .Some(raw) = bytes else { fail std.sys.io(.NotFound, "status file") }
+    std.text.from_utf8(raw) ?? fail std.sys.io(.Invalid, "status file")
+}
+
+priv fn status_review(p: Project, path: str, global: bool, info: std.sys.Stat) -> StatusSource
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+    let src = StatusSource { path: path.clone(), global, loaded: false }
+    if !(info.kind is .File) || info.nlink != 1 {
+        src.untrusted = "requires a regular file without links"
+    } else if (p.trusted.any { root => below(path, root) }) || approved_tool_path(path, p.other_grants) {
+        src.loaded = true
+    } else {
+        src.untrusted = "not trusted. Review the directory before running miseblood trust."
+    }
+    src
+}
+
+priv fn status_source(mut p: Project, path: str, global: bool, at: Option<u64> = .None) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    let .Some(info) = status_stat(path)? else { return false }
+    if (p.reported.any { prior => prior.path == path }) { return false }
+    let src = status_review(p, path, global, info)
+    let loaded = src.loaded
+    if at is .Some(position) {
+        p.reported.insert(position, src) ?? fail std.sys.io(.Invalid, "version file order")
+    } else { p.reported.push(src) }
+    loaded
+}

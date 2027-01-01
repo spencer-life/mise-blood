@@ -1,0 +1,64 @@
+namespace mbl
+
+// Pass the raw line on stdin so no project text becomes executable shell code
+// or a process argument. The callback uses this executable's absolute path.
+priv const COMPLETE_BASH: str = r#"if [[ -n "${BASH_VERSION-}" ]]; then
+function __miseblood_complete {
+    builtin local -
+    set +a
+    local __mb_line="${COMP_LINE-}" __mb_point="${COMP_POINT-}" __mb_value __mb_quoted
+    local -a __mb_flags=()
+    COMPREPLY=()
+    if [[ "${COMP_WORDBREAKS-}" == *:* ]]; then __mb_flags+=(--colon); fi
+    if [[ -n "$__mb_point" ]]; then
+        case "$__mb_point" in *[!0-9]*|???????*) return 0 ;; esac
+        __mb_line="${__mb_line:0:10#$__mb_point}"
+    fi
+    while IFS= builtin read -r __mb_value; do
+        builtin printf -v __mb_quoted '%q' "$__mb_value"
+        COMPREPLY+=("$__mb_quoted")
+    done < <(builtin printf '%s' "$__mb_line" | command @EXE@ --complete-line bash@MODE@ "${__mb_flags[@]}" 2>/dev/null)
+    return 0
+}
+builtin export -nf __miseblood_complete
+builtin complete -F __miseblood_complete miseblood
+else
+    builtin printf '%s\n' 'miseblood: expected Bash' >&2
+    builtin false
+fi
+"#
+
+// compdef is supplied by the user's already initialized completion system.
+// Never run compinit, write a dump, or source anything from fpath here.
+priv const COMPLETE_ZSH: str = r#"if [[ -n "${ZSH_VERSION-}" ]] && (( $+functions[compdef] )); then
+function __miseblood_complete {
+    emulate -L zsh
+    unsetopt allexport
+    local __mb_result
+    local -a __mb_matches
+    __mb_result="$(builtin printf '%s' "${LBUFFER-}" | command @EXE@ --complete-line zsh@MODE@ 2>/dev/null)" || return 1
+    [[ -n "$__mb_result" ]] || return 1
+    __mb_matches=("${(@f)__mb_result}")
+    builtin compadd -- "${__mb_matches[@]}"
+}
+\compdef __miseblood_complete miseblood
+else
+    builtin printf '%s\n' 'miseblood: initialize Zsh completion with compinit first' >&2
+    builtin false
+fi
+"#
+
+priv fn completion_script(cli: Cli) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let args = cli.rest.filter { word => word != "--no-config" }
+    if args.len() != 1 { fail invalid("expected completion bash|zsh") }
+    let script = match args[0] {
+        "bash" => COMPLETE_BASH
+        "zsh" => COMPLETE_ZSH
+        _ => fail invalid("expected completion bash|zsh")
+    }
+    let exe = std.sys.Fs.read_link("/proc/self/exe")?
+    if !mbl.shell.safe_path(exe) || exe.ends_with(" (deleted)") { fail invalid("invalid completion binary") }
+    let mode = if cli.no_config { " --no-config" } else { "" }
+    output(script.replace("@MODE@", mode).replace("@EXE@", std.os.shell_quote(exe)))?
+    0
+}

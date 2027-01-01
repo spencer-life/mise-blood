@@ -1,0 +1,38 @@
+namespace mbl
+
+test "task terminal preserves script layout and literal backslashes" {
+    assert terminal_block("") == ""
+    assert terminal_block("\r\n\n\t\t\r") == "\n\n\t\t\\r"
+    assert terminal_block("printf '\\n\\t'\n\t# e\u{0301} 界 👩‍💻\n") == "printf '\\n\\t'\n\t# e\u{0301} 界 👩‍💻\n"
+    assert terminal_block("\0\u{07}\u{1b}[0m\r\u{7f}\u{9b}") == "\\0\\x07\\x1b[0m\\r\\x7f\\u{009b}"
+    assert terminal_block("a\u{2028}b\u{2029}c\t\u{202e}d\u{2069}") == "a\\u{2028}b\\u{2029}c\t\\u{202e}d\\u{2069}"
+}
+
+test "task terminal keeps escaped name collisions distinct and bounds padding" {
+    provide { std.sys.Random.Fixed } {
+        let b = Book { tasks: std.SecureMap.new()?, aliases: std.SecureMap.new()? }
+        let names: Vec<str> = ["a\tb", "a\\tb", "界"]
+        for name in names {
+            let task = task_spec(name, .Str("true"), "/project", "/project/mise.toml", false)?
+            task.description = if name.contains("\t") { "tab" } else { "other" }
+            b.tasks.insert(name.clone(), task)
+        }
+        assert task_table(b, names, "/project", false) == "a\\tb  tab\na\\tb  other\n界    other\n"
+        let long = std.text.repeat("a", 8192)
+        b.tasks.insert(long.clone(), task_spec(long, .Str("true"), "/project", "/project/mise.toml", false)?)
+        let result = task_table(b, [long.clone(), "界"], "/project", false)
+        assert result.starts_with(long) && result.ends_with("other\n") && result.len() < long.len() + 300
+    }
+}
+
+test "task terminal graph quotes escaped labels and retains tree branches" {
+    provide { std.sys.Random.Fixed } {
+        let p = Plan { indices: std.SecureMap.new()?, roots: [0] }
+        p.calls.push(Call { name: "parent", deps: [1] })
+        p.calls.push(Call { name: "test\"\u{1b}[0m\u{009b}" })
+        assert graph_output(p, false) == "parent\n└── test\"\\x1b[0m\\u{009b}\n"
+        let dot = graph_output(p, true)
+        assert dot.contains("1 [ label = \"test\\\"\\\\x1b[0m\\\\u{009b}\"]")
+        assert dot.contains("0 -> 1 [ ]")
+    }
+}

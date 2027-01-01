@@ -1,0 +1,149 @@
+namespace mbl.tools
+
+test "install checks all configured requests or only the named subset" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
+        std.sys.Env.Test.set("MISEBLOOD_DATA_DIR", "/data")
+        std.sys.Fs.make_dir_all("/data/installs/node/26.15.0/bin")?
+        let c = Catalog {}
+        asdf(mut c, "nodejs 26\npython 3.13.9", "/project/.tool-versions")
+        let all = install_selection(c, [])?
+        assert all.len() == 2 && (all.any { v => !v.installed && v.name == "python" })
+        let named = install_selection(c, ["node"])?
+        assert named.len() == 1 && named[0].installed && named[0].version == "26.15.0"
+        let both = install_selection(c, ["node@26.15.0", "node@24.0.0"])?
+        assert both.len() == 2 && both[0].installed && !both[1].installed
+        assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+        assert !std.sys.Fs.exists("/data/installs/python")?
+        assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+    }
+}
+
+test "force, aliases, plugins and postinstall work remain upstream operations" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
+        std.sys.Env.Test.set("MISEBLOOD_DATA_DIR", "/data")
+        std.sys.Fs.make_dir_all("/data")?
+        let c = Catalog {}
+        assert manage(c, ["link", "node@26.0.0", "/project", "--force"], "/project", []).is_none()
+        assert manage(c, ["install", "-f"], "/project", []).is_none()
+        assert manage(c, ["plugins", "install"], "/project", []).is_none()
+        assert manage(c, ["link", "node@latest", "/project"], "/project", []).is_none()
+        for config in [
+            "[tools]\nnode = { version = \"26\", postinstall = \"true\" }",
+            "[alias.node.versions]\nlocal = \"24\"",
+            "[plugins]\nnode = \"example\"",
+            "[settings]\ninstall_layout = \"identity\"",
+        ] {
+            let catalog = Catalog {}
+            load(mut catalog, toml.parse(config)?, "/project/mise.toml")
+            assert (try install_selection(catalog, [])).is_err()
+        }
+        assert std.sys.Fs.list("/data")?.is_empty()
+    }
+}
+
+test "link trust uses complete path components and excludes a blanket root" {
+    assert trusted_path("/src/project/vendor", ["/src/project"])
+    assert !trusted_path("/src/project-two", ["/src/project"])
+    assert !trusted_path("/src/project/../outside", ["/src/project"])
+    assert !trusted_path("/src/project/vendor", [])
+    assert !trusted_path("/src/project/vendor", ["/"])
+}
+
+test "stale install markers exclude a version even after cache migration" {
+    provide { std.sys.MemFs } {
+        let dirs = Roots { cache: "/cache", state: "/state" }
+        assert clean_slot(dirs, "node", "26.15.0")
+        std.sys.Fs.make_dir_all("/state/incomplete-installs/node/26.14.0")?
+        std.sys.write_text("/state/incomplete-installs/.migrated", "")?
+        std.sys.write_text("/state/incomplete-installs/node/26.14.0/postinstall-token", "")?
+        std.sys.Fs.make_dir_all("/cache/node/26.15.0")?
+        std.sys.write_text("/cache/node/26.15.0/incomplete", "")?
+        assert !clean_slot(dirs, "node", "26.15.0")
+        assert !clean_slot(dirs, "node", "26.14.0")
+        std.sys.Fs.make_dir_all("/cache/node/26.16.0")?
+        std.sys.write_text("/cache/node/26.16.0/postinstall-token", "")?
+        assert !clean_slot(dirs, "node", "26.16.0")
+    }
+}
+
+test "a trusted native link is idempotent and cannot replace a version" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("mbl-link-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = std.sys.Fs.resolve(temp.path())?
+        let project = "$root/project"
+        std.sys.Fs.make_dir_all("$project/vendor/bin")?
+        std.sys.Fs.make_dir_all("$project/other/bin")?
+        std.sys.Fs.make_dir_all("$root/data")?
+        std.sys.Fs.make_dir_all("$root/cache")?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+            std.sys.Env.Test.set("MISEBLOOD_DATA_DIR", "$root/data")
+            std.sys.Env.Test.set("XDG_CACHE_HOME", "$root/default-cache")
+            std.sys.Fs.make_dir_all("$root/default-cache/mise")?
+            std.sys.Env.Test.set("MISEBLOOD_STATE_DIR", "$root/state")
+            let c = Catalog {}
+            let link: Vec<str> = ["link", "node@26.15.0", "./vendor"]
+            let trusted: Vec<str> = [project.clone()]
+            assert manage(c, link, project, trusted) == .Some(1)
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("MISEBLOOD_CACHE_DIR")
+            assert std.sys.Fs.list("$root/default-cache/mise")?.is_empty()
+            std.sys.Env.Test.set("MISEBLOOD_CACHE_DIR", "$root/cache")
+            assert manage(c, link, project, []) == .Some(1)
+            assert !std.sys.Fs.exists("$root/data/installs")?
+            assert manage(c, link, project, trusted) == .Some(0)
+            assert manage(c, link, project, trusted) == .Some(0)
+            assert manage(c, ["ln", "node@26.15.0", "./other"], project, trusted) == .Some(1)
+            let path = "$root/data/installs/node/26.15.0"
+            assert std.sys.Fs.read_link(path)? == "$project/vendor"
+            assert set_request(mut c, "node@26.15.0")
+            assert (try resolve(c)).is_err()
+            c.trusted_lock_roots = trusted.clone()
+            let r = resolve(c)?
+            assert r.selected[0].linked
+            assert r.paths == ["$path/bin"]
+        }
+    }
+}
+
+test "link checks both executable directories and requires current trust on selection" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
+        std.sys.Env.Test.set("MISEBLOOD_INSTALLS_DIR", "/tools")
+        std.sys.Fs.make_dir_all("/tools/node")?
+        std.sys.Fs.make_dir_all("/project/vendor/bin")?
+        std.sys.Fs.make_dir_all("/project/vendor/.mise-bins")?
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.write_text("/project/vendor/bin/local", "local")?
+        std.sys.write_text("/outside/node", "other")?
+        std.sys.Fs.symlink("local", "/project/vendor/bin/node")?
+        std.sys.Fs.symlink("../bin/node", "/project/vendor/.mise-bins/node")?
+        let dirs = Roots { trusted: ["/project"] }
+        assert safe_link_source(dirs, "/project/vendor")
+        std.sys.Fs.symlink("/project/vendor", "/tools/node/26.22.0")?
+        std.sys.Fs.symlink("./26.22.0", "/tools/node/26")?
+        let c = Catalog { trusted_lock_roots: dirs.trusted.clone() }
+        assert set_request(mut c, "node@26")
+        assert resolve(c)?.paths == ["/tools/node/26/.mise-bins"]
+        std.sys.Fs.symlink("/outside/node", "/project/vendor/bin/unpublished")?
+        assert !safe_link_source(dirs, "/project/vendor")
+        std.sys.Fs.symlink("../bin/unpublished", "/project/vendor/.mise-bins/other")?
+        assert (try resolve(c)).is_err()
+        c.trusted_lock_roots.push("/outside")
+        assert resolve(c)?.paths == ["/tools/node/26/.mise-bins"]
+    }
+}
+
+test "ordinary installs and backend-managed version links retain their own layout" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
+        std.sys.Env.Test.set("MISEBLOOD_INSTALLS_DIR", "/tools")
+        std.sys.Fs.make_dir_all("/tools/node/26.15.0/bin")?
+        std.sys.Fs.make_dir_all("/tools/dotnet")?
+        std.sys.Fs.make_dir_all("/runtime/bin")?
+        std.sys.write_text("/runtime/bin/node", "managed")?
+        std.sys.Fs.symlink("/runtime/bin/node", "/tools/node/26.15.0/bin/node")?
+        std.sys.Fs.symlink("/runtime", "/tools/dotnet/10.0.0")?
+        let c = Catalog {}
+        assert set_request(mut c, "node@26.15.0")
+        assert set_request(mut c, "dotnet@10.0.0")
+        assert resolve(c)?.paths == ["/tools/node/26.15.0/bin", "/tools/dotnet/10.0.0/bin"]
+    }
+}

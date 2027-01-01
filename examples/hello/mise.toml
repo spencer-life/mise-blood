@@ -1,0 +1,11 @@
+[env]
+GREETING = "Hello"
+
+[tasks.ready]
+description = "Announce that the greeting is ready"
+run = "echo Ready"
+
+[tasks.greet]
+description = "Greet a name passed after --"
+depends = ["ready"]
+run = """printf '%s, %s\\n' "$GREETING" """

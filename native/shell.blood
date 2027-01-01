@@ -1,0 +1,117 @@
+namespace mbl.shell
+
+// Only the user shim directory. Nothing here reads a project, creates shims,
+// executes startup files, installs prompt hooks or invokes a subprocess.
+pub fn safe_path(value: str) -> bool {
+    if !std.path.is_abs(value) || value.contains(":") || value.split("/").contains("..") { return false }
+    for ch in value.chars() {
+        let cp: u32 = ch
+        if cp < 32 || (cp >= 127 && cp <= 159) { return false }
+    }
+    true
+}
+
+pub fn user_shims() -> Option<str> needs { std.sys.Env } {
+    for key in ["MISE_SHIMS_DIR", "MISE_DATA_DIR", "XDG_DATA_HOME", "HOME"] {
+        let .Some(bytes) = std.sys.Env.var_bytes(mbl.layout.key(key)) else { continue }
+        let base = bytes.into_str() ?? return .None
+        if !safe_path(base) || base == "/" || !std.path.is_normalized(base) || base.starts_with("/nix/") {
+            return .None
+        }
+        return .Some(match key {
+            "MISE_SHIMS_DIR" => base,
+            "MISE_DATA_DIR" => std.path.join(base, "shims"),
+            "XDG_DATA_HOME" => std.path.join(base, "${mbl.layout.namespace_dir()}/shims"),
+            _ => std.path.join(base, ".local/share/${mbl.layout.namespace_dir()}/shims"),
+        })
+    }
+    .None
+}
+
+// Substitute one shell-quoted token. Capture PATH in the evaluating shell,
+// never interpolate its contents or export private state. A repeated eval
+// leaves the first snapshot intact, including Zsh's unique-path behavior.
+priv const ACTIVATE: str = r#"if [[ -n "${PATH-}" ]] && builtin test "${PATH%%:*}" != @SHIMS@; then
+    if [[ -n "${__MISEBLOOD_SHIMS_BEFORE+x}${__MISEBLOOD_SHIMS_AFTER+x}${__MBL_ACTIVE+x}${__MBL_FRAME+x}" ]]; then
+        builtin printf '%s\n' 'miseblood: shim activation state already exists' >&2
+        builtin false
+    else
+        __MISEBLOOD_SHIMS_BEFORE="$PATH"
+        builtin export PATH=@SHIMS@:"$PATH"
+        __MISEBLOOD_SHIMS_AFTER="$PATH"
+        builtin typeset -g +x __MISEBLOOD_SHIMS_BEFORE __MISEBLOOD_SHIMS_AFTER
+    fi
+fi
+"#
+
+// Never revert an intervening edit to PATH or touch Rust mise's hook state.
+priv const DEACTIVATE: str = r#"if [[ "${__MBL_ACTIVE-}" == v1-bash || "${__MBL_ACTIVE-}" == v1-zsh ]] &&
+   builtin typeset -f __miseblood_remove >/dev/null 2>&1; then
+    \__miseblood_remove
+elif [[ "${__MBL_FRAME-}" == v1-bash || "${__MBL_FRAME-}" == v1-zsh ]] &&
+     builtin typeset -f __miseblood_restore >/dev/null 2>&1; then
+    \__miseblood_restore
+elif [[ -n "${__MISEBLOOD_SHIMS_BEFORE+x}${__MISEBLOOD_SHIMS_AFTER+x}" ]]; then
+    if [[ -n "${__MISEBLOOD_SHIMS_BEFORE-}" && -n "${__MISEBLOOD_SHIMS_AFTER-}" ]] && builtin test "${PATH-}" = "${__MISEBLOOD_SHIMS_AFTER-}"; then
+        builtin export PATH="$__MISEBLOOD_SHIMS_BEFORE"
+        builtin unset __MISEBLOOD_SHIMS_BEFORE __MISEBLOOD_SHIMS_AFTER
+    else
+        builtin printf '%s\n' 'miseblood: PATH changed since activation, leaving it untouched' >&2
+        builtin false
+    fi
+fi
+"#
+
+priv fn supported_environment() -> bool needs { std.sys.Env } {
+    for key in [mbl.layout.key("MISE_SYSTEM_SHIMS_DIR"), mbl.layout.key("MISE_CONFIG_FILE"), "MISE_OVERRIDE_CONFIG_FILENAMES",
+        "MISE_SHIMS_EXCLUDE", "MISE_DISABLE_TOOLS", "__MISEBLOOD_SHIMS_BEFORE", "__MISEBLOOD_SHIMS_AFTER"] {
+        if std.sys.Env.var_bytes(key).is_some() { return false }
+    }
+    for key in ["MISE_SAFE", "MISE_PARANOID"] {
+        let .Some(raw) = std.sys.Env.var_bytes(key) else { continue }
+        let text = raw.into_str() ?? return false
+        let off: Vec<str> = ["0", "false", "off", "no"]
+        if !off.contains(std.text.ascii_lower_str(text)) { return false }
+    }
+    for (key, _) in std.sys.Env.vars() {
+        if key == "MISE_SANDBOX" || key.starts_with("MISE_SANDBOX_") { return false }
+    }
+    true
+}
+
+/// Both shells use the same cleanup code. It must still work after the user
+/// leaves a project, changes policy, or removes the original tool directory.
+pub fn deactivation() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(DEACTIVATE)?
+    0
+}
+
+/// Emit a static shim snippet or explicitly named shell deactivation.
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let shells: Vec<str> = ["bash", "zsh"]
+    let activate = args.len() == 3 && args[0] == "activate" &&
+        ((shells.contains(args[1]) && args[2] == "--shims") || (args[1] == "--shims" && shells.contains(args[2])))
+    let deactivate = args.len() == 2 && args[0] == "deactivate" && shells.contains(args[1])
+    if !activate && !deactivate {
+        std.sys.Stdio.eprintln("miseblood: expected activate bash|zsh --shims or deactivate bash|zsh")
+        return 2
+    }
+    if deactivate { return deactivation()? }
+    if !supported_environment() {
+        std.sys.Stdio.eprintln("miseblood: unsupported shim settings or shell state")
+        return 1
+    }
+    let path = std.sys.Env.var("PATH") ?? ""
+    if path.is_empty() || (path.split(":").any { part => !safe_path(part) }) {
+        std.sys.Stdio.eprintln("miseblood: expected absolute, nonempty PATH entries without control characters")
+        return 1
+    }
+    let .Some(dir) = user_shims() else {
+        std.sys.Stdio.eprintln("miseblood: expected one safe absolute user shims directory")
+        return 1
+    }
+    if path != dir && !path.starts_with("$dir:") {
+        std.sys.Stdio.write_out(ACTIVATE.replace("@SHIMS@", std.os.shell_quote(dir)))?
+    }
+    0
+}

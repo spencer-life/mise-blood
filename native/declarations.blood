@@ -1,0 +1,150 @@
+namespace mbl
+
+// The legacy arg(), option() and flag() forms are declarations here, not a
+// template evaluator. Allow only named literal attributes and re-use the
+// same field validation and option parser as the explicit usage setting.
+priv fn declaration_error() -> Problem {
+    invalid("unsupported task argument template. Use an unquoted declaration in a simple command or a usage field")
+}
+
+priv fn declarations_disabled(p: Project) -> bool needs { std.sys.Env } fails { Problem } {
+    let disabled = false
+    for layer in settings_layers(p) {
+        let .Some(settings) = layer.doc.get_table("settings") else { continue }
+        let .Some(task) = settings.get_table("task") else { continue }
+        disabled = run_setting_bool(task, "disable_spec_from_run_scripts", disabled)?
+    }
+    let value = std.sys.Env.var_non_empty("MISE_TASK_DISABLE_SPEC_FROM_RUN_SCRIPTS") ?? return disabled
+    match std.text.ascii_lower_str(value) {
+        "true" | "yes" | "1" => true
+        "false" | "no" | "0" => false
+        _ => fail invalid("invalid MISE_TASK_DISABLE_SPEC_FROM_RUN_SCRIPTS")
+    }
+}
+
+priv fn has_declarations(scripts: Vec<str>) -> bool {
+    for script in scripts {
+        if !script.contains("{{") && !script.contains("{%") { continue }
+        let i: u64 = 0
+        while i < script.len() {
+            let start = script.find_from("{", i) ?? script.len()
+            if start + 1 >= script.len() { break }
+            let next = script.byte(start + 1)
+            if next != '{' && next != '%' { i = start + 1; continue }
+            let end = script.find_from(if next == '{' { "}}" } else { "%}" }, start + 2) ?? script.len()
+            let body = script[start + 2..end].trim()
+            if body.contains("arg(") || body.contains("option(") || body.contains("flag(") { return true }
+            let stop: u64 = 0
+            while stop < body.len() && std.text.is_ascii_alpha(body.byte(stop)) { stop += 1 }
+            let name = body[0..stop]
+            if name == "arg" || name == "option" || name == "flag" { return true }
+            i = end + 2
+        }
+    }
+    false
+}
+
+priv fn declaration_params(content: str) -> Map<str, str> fails { Problem } {
+    let props: Map<str, str> = Map.new()
+    let i: u64 = 0
+    while i < content.len() {
+        while i < content.len() && std.text.is_ascii_space(content.byte(i)) { i += 1 }
+        let start = i
+        while i < content.len() && std.text.is_ascii_alpha(content.byte(i)) { i += 1 }
+        let key = content[start..i].clone()
+        if props.contains(key) { fail declaration_error() }
+        while i < content.len() && std.text.is_ascii_space(content.byte(i)) { i += 1 }
+        if i == content.len() || content.byte(i) != '=' { fail declaration_error() }
+        i += 1
+        while i < content.len() && std.text.is_ascii_space(content.byte(i)) { i += 1 }
+        if i == content.len() { fail declaration_error() }
+        if key == "required" {
+            let first = i
+            while i < content.len() && std.text.is_ascii_alpha(content.byte(i)) { i += 1 }
+            let value = content[first..i].clone()
+            if value != "true" && value != "false" { fail declaration_error() }
+            props.insert(key, value)
+        } else {
+            if key != "name" && key != "short" && key != "default" && key != "help" { fail declaration_error() }
+            let quote = content.byte(i)
+            if quote != '"' && quote != '\'' { fail declaration_error() }
+            i += 1
+            let first = i
+            while i < content.len() && content.byte(i) != quote {
+                if content.byte(i) == '\\' || content.byte(i) < 32 { fail declaration_error() }
+                i += 1
+            }
+            if i == content.len() { fail declaration_error() }
+            props.insert(key, content[first..i].clone())
+            i += 1
+        }
+        while i < content.len() && std.text.is_ascii_space(content.byte(i)) { i += 1 }
+        if i == content.len() { break }
+        if content.byte(i) != ',' || i + 1 == content.len() { fail declaration_error() }
+        i += 1
+    }
+    props
+}
+
+priv fn declaration_field(expr: str) -> UsageField fails { Problem } {
+    let open = expr.find_from("(", 0) ?? fail declaration_error()
+    if !expr.ends_with(")") || expr.contains("{{") || expr.contains("{%") || expr.contains("{#") {
+        fail declaration_error()
+    }
+    let kind = expr[0..open].trim()
+    if kind != "arg" && kind != "option" && kind != "flag" { fail declaration_error() }
+    let props = declaration_params(expr[open + 1..expr.len() - 1].trim().clone())?
+    let name = props.lookup("name") ?? fail declaration_error()
+    let _ = usage_key(name)?
+    let positional = kind == "arg"
+    let descriptor = if positional { "<$name>" } else { "--$name" }
+    if props.lookup("short") is .Some(short) {
+        if positional || short.len() != 1 || !std.text.is_ascii_alpha(short.byte(0)) { fail declaration_error() }
+        descriptor = "-$short $descriptor"
+    }
+    if kind == "option" { descriptor.push(" [$name]") }
+    let field = usage_field(positional, descriptor)?
+    if props.lookup("required") is .Some(value) { field.required = value == "true" }
+    field.fallback = props.lookup("default")
+    field.help = props.lookup("help")
+    field
+}
+
+
+// In legacy declarations, a positional can be marked required and still have
+// a default. Keep that marker in metadata, matching the Rust parser.
+priv fn declaration_metadata(row: TaskInfo) -> Usage fails { Problem } {
+    let result = usage_metadata(row)?
+    if !has_declarations(row.run) { return result }
+    let plan = collect_declarations(row.run, row.usage, row.shell ?? "")?
+    let flags: Vec<str> = []
+    let args: Vec<str> = []
+    let required_flag = false
+    let required_arg = false
+    for f in plan.fields {
+        if f.positional {
+            let arg = usage_argument(f, f.required)
+            if arg.help == .Some("") { arg.help_first_line = .None }
+            args.push(arg.usage.clone())
+            required_arg = required_arg || f.required
+            result.cmd.args.push(arg)
+        } else {
+            let flag = usage_option(f, f.required)
+            if flag.help == .Some("") { flag.help_first_line = .None }
+            flags.push(usage_label(flag.usage, f.required))
+            required_flag = required_flag || f.required
+            result.cmd.flags.push(flag)
+        }
+    }
+    let summary: Vec<str> = []
+    if flags.len() > 2 { summary.push(usage_label("FLAGS", required_flag)) }
+    else { for flag in flags { summary.push(flag.clone()) } }
+    if args.len() > 2 { summary.push("${usage_label("ARGS", required_arg)}…") }
+    else { for arg in args { summary.push(arg.clone()) } }
+    result.cmd.usage = std.text.join(summary, " ")
+    if !row.description.is_empty() {
+        result.about = .Some(usage_first_line(row.description))
+        if row.description.contains("\n") { result.about_long = .Some(row.description.clone()) }
+    }
+    result
+}

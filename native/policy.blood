@@ -1,0 +1,42 @@
+namespace mbl
+
+// A restrictive setting that the native engine cannot enforce must stop
+// dispatch. In particular, neither --skip-tools nor implicit delegation
+// can turn an explicit sandbox requirement into unsandboxed execution.
+priv fn check_policy(p: Project) needs { std.sys.Env } fails { Problem } {
+    let off: Vec<str> = ["0", "false", "off", "no"]
+    let controls: Vec<str> = [
+        "MISE_SANDBOX", "MISE_IGNORED_CONFIG_PATHS",
+        "MISE_ENABLE_TOOLS", "MISE_DISABLE_BACKENDS", "MISE_ENABLE_BACKENDS",
+        "MISE_OVERRIDE_CONFIG_FILE", "MISE_TASK_LOCK_POOLS", "MISE_REDACTIONS",
+        "MISE_UNIX_DEFAULT_INLINE_SHELL_ARGS"
+    ]
+    for (key, value) in std.sys.Env.vars() {
+        if !key.starts_with("MISE_") { continue }
+        if key == "MISE_SAFE" || key == "MISE_PARANOID" {
+            if off.contains(std.text.ascii_lower_str(value)) { continue }
+        } else if !key.starts_with("MISE_SANDBOX_") && !controls.contains(key) { continue }
+        fail invalid("cannot honor $key natively. Use upstream mise")
+    }
+    for f in p.files {
+        let .Some(settings) = f.doc.get("settings") else { continue }
+        let .Table(entries) = settings else { fail invalid("expected [settings] in ${f.source}") }
+        for e in entries {
+            match e.key {
+                "safe" | "paranoid" if e.value is .Bool(false) => {}
+                "safe" | "sandbox" | "paranoid" | "ignored_config_paths" |
+                "enable_tools" | "enable_backends" | "disable_backends" |
+                "unix_default_inline_shell_args" | "redactions" =>
+                    fail invalid("cannot honor settings.${e.key} natively. Use upstream mise")
+                "task" => {
+                    for name in ["lock_pools"] {
+                        if e.value.get(name).is_some() {
+                            fail invalid("cannot honor settings.task.$name natively. Use upstream mise")
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
