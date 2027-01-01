@@ -1,0 +1,223 @@
+namespace mbl
+
+// Keep authoring operands separate from the runner's flags. A command after
+// "--" is stored as arguments and is never run as part of an edit or preview.
+pub struct TaskEdit {
+    pub action: str,
+    pub names: Vec<str> = [],
+    pub fields: Map<str, toml.Value> = Map.new(),
+    pub unset: Vec<str> = [],
+    pub dry: bool = false,
+    pub json: bool = false,
+    pub force: bool = false,
+    pub global: bool = false,
+    path: str = "",
+    profile: str = "",
+    script: bool = false,
+    yes: bool = false,
+}
+
+priv fn stored_command(words: Vec<str>) -> str {
+    let command = ""
+    for word in words {
+        if !command.is_empty() { command.push(" ") }
+        let quote = word.is_empty()
+        for i in 0..word.len() {
+            let c = word.byte(i)
+            if std.text.is_ascii_alnum(c) { continue }
+            match c {
+                '_' | '-' | '.' | ',' | '@' | ':' | '/' | '+' => {}
+                _ => { quote = true; break }
+            }
+        }
+        command.push(if quote { std.os.shell_quote(word) } else { word })
+    }
+    command
+}
+
+priv fn task_field_name(option: str) -> str fails { Problem } {
+    match option {
+        "-a" | "--alias" => "alias"
+        "-d" | "--depends" => "depends"
+        "-D" | "--dir" => "dir"
+        "-s" | "--sources" => "sources"
+        "-w" | "--wait-for" => "wait_for"
+        "--depends-post" => "depends_post"
+        "--description" => "description"
+        "--env-var" => "env"
+        "--shell" => "shell"
+        "--tools" => "tools"
+        "--outputs" => "outputs"
+        "--usage" => "usage"
+        "--confirm" => "confirm"
+        "--run-windows" => "run_windows"
+        _ => fail unsupported("task field $option")
+    }
+}
+
+priv fn task_field_assignment(mut edit: TaskEdit, key: str, value: str) fails { Problem } {
+    let entry = match key {
+        "alias" | "depends" | "depends_post" | "wait_for" | "sources" | "outputs" => {
+            let existing = edit.fields.remove(key) ?? toml.Value.Array([])
+            let .Array(items) = move existing else { fail invalid("expected an array for $key") }
+            items.push(.Str(value.clone()))
+            toml.Value.Array(move items)
+        }
+        "env" | "tools" => {
+            let name = value.clone()
+            let spec = "latest"
+            if key == "env" {
+                let pair = std.text.split_once(value, "=") ?? fail invalid("--env-var expects KEY=VALUE")
+                name = pair.before
+                spec = pair.after
+            } else if (try std.text.rsplit_once(value, "@")) is .Ok(pair) && !pair.before.ends_with(":") {
+                name = pair.before
+                spec = pair.after
+            }
+            if name.is_empty() || std.text.escape_term_hazards(name) != name || (key == "tools" && spec.is_empty()) {
+                fail invalid("invalid task $key assignment")
+            }
+            let previous = edit.fields.remove(key) ?? toml.Value.Table([])
+            let entry = toml.Entry { key: name, value: .Str(spec) }
+            overlay(previous, .Table([entry]))?
+        }
+        _ => toml.Value.Str(value.clone())
+    }
+    edit.fields.insert(key.clone(), entry)
+}
+
+priv fn task_edit_options(cli: Cli) -> TaskEdit fails { Problem } {
+    let args = cli.rest
+    let action = if args[0] == "remove" { "rm" } else { args[0].clone() }
+    let edit = TaskEdit { action: action.clone(), global: cli.global_only, yes: cli.yes }
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--" {
+            if action == "rm" || edit.names.is_empty() { fail invalid("expected a task before --") }
+            if i + 1 < args.len() {
+                edit.fields.insert("run", .Str(stored_command(args.slice(i + 1, args.len()))))
+            }
+            break
+        }
+        if !arg.starts_with("-") {
+            if arg.is_empty() || std.text.escape_term_hazards(arg) != arg { fail invalid("invalid task name") }
+            if action != "rm" && !edit.names.is_empty() { fail invalid("use -- before the task command") }
+            if !edit.names.contains(arg) { edit.names.push(arg.clone()) }
+            i += 1
+            continue
+        }
+        match arg {
+            "-n" | "--dry-run" => edit.dry = true
+            "-J" | "--json" => edit.json = true
+            "-y" | "--yes" => edit.yes = true
+            "-g" | "--global" => edit.global = true
+            "-F" | "--force" if action == "add" => edit.force = true
+            "-f" | "--file" if action == "add" => edit.script = true
+            "-H" | "--hide" if action != "rm" => edit.fields.insert("hide", .Bool(true))
+            "-r" | "--raw" if action != "rm" => edit.fields.insert("raw", .Bool(true))
+            "-q" | "--quiet" if action != "rm" => edit.fields.insert("quiet", .Bool(true))
+            "--silent" if action != "rm" => edit.fields.insert("silent", .Bool(true))
+            _ => {
+                let pair = std.text.splitn(arg, "=", 2)
+                let value = if pair.len() == 2 { pair[1].clone() } else { option_value(args, mut i)? }
+                match pair[0] {
+                    "-e" | "--env" if edit.profile.is_empty() && !value.is_empty() => edit.profile = value
+                    "-p" | "--path" if edit.path.is_empty() && !value.is_empty() => edit.path = value
+                    "-u" | "--unset" if action == "set" => {
+                        match value {
+                            "run" | "run_windows" | "description" | "dir" | "file" | "shell" | "usage" |
+                            "timeout" | "skip_if" | "raw" | "quiet" | "silent" | "interactive" | "raw_args" |
+                            "hide" | "env" | "tools" | "vars" | "alias" | "tags" | "depends" | "depends_post" |
+                            "wait_for" | "sources" | "outputs" | "confirm" | "extends" | "lock" | "retry" |
+                            "mise_env" | "cache" | "shard" | "packages" | "daemons" | "secrets" | "sandbox" =>
+                                edit.unset.push(value)
+                            _ => fail invalid("unknown task field for --unset")
+                        }
+                    }
+                    _ if action != "rm" => task_field_assignment(mut edit, task_field_name(pair[0])?, value)?
+                    _ => fail invalid("unsupported tasks rm option")
+                }
+            }
+        }
+        i += 1
+    }
+    if edit.names.is_empty() { fail invalid("tasks $action expects a task name") }
+    if action == "set" && edit.fields.is_empty() && edit.unset.is_empty() { fail invalid("nothing to change") }
+    if action == "rm" && !edit.yes && !edit.dry { fail invalid("review tasks rm --dry-run first, then pass --yes to remove") }
+    if (edit.global && (!edit.path.is_empty() || !edit.profile.is_empty() || cli.local_only)) ||
+        (!edit.path.is_empty() && !edit.profile.is_empty()) ||
+        (edit.script && (edit.global || !edit.path.is_empty() || !edit.profile.is_empty())) {
+        fail invalid("choose one task destination")
+    }
+    edit
+}
+
+// A named profile is a filename component, never a path. An explicit path
+// can select an alternate TOML file inside the current project directory.
+priv fn task_edit_target(edit: TaskEdit, p: Project) -> str needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    if edit.global { return std.path.join(p.config_dir, "config.toml") }
+    if !edit.profile.is_empty() {
+        for i in 0..edit.profile.len() {
+            let c = edit.profile.byte(i)
+            if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' { fail invalid("invalid task profile") }
+        }
+        return std.path.join(p.cwd, "mise.${edit.profile}.toml")
+    }
+    if !edit.path.is_empty() {
+        let path = std.path.normalize(std.path.join(p.cwd, edit.path))
+        if path == p.cwd { return std.path.join(p.cwd, "mise.toml") }
+        if !path.ends_with(".toml") || (std.path.parent(path) ?? "") != p.cwd ||
+            std.text.escape_term_hazards(path) != path || edit.path.split("/").contains("..") {
+            fail invalid("use a TOML path in the current directory")
+        }
+        return path
+    }
+    let selected = ""
+    for name in edit.names {
+        let source = ""
+        for layer in p.files {
+            let .Some(tasks) = layer.doc.get_table("tasks") else { continue }
+            if tasks.get(name).is_none() || layer.global { continue }
+            if !source.is_empty() { fail invalid("more than one task definition. Choose --path") }
+            source = layer.source.clone()
+        }
+        if !source.is_empty() {
+            if (std.path.parent(source) ?? "") != p.cwd {
+                fail invalid("task is outside this directory. Select its project with -C")
+            }
+            if !selected.is_empty() && source != selected { fail invalid("choose tasks from one file") }
+            selected = source
+        }
+    }
+    if !selected.is_empty() { return selected }
+    let hidden = std.path.join(p.cwd, ".mise.toml")
+    let standard = std.path.join(p.cwd, "mise.toml")
+    if std.sys.Fs.exists(hidden)? && !std.sys.Fs.exists(standard)? { return hidden }
+    standard
+}
+
+priv fn author_tasks(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Stdio }
+    fails { std.sys.IoError, Problem } {
+    if cli.no_config || !cli.profile.is_empty() || mbl.layout.value("MISE_CONFIG_FILE").is_some() ||
+        std.sys.Env.var_non_empty("MISE_OVERRIDE_CONFIG_FILENAMES").is_some() {
+        fail invalid("task editing requires ordinary configuration discovery. Select a profile with tasks add --env NAME")
+    }
+    let edit = task_edit_options(cli)?
+    let scope = cli.clone()
+    // Scope flags inside a stored command must never change the edit target.
+    scope.rest.clear()
+    scope.global_only = edit.global
+    let p = discover(scope)?
+    check_policy(p)?
+    if edit.script { fail unsupported("creating file tasks") }
+    let source = task_edit_target(edit, p)?
+    require_trust(p, source)?
+    mbl.editor.edit_tasks(edit, source, p.trusted)?
+    0
+}
+
+test "task command storage preserves arguments without evaluating them" {
+    let words: Vec<str> = ["cmd", "$$literal", "", "has space", "isn't", "abc; echo injected", "node@22"]
+    assert split_words(stored_command(words))? == words
+}

@@ -87,6 +87,9 @@ priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 nee
     if cli.verb == "activate" || cli.verb == "hook-env" { return dynamic_shell(cli)? }
     if cli.verb == "shell" || cli.verb == "sh" { return select_shell_tools(cli)? }
     let sub = cli.rest.get_cloned(0) ?? ""
+    if cli.verb == "tasks" && (sub == "add" || sub == "set" || sub == "rm" || sub == "remove") {
+        return author_tasks(cli)?
+    }
     let selecting = cli.verb == "use" || cli.verb == "unuse"
     let reading_values = cli.verb == "vars" || (cli.verb == "set" && !(cli.rest.any { s => s.contains("=") }))
     let setting_edit = cli.verb == "settings" && (cli.rest.contains("set") || cli.rest.contains("unset"))

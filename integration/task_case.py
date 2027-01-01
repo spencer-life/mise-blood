@@ -34,11 +34,13 @@ class TaskCase(unittest.TestCase):
         self.global_config = Path(self.env["MISE_CONFIG_DIR"]) / "config.toml"
 
     def call(self, *args, binary=None, status=0, stdin="", **env):
+        settings = paired_env(
+            {k: v for k, v in (self.env | env).items() if v is not None}
+        )
+        settings.update({k: v for k, v in env.items() if k.startswith("MISEBLOOD_")})
         result = subprocess.run(
             [binary or self.native, *args],
-            env=paired_env(
-                {k: v for k, v in (self.env | env).items() if v is not None}
-            ),
+            env={k: v for k, v in settings.items() if v is not None},
             cwd=self.p,
             input=stdin,
             capture_output=True,

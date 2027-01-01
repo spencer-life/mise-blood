@@ -22,3 +22,26 @@ See [task execution](port.md#tasks) for the base scheduler and trust rules.
 
 The [selection tests](../integration/test_task_selection.py) compare names, JSON and execution
 with the reference CLI. Remote task files and full monorepo discovery remain unsupported.
+
+## Edit local task definitions
+
+```sh
+miseblood tasks add check --description "Check the sources" -- npm test
+miseblood tasks set check --depends build --env-var MODE=test
+miseblood tasks set --dry-run --json check --unset depends
+miseblood tasks rm --dry-run --json check
+```
+
+`tasks add`, `tasks set` and `tasks rm` support TOML definitions and shorthand commands.
+Put command arguments after `--`. Arguments are shell-quoted for storage. None run during an edit.
+Use `--env local` for `mise.local.toml` or `--path FILE.toml` for a file in this directory.
+`--global` requires separate approval of the private miseblood configuration directory.
+
+Preview any edit with `--dry-run --json`. The report includes the task's fields, which may
+contain private values. The command never grants trust. Replacement needs `--force` and
+removal needs `--yes`. Select one file per command. The editor checks every name before
+removing any, preserves unrelated comments, and refuses links and competing edits.
+Use `-C` for a definition in a parent directory.
+
+The [authoring tests](../integration/test_task_author.py) compare preview reports with the
+reference CLI and check the resulting TOML, file mode, idempotence and error paths.
