@@ -9,7 +9,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from bench.workloads import Fixture
+from bench.workloads import Fixture, script
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -158,6 +158,84 @@ class Trust(unittest.TestCase):
         shared.mkdir()
         (shared / "mise.toml").write_text('[tasks]\nprobe="echo stale"\n')
         self.call("run", "-q", "probe", ok=False)
+
+    def test_external_path_needs_a_current_approval(self):
+        shared = self.root / "toolchain"
+        node = shared / "bin/node"
+        script(node, "#!/bin/sh\necho selected\n")
+        self.file.write_text(f'[tools]\nnode = "path:{shared}"\n')
+        self.call("trust")
+        self.call("which", "node", ok=False)
+        self.call("trust", shared)
+        self.assertEqual(self.call("which", "node").strip(), str(node))
+        self.assertEqual(self.call("exec", "--", "node"), "selected\n")
+        self.call(
+            "which", "node", MISE_TRUSTED_CONFIG_PATHS=str(self.project), ok=False
+        )
+        shared.chmod(0o775)
+        self.call("which", "node", ok=False)
+        shared.chmod(0o700)
+        shared.rename(self.root / "old")
+        script(node, "#!/bin/sh\necho changed\n")
+        self.call("exec", "--", "node", ok=False)
+        self.call("trust", shared)
+        self.assertEqual(self.call("exec", "--", "node"), "changed\n")
+        self.call("untrust", shared)
+        self.call("env", "--json", ok=False)
+
+    def test_link_and_executable_targets_require_independent_approvals(self):
+        shared = self.root / "toolchain"
+        target = self.root / "binaries"
+        script(target / "node", "#!/bin/sh\necho from-link\n")
+        (shared / "bin").mkdir(parents=True)
+        (shared / "bin/node").symlink_to(target / "node")
+        slot = Path(self.env["MISE_DATA_DIR"]) / "installs/node/26.15.0"
+        args = ("link", "node@26.15.0", shared)
+        self.call("trust")
+        self.call(*args, ok=False)
+        self.call("trust", shared)
+        self.call(*args, ok=False)
+        self.assertFalse(slot.is_symlink())
+        self.call("trust", target)
+        self.call(*args)
+        self.assertEqual(slot.readlink(), shared)
+        self.file.write_text('[tools]\nnode = "26.15.0"\n')
+        self.assertEqual(self.call("exec", "--", "node"), "from-link\n")
+        target.rename(self.root / "old")
+        script(target / "node", "#!/bin/sh\necho other\n")
+        self.call("exec", "--", "node", ok=False)
+        self.call("trust", target)
+        self.assertEqual(self.call("exec", "--", "node"), "other\n")
+        self.call("untrust", shared)
+        self.call("which", "node", ok=False)
+        self.assertEqual(slot.readlink(), shared)
+
+    def test_external_lock_needs_both_current_approvals(self):
+        shared = self.root / "pins"
+        shared.mkdir()
+        lock = shared / "mise.lock"
+        data = (
+            'lockfile_version = 3\n[[tools.node]]\nversion = "26.15.0"\n'
+            'backend = "core:node"\nspecifiers = ["26"]\n'
+        )
+        lock.write_text(data)
+        (self.project / "mise.lock").symlink_to(lock)
+        self.file.write_text('[tools]\nnode = "26"\n')
+        script(
+            Path(self.env["MISE_DATA_DIR"]) / "installs/node/26.15.0/bin/node",
+            "#!/bin/sh\nexit 0\n",
+        )
+        self.call("trust")
+        self.call("current", "node", ok=False)
+        self.call("trust", shared)
+        self.assertEqual(self.call("current", "node"), "26.15.0\n")
+        self.call("untrust")
+        self.call("current", "node", ok=False)
+        self.call("trust")
+        shared.rename(self.root / "prior")
+        shared.mkdir()
+        lock.write_text(data)
+        self.call("current", "node", ok=False)
 
     def test_remove_exact_approval_after_target_becomes_a_link(self):
         other = self.root / "other"

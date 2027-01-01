@@ -3,7 +3,7 @@ namespace mbl
 // A directory grant is recursive. No Rust trust markers or hashes are read
 // or written. Linux creation time distinguishes an inode reused after deletion.
 @derive(std.Json, std.Eq)
-priv struct Grant {
+pub struct Grant {
     path: str,
     device: u64,
     inode: u64,
@@ -42,6 +42,19 @@ priv fn grant_identity(path: str) -> Grant
         fail std.os.Errno { code: std.os.EINVAL }
     }
     Grant { path: path.clone(), device: info.dev, inode: info.inode, seconds: stx.btime_sec, nanos: stx.btime_nsec }
+}
+
+// Resolve only approvals that cover the requested tool or link. A saved
+// path alone is never sufficient, even when it is spelled identically.
+pub fn approved_tool_path(path: str, grants: Vec<Grant>) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    if !std.path.is_abs(path) || !std.path.is_normalized(path) { return false }
+    for grant in grants {
+        if !below(path, grant.path) { continue }
+        let current = grant_identity(grant.path) ?? continue
+        if current == grant { return true }
+    }
+    false
 }
 
 priv fn read_grants(dir: std.os.DirFd) -> Grants

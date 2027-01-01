@@ -139,7 +139,7 @@ priv fn has_lockfile(pinned: str) -> bool needs { std.sys.Fs } fails { std.sys.I
 }
 
 priv fn choose_versions(mut r: Request, doc: toml.Value, mut plan: Selection)
-    needs { std.sys.Fs, std.sys.Env } fails { Issue } {
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Issue } {
     let settings = doc.get_table("settings")
     let pin = r.pin ?? plan.pin ?? (if settings is .Some(s) { s.get_bool("pin") ?? false } else { false })
     if settings is .Some(s) {
@@ -179,7 +179,7 @@ priv fn choose_versions(mut r: Request, doc: toml.Value, mut plan: Selection)
 }
 
 priv fn selected_text(mut r: Request, text: str, source: str, pinned: str, mut plan: Selection) -> str
-    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Issue } {
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, Issue } {
     let doc = parse(text)?
     if has_lockfile(pinned)? || !simple_project(doc, source) {
         fail Issue { message: "tool selection requires a simple local configuration without hooks, overrides or a lockfile", status: 2 }

@@ -28,6 +28,7 @@ pub struct Catalog {
     pub identity: bool = false,
     pub management_unsupported: bool = false,
     pub trusted_lock_roots: Vec<str> = [],
+    pub other_grants: Vec<mbl.Grant> = [],
     pub locked_roots: Vec<str> = [],
     pub locked: bool = false,
     pub require_lock: bool = false,
@@ -54,6 +55,7 @@ pub struct Version {
 
 pub struct Roots {
     pub trusted: Vec<str> = [],
+    pub other_grants: Vec<mbl.Grant> = [],
     pub tilde_home: str = "",
     pub installs: str = "",
     pub state: str = "",

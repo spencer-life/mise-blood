@@ -431,9 +431,14 @@ current directory. After review, `mise-blood trust` authorizes that directory
 and **all current and future descendants**. Supply a directory as an argument
 to select a different project. This approval covers future edits. For configuration,
 task directories, project-local `env._.path` directories and `path:` tools,
-a linked target outside the approved tree requires its own approval. Explicit
-external PATH entries and programs within each PATH directory remain part of
-the code you must review. Use `mise-blood untrust`
+a linked target outside the approved tree requires its own approval. This
+also applies to linked lockfiles, `link` sources and executable symlinks
+within those tools. For example, if a reviewed project uses
+`path:../toolchain`, approve both the project and `../toolchain`. Replacing
+the toolchain directory invalidates its saved approval.
+
+Explicit external PATH entries and programs within each PATH directory
+remain part of the code you must review. Use `mise-blood untrust`
 or `mise-blood trust --untrust DIR` to remove an exact grant. A trusted
 ancestor still applies. Check with `trust --show` after removal.
 

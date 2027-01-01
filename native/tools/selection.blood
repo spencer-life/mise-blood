@@ -10,7 +10,7 @@ pub fn selection_tool(name: str) -> bool {
 }
 
 pub fn exact_install(name: str, version: str) -> bool
-    needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     if !selection_tool(name) || (try semver.Version.parse(version)).is_err() { return false }
     let catalog = Catalog {}
     if !set_request(mut catalog, "$name@$version") { return false }
@@ -63,7 +63,7 @@ priv fn interrupted(dirs: Roots, name: str, spec: str) -> bool needs { std.sys.F
 // Resolve the version like current/exec, then re-open its exact core slot.
 // A malformed or substituted installation must never trigger a download.
 pub fn local_choice(name: str, spec: str) -> Option<str>
-    needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     if stable_triple(spec) && exact_install(name, spec)? { return .Some(spec.clone()) }
     let c = Catalog { installing: true }
     if !selection_tool(name) || !set_request(mut c, "$name@$spec") {

@@ -317,7 +317,7 @@ priv fn utf8(move bytes: std.bytes.Bytes) -> str fails { Issue } {
     bytes.into_str() catch { std.Malformed { .. } => fail Issue { message: "invalid UTF-8 in TOML input" } }
 }
 
-priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Issue, std.sys.IoError } {
+priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Issue, std.sys.IoError } {
     let r = request(args)?
     if r.mode == .Stdin {
         let input = utf8(std.sys.Stdio.read_all_bytes(LIMIT)?)?
@@ -402,12 +402,12 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection
 
 /// Reads and edits only cwd/mise.toml. The caller passes the command first,
 /// a canonical directory, and canonical trusted paths. No shell or installer.
-pub fn run(cwd: str, args: Vec<str>, trusted: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn run(cwd: str, args: Vec<str>, trusted: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let plan = Selection {}
     run_with_plan(cwd, args, trusted, mut plan)?
 }
 
-pub fn run_with_plan(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn run_with_plan(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     execute(cwd, args, trusted, mut plan) catch {
         Issue { message, status } => {
             plan.pending.clear()

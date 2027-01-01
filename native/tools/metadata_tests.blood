@@ -24,7 +24,7 @@ test "installation records take precedence without migrating older files" {
 }
 
 test "graph identities require an adjacent trusted uv lock with a matching label" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
         let head = "version = 1\nrevision = 5\n"
         let options = "\n[options]\nexclude-newer = \"2026-12-31T00:07:49Z\"\n"
         let tail = "\n[[package]]\nname = \"demo\"\nversion = \"4.1.0\"\n"
@@ -37,9 +37,9 @@ test "graph identities require an adjacent trusted uv lock with a matching label
         let pointer = "uv = { path = \".mise/locks/pipx-demo\", digest = \"$digest\" }\n"
         let lock = "lockfile_version = 3\n[[tools.\"pipx:demo\"]]\nversion = \"4.1.0\"\n$pointer"
         std.sys.write_text("/project/mise.lock", lock)?
-        assert (try pins("/project/mise.lock", [])).is_err()
-        assert (try pins("/project/mise.lock", ["/project/.mise"])).is_err()
-        let pinned = pins("/project/mise.lock", ["/project"])?.get("pipx:demo")?
+        assert (try pins("/project/mise.lock", dirs)).is_err()
+        assert (try pins("/project/mise.lock", Roots { trusted: ["/project/.mise"] })).is_err()
+        let pinned = pins("/project/mise.lock", Roots { trusted: ["/project"] })?.get("pipx:demo")?
         assert pinned[0].uv_file == file
         assert uv_label(dirs, pinned[0]) == graph_label("$head$tail")
         std.sys.write_text(file, "version = 2\n$options$tail")?

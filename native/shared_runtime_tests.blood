@@ -25,7 +25,7 @@ test "Rustup homes select project values ahead of settings and inherited default
 }
 
 test "Rustup cannot activate a plain installation or an unbound rolling nightly" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
         std.sys.Env.Test.set("HOME", "/fixture-home")
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/store")
         let p = Project { cwd: "/src", config_dir: "/config" }

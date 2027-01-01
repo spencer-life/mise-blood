@@ -15,7 +15,7 @@ test "nearer configuration replaces all inherited versions" {
 }
 
 test "numeric prefixes compare versions numerically and skip prereleases" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
         std.sys.Env.Test.set("MISE_DATA_DIR", "/data")
         for v in ["24.9.9", "24.12.0", "24.13.0-rc.1", "25.0.1"] {
             std.sys.Fs.make_dir_all("/data/installs/node/$v/bin")?
@@ -32,7 +32,7 @@ test "numeric prefixes compare versions numerically and skip prereleases" {
 }
 
 test "a lock pins a missing install and never silently falls back" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
         std.sys.Fs.make_dir_all("/tools/node/26.18.1/bin")?
         std.sys.Fs.make_dir_all("/project")?
@@ -53,7 +53,7 @@ test "a lock pins a missing install and never silently falls back" {
 }
 
 test "explicit CLI requests take precedence over environment and files" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
         std.sys.Env.Test.set("MISE_NODE_VERSION", "24")
         let c = Catalog {}
@@ -67,7 +67,7 @@ test "explicit CLI requests take precedence over environment and files" {
 }
 
 test "unfinished installations and traversal strings cannot enter PATH" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
         std.sys.Env.Test.set("MISE_STATE_DIR", "/state")
         std.sys.Fs.make_dir_all("/tools/node/24.0.0/bin")?
@@ -87,7 +87,7 @@ test "unfinished installations and traversal strings cannot enter PATH" {
 }
 
 test "legacy backend selectors use the installed filtered bin directory" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
         std.sys.Env.Test.set("XDG_DATA_HOME", "/data")
         let c = Catalog {}
         assert folder("aqua:BurntSushi/ripgrep") == "aqua-burnt-sushi-ripgrep"
@@ -101,7 +101,7 @@ test "legacy backend selectors use the installed filtered bin directory" {
 }
 
 test "listing differentiates inactive, active and missing installations" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
         std.sys.Fs.make_dir_all("/tools/node/20.1.1/bin")?
         std.sys.Fs.make_dir_all("/tools/node/22.1.1/bin")?
@@ -121,7 +121,7 @@ test "listing differentiates inactive, active and missing installations" {
 }
 
 test "shell-only versions and nearer tool declarations have PATH priority" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
         std.sys.Env.Test.set("MISE_NODEJS_VERSION", "24")
         std.sys.Env.Test.set("MISE_INSTALL_VERSION", "ignored")
@@ -138,7 +138,7 @@ test "shell-only versions and nearer tool declarations have PATH priority" {
 }
 
 test "invalid lock metadata and unsupported install layouts cannot select a tool" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
         std.sys.Fs.make_dir_all("/tools/node/24.0.0/bin")?
         std.sys.Fs.make_dir_all("/project")?
@@ -154,7 +154,7 @@ test "invalid lock metadata and unsupported install layouts cannot select a tool
 }
 
 test "a locked npm graph selects its own directory, never the plain sibling" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
         std.sys.Fs.make_dir_all("/project")?
         let digest = std.text.repeat("a", 64)
@@ -175,7 +175,7 @@ test "a locked npm graph selects its own directory, never the plain sibling" {
 }
 
 test "linked lockfiles require a canonical target inside an explicit trusted root" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
         std.sys.Fs.make_dir_all("/tools/node/26.15.0/bin")?
         std.sys.Fs.make_dir_all("/tools/node/24.9.0/bin")?
@@ -195,7 +195,7 @@ test "linked lockfiles require a canonical target inside an explicit trusted roo
 }
 
 test "only supported positive lock revisions honor request bindings" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
         std.sys.Fs.make_dir_all("/project")?
         let c = Catalog { trusted_lock_roots: ["/project"] }
@@ -219,7 +219,7 @@ test "only supported positive lock revisions honor request bindings" {
 }
 
 test "unbound lock entries use version ordering and explicit prefix boundaries" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
         std.sys.Fs.make_dir_all("/project")?
         let c = Catalog { trusted_lock_roots: ["/project"] }
@@ -236,7 +236,7 @@ test "unbound lock entries use version ordering and explicit prefix boundaries" 
 
 
 test "lock revisions reject incompatible metadata and escaping graph pointers" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
         std.sys.Fs.make_dir_all("/project")?
         let c = Catalog { trusted_lock_roots: ["/project"] }
@@ -257,7 +257,7 @@ test "lock revisions reject incompatible metadata and escaping graph pointers" {
 
 
 test "explicit tool overrides never dispatch an unbound installed version under a lock" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
         for version in ["26.15.0", "26.18.1"] {
             std.sys.Fs.make_dir_all("/tools/node/$version/bin")?
@@ -285,7 +285,7 @@ test "explicit tool overrides never dispatch an unbound installed version under 
 }
 
 test "locked scopes do not leak into an unrelated configuration directory" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
         std.sys.Fs.make_dir_all("/tools/node/26.18.1/bin")?
         let c = Catalog {}

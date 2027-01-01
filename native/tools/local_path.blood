@@ -35,20 +35,25 @@ priv fn tool_path(raw: str, origin: PathOrigin, home: str) -> str
     base
 }
 
+priv fn approved(dirs: Roots, path: str) -> bool needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+    trusted_path(path, dirs.trusted) ||
+        (!dirs.other_grants.is_empty() && mbl.approved_tool_path(path, dirs.other_grants))
+}
+
 // Validate both the spelling and the final target, including links in parent
 // directories. Security failures are I/O errors, never delegable options.
-priv fn trusted_target(dirs: Roots, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    if !trusted_path(std.path.normalize(path), dirs.trusted) {
+priv fn trusted_target(dirs: Roots, path: str) -> str needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    if !approved(dirs, std.path.normalize(path)) {
         fail std.sys.io(.Denied, "untrusted local tool path")
     }
     let physical = std.sys.Fs.resolve(path)?
-    if !trusted_path(physical, dirs.trusted) || physical.contains(":") {
+    if !approved(dirs, physical) || physical.contains(":") {
         fail std.sys.io(.Denied, "untrusted local tool target")
     }
     physical
 }
 
-priv fn check_local_dir(dirs: Roots, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn check_local_dir(dirs: Roots, path: str) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
     let physical = trusted_target(dirs, path)?
     if !installed_dir(physical) || !installed_dir(path) {
         fail std.sys.io(.NotFound, "local tool directory")
@@ -57,7 +62,7 @@ priv fn check_local_dir(dirs: Roots, path: str) needs { std.sys.Fs } fails { std
 
 // A command or task shell may search every entry exposed on PATH.
 // Verify each link before exposing a directory or registering an install.
-priv fn check_local_bin(dirs: Roots, bin: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn check_local_bin(dirs: Roots, bin: str) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
     check_local_dir(dirs, bin)?
     for entry in std.sys.Fs.list(bin)? {
         if !(entry.kind is .Symlink) { continue }
@@ -67,7 +72,7 @@ priv fn check_local_bin(dirs: Roots, bin: str) needs { std.sys.Fs } fails { std.
 }
 
 priv fn local_path_version(dirs: Roots, name: str, spec: str, backend: str, origin: PathOrigin) -> Version
-    needs { std.sys.Fs } fails { std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
     if backend.is_empty() { fail std.sys.io(.Invalid, "unknown tool backend for a local path") }
     let raw = std.text.strip_prefix(spec, "path:") ?? ""
     let home = dirs.tilde_home.clone()

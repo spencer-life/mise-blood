@@ -44,7 +44,7 @@ test "native settings allowlist rejects unsupported keys for both operations and
 }
 
 test "native settings use the existing trusted editor and preserve comments and unrelated fields" {
-    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
         let dir = std.r#test.TempDir.with_prefix("mbl-settings-")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let cwd = dir.path()
@@ -68,7 +68,7 @@ test "native settings use the existing trusted editor and preserve comments and 
 }
 
 test "native settings refuse global writes and collisions without disclosing values" {
-    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
         let dir = std.r#test.TempDir.with_prefix("mbl-settings-")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let cwd = dir.path()

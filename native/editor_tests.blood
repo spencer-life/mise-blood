@@ -1,7 +1,7 @@
 namespace mbl.editor
 
 test "unsupported forms return a usage error before accessing the project" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
         let cases: Vec<Vec<str>> = [
             ["config", "get", "env.A", "--json"], ["config", "set", "--global", "env.A=secret"],
             ["config", "set", "tasks.deploy.run", "secret"], ["config", "set", "tools[1]", "22"],
@@ -18,7 +18,7 @@ test "unsupported forms return a usage error before accessing the project" {
 }
 
 test "format stdin works without a directory or trust and reports syntax errors privately" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
         std.sys.Stdio.Capture.feed_text("[tools]\nnode='22'\n")
         assert run("", ["fmt", "--stdin"], [])? == 0
         assert std.sys.Stdio.Capture.stdout_text()? == "[tools]\nnode = '22'\n"
@@ -29,7 +29,7 @@ test "format stdin works without a directory or trust and reports syntax errors 
 }
 
 test "config get selects dotted names, backend names, arrays, tables, and scalar types" {
-    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
         let dir = std.r#test.TempDir.with_prefix("mbl-editor-")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let cwd = dir.path()
@@ -51,7 +51,7 @@ test "config get selects dotted names, backend names, arrays, tables, and scalar
 }
 
 test "environment edits safely quote untrusted values and keep unrelated bytes and comments" {
-    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
         let dir = std.r#test.TempDir.with_prefix("mbl-editor-")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let cwd = dir.path()
@@ -78,7 +78,7 @@ test "environment edits safely quote untrusted values and keep unrelated bytes a
 }
 
 test "tool configuration changes a version without a process capability or installation" {
-    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
         let dir = std.r#test.TempDir.with_prefix("mbl-editor-")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let cwd = dir.path()
@@ -97,7 +97,7 @@ test "tool configuration changes a version without a process capability or insta
 }
 
 test "writes require a trusted path component and never target global locations" {
-    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
         let dir = std.r#test.TempDir.with_prefix("mbl-editor-")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let cwd = dir.join("project")?
@@ -121,7 +121,7 @@ test "writes require a trusted path component and never target global locations"
 }
 
 test "format check never writes and a successful format is atomic, mode-preserving and idempotent" {
-    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
         let dir = std.r#test.TempDir.with_prefix("mbl-editor-")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let cwd = dir.path()
@@ -147,7 +147,7 @@ test "format check never writes and a successful format is atomic, mode-preservi
 }
 
 test "read-only files and malformed documents remain intact" {
-    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
         let dir = std.r#test.TempDir.with_prefix("mbl-editor-")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let cwd = dir.path()
@@ -168,7 +168,7 @@ test "read-only files and malformed documents remain intact" {
 }
 
 test "symlinks, dangling symlinks and directory entries are never followed or replaced" {
-    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
         let dir = std.r#test.TempDir.with_prefix("mbl-editor-")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let cwd = dir.path()
@@ -191,7 +191,7 @@ test "symlinks, dangling symlinks and directory entries are never followed or re
 }
 
 test "an unsupported value rejects an entire batch before writing" {
-    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
         let dir = std.r#test.TempDir.with_prefix("mbl-editor-")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let cwd = dir.path()
@@ -207,7 +207,7 @@ test "an unsupported value rejects an entire batch before writing" {
 }
 
 test "a concurrent editor cannot overwrite work or leave a lock file behind" {
-    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
         let dir = std.r#test.TempDir.with_prefix("mbl-editor-")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let cwd = dir.path()

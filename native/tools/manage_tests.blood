@@ -1,7 +1,7 @@
 namespace mbl.tools
 
 test "install checks all configured requests or only the named subset" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
         std.sys.Env.Test.set("MISE_DATA_DIR", "/data")
         std.sys.Fs.make_dir_all("/data/installs/node/26.15.0/bin")?
         let c = Catalog {}
@@ -106,7 +106,7 @@ test "a trusted native link is idempotent and cannot replace a version" {
 }
 
 test "link checks both executable directories and requires current trust on selection" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
         std.sys.Fs.make_dir_all("/tools/node")?
         std.sys.Fs.make_dir_all("/project/vendor/bin")?
@@ -133,7 +133,7 @@ test "link checks both executable directories and requires current trust on sele
 }
 
 test "ordinary installs and backend-managed version links retain their own layout" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
         std.sys.Fs.make_dir_all("/tools/node/26.15.0/bin")?
         std.sys.Fs.make_dir_all("/tools/dotnet")?
