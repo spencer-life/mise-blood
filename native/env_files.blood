@@ -4,6 +4,7 @@ priv struct EnvFiles {
     paths: Vec<str> = [],
     tools: bool = false,
     expand: bool = false,
+    find_up: bool = false,
 }
 
 priv fn file_options(value: toml.Value) -> EnvFiles fails { Problem } {
@@ -22,7 +23,8 @@ priv fn file_options(value: toml.Value) -> EnvFiles fails { Problem } {
             }
             "tools" => out.tools = value.get_bool("tools") ?? fail invalid("expected a boolean for tools")
             "expand" => out.expand = value.get_bool("expand") ?? fail invalid("expected a boolean for expand")
-            "redact" | "find_up" if e.value is .Bool(false) => {}
+            "find_up" => out.find_up = value.get_bool("find_up") ?? fail invalid("expected a boolean for find_up")
+            "redact" if e.value is .Bool(false) => {}
             _ => fail unsupported("env._.file option ${e.key}")
         }
     }
@@ -122,14 +124,17 @@ priv fn yaml_env(data: str) -> Map<str, str> fails { Problem } {
     values.entries
 }
 
-priv fn read_env_file(mut changes: Changes, project: Project, file: str, expand: bool)
+priv fn read_env_file(mut changes: Changes, project: Project, file: str, expand: bool, dotenv_only: bool = false)
     needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
     if !std.sys.Fs.exists(file)? { return }
     let target = std.path.resolve(file)?
     require_trust(project, file)?
     if target != file { require_trust(project, target)? }
+    let kind = std.sys.Fs.stat(target)?.kind
+    if kind is .Dir { return }
+    if !(kind is .File) { fail invalid("expected a regular environment file") }
     let data = env_file_text(target)?
-    let ext = std.path.extension(file) ?? ""
+    let ext = if dotenv_only { "" } else { std.path.extension(file) ?? "" }
     let structured = ext == "toml" || ext == "json" || ext == "yaml"
     let entries = match ext {
         "toml" => toml_env(data)?
@@ -148,11 +153,37 @@ priv fn read_env_file(mut changes: Changes, project: Project, file: str, expand:
     }
 }
 
-priv fn load_env_files(mut changes: Changes, files: EnvFiles, p: Project, root: str)
-    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
-    let paths: Vec<str> = []
-    for item in files.paths { paths.push(env_path(item, root, p.cwd, changes)?) }
-    for path in paths { read_env_file(mut changes, p, path, files.expand)? }
+// The env_file setting is a separate, literal-name dotenv search. It runs
+// after ordinary declarations and their requirements, before activation.
+priv fn configured_env_files(mut changes: Changes, p: Project) needs { std.sys.Env, std.sys.Fs, std.os.Libc }
+    fails { Problem, std.sys.IoError } {
+    if p.config_dir.is_empty() { return }
+    let names: Vec<str> = []
+    for layer in settings_layers(p) {
+        let .Some(settings) = layer.doc.get_table("settings") else { continue }
+        if settings.get("env_file") is .Some(files) {
+            require_trust(p, layer.source)?
+            names = as_list(files, "settings.env_file")?
+        }
+    }
+    if std.sys.Env.var("MISE_ENV_FILE") is .Some(paths) { names = paths.split(":") }
+    if !(names.any { name => !name.is_empty() }) { return }
+    let dirs: Vec<str> = []
+    let dir = p.cwd.clone()
+    while authorized(p, dir)? {
+        dirs.push(dir.clone())
+        dir = std.path.parent(dir) ?? break
+    }
+    dirs.reverse()
+    if dirs.is_empty() { fail invalid("cannot search untrusted directories for environment settings") }
+    for root in dirs {
+        for name in names {
+            if name.is_empty() || (std.path.is_abs(name) && root != p.cwd) { continue }
+            if name.contains("\0") { fail invalid("invalid dotenv filename") }
+            let path = std.path.normalize(std.path.join(root, name))
+            read_env_file(mut changes, p, path, false, true)?
+        }
+    }
 }
 
 priv fn file_directives(mut changes: Changes, value: toml.Value, p: Project, root: str, task: bool)

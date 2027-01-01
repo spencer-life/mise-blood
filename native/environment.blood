@@ -203,6 +203,7 @@ priv fn project_env(p: Project, report_sources: bool = false, inspect_vars: bool
         }
     }
     check_required(mut changes, false)?
+    configured_env_files(mut changes, p)?
     if !report_sources { changes.sources.clear() }
     changes
 }

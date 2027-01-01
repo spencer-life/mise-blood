@@ -481,3 +481,101 @@ AFTER={value="$FROM_GO",tools=true}
             with self.subTest(field=field):
                 self.config.write_text(f"[env]\n_.file={{{field}}}\n")
                 self.call("env", "--json", status=1)
+
+    def test_literal_glob_prefixes_shallow_recursive_and_sorted_matches(self):
+        for name in ("env.d/nested", "src*", "srcfoo"):
+            (self.project / name).mkdir(parents=True)
+        for name, contents in [
+            ("env.d/2.env", "TWO=two\nORDER=2\n"),
+            ("env.d/1.env", "ONE=one\nORDER=1\n"),
+            ("env.d/nested/d.env", "DEEP=yes\nORDER=deep\n"),
+            ("src*/.env", "OWN=yes\n"),
+            ("src*/.env.local", "LOCAL=yes\n"),
+            ("srcfoo/.env", "SIBLING=hidden-test-value\n"),
+            ("srcfoo/.env.local", "OTHER=hidden-test-value\n"),
+        ]:
+            (self.project / name).write_text(contents)
+        self.config.write_text('[env]\n_.file="env.d/*.env"\n')
+        shallow = self.compare("env", "-J")
+        self.assertEqual(shallow["ORDER"], "2")
+        self.assertNotIn("DEEP", shallow)
+        self.config.write_text('[env]\n_.file="env.d/**/*.env"\n')
+        deep = self.compare("env", "-J")
+        self.assertEqual(deep["DEEP"], "yes")
+        self.assertEqual(deep["ORDER"], "deep")
+        self.compare("env", "--json-extended")
+        for value in ("{{cwd}}", "$SUB", "${SUB}", "{{env.SUB}}"):
+            with self.subTest(value=value):
+                self.config.write_text(
+                    f'[env]\n_.file=["{value}/.env", "{value}/.env.*"]\n'
+                )
+                result = self.compare("-C", "src*", "env", "-J", SUB="src*")
+                self.assertEqual(result["OWN"], "yes")
+                self.assertEqual(result["LOCAL"], "yes")
+        for value in ("{{env.SUB}}*", "$SUB*", "${SUB}*.env"):
+            self.config.write_text(f'[env]\n_.file="{value}"\n')
+            self.call("env", "-J", SUB="src", status=1)
+
+    def test_find_up_respects_directory_group_order_and_trusted_roots(self):
+        child = self.project / "child"
+        deeper = child / "deeper"
+        deeper.mkdir(parents=True)
+        (self.project / ".env").write_text("ORDER=parent\nPARENT=one\n")
+        (self.project / ".env.local").write_text("ORDER=parent-local\nEXTRA=two\n")
+        (child / ".env").write_text("ORDER=child\nCHILD=three\n")
+        config = child / "mise.toml"
+        config.write_text('[env]\n_.file={path=[".env",".env.local"],find_up=true}\n')
+        result = self.compare("-C", "child/deeper", "env", "-J")
+        self.assertEqual(result["ORDER"], "child")
+        self.assertEqual(result["EXTRA"], "two")
+        self.compare("-C", "child", "env", "--json-extended")
+        config.write_text(
+            '[env]\n_.file=[{path=".env",find_up=true},'
+            '{path=".env.local",find_up=true}]\n'
+        )
+        self.assertEqual(
+            self.compare("-C", "child/deeper", "env", "-J")["ORDER"], "parent-local"
+        )
+        config.write_text('[env]\n_.file={path="{{cwd}}/.env*",find_up=true}\n')
+        self.assertEqual(
+            self.compare("-C", "child/deeper", "env", "-J")["ORDER"], "child"
+        )
+        (self.root / ".env.private").write_text("PRIVATE=hidden-test-value\n")
+        self.call("-C", "child/deeper", "env", "-J")
+        (child / ".env.external").symlink_to(self.root / ".env.private")
+        self.call("-C", "child/deeper", "env", "-J", status=1)
+
+    def test_expansion_cannot_reclassify_file_data_as_a_filename(self):
+        (self.project / "input.env").write_text("SELECTED=private.env\n")
+        (self.project / "private.env").write_text("HIDDEN=hidden-test-value\n")
+        for value in ("$SELECTED", "${SELECTED}", "{{env.SELECTED}}"):
+            self.config.write_text(f'[env]\n_.file=["input.env", "{value}"]\n')
+            self.call("env", "-J", status=1)
+
+    def test_env_file_setting_is_a_late_literal_dotenv_search(self):
+        child = self.project / "child"
+        child.mkdir()
+        (self.project / "a.env").write_text("A=one\nORDER=first\n")
+        (self.project / "b.env").write_text("B=$A\nORDER=second\n")
+        (child / "a.env").write_text("ORDER=child\nCHILD=yes\n")
+        self.config.write_text("""[settings]
+env_file=["a.env","b.env"]
+[env]
+ORDER="project"
+BEFORE="$A"
+AFTER={value="$A",tools=true}
+""")
+        result = self.compare("-C", "child", "env", "-J")
+        self.assertEqual(result["ORDER"], "child")
+        self.assertEqual(result["BEFORE"], "$A")
+        self.assertEqual(result["AFTER"], "one")
+        self.assertEqual(result["B"], "")
+        self.compare("-C", "child", "env", "--json-extended")
+        self.compare("env", "-J", MISE_ENV_FILE="a.env")
+        self.compare("env", "-J", MISE_ENV_FILE="b.env:a.env")
+        self.compare("env", "-J", MISE_ENV_FILE="*.env")
+        self.compare("--no-env", "env", "-J", MISE_ENV_FILE="a.env")
+        self.config.write_text(
+            '[settings]\nenv_file="a.env"\n[env]\nA={required=true}\n'
+        )
+        self.compare("env", "-J", status=1)

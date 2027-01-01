@@ -136,3 +136,29 @@ references to earlier keys, files and environment entries. For dotenv
 files this makes values from earlier files and directives visible during
 substitution. Set `env_shell_expand = false` in `[settings]` to disable
 cross-file expansion. Use `tools = true` to read a file after activation.
+
+### Search for environment files
+
+The following group loads matching files in lexical order. A single
+asterisk stays in its own directory and `**` searches subdirectories.
+
+```toml
+[env]
+_.file = [
+  "env.d/*.env",
+  { path = [".env", ".env.local"], find_up = true },
+]
+```
+
+With `find_up`, a relative name starts at the configuration root. An absolute
+name starts in its containing directory. Only trusted directories are
+searched. The grouped names above are applied together in each directory,
+from farthest to nearest. Two separate directives would each complete
+their search before the next one starts. A template can supply the
+directory before a glob. The pattern itself must be written literally.
+
+`[settings] env_file` and the colon-separated `MISE_ENV_FILE` override
+search for literal dotenv filenames from the invocation directory up
+through trusted parents. Those values load after ordinary environment
+requirements and before tool activation. A malformed file stops the
+command, including for the setting-based search.
