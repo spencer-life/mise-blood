@@ -60,6 +60,9 @@ test "stale install markers exclude a version even after cache migration" {
         std.sys.write_text("/cache/node/26.15.0/incomplete", "")?
         assert !clean_slot(dirs, "node", "26.15.0")
         assert !clean_slot(dirs, "node", "26.14.0")
+        std.sys.Fs.make_dir_all("/cache/node/26.16.0")?
+        std.sys.write_text("/cache/node/26.16.0/postinstall-token", "")?
+        assert !clean_slot(dirs, "node", "26.16.0")
     }
 }
 

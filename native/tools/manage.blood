@@ -142,8 +142,9 @@ priv fn absent(path: str) -> bool needs { std.sys.Fs } {
 
 priv fn clean_slot(dirs: Roots, tool: str, version: str) -> bool needs { std.sys.Fs } {
     let state = "${dirs.state}/incomplete-installs/$tool/$version"
+    let cache = "${dirs.cache}/$tool/$version"
     absent("$state/incomplete") && absent("$state/postinstall-token") &&
-        absent("${dirs.cache}/$tool/$version/incomplete")
+        absent("$cache/incomplete") && absent("$cache/postinstall-token")
 }
 
 // Refuse legacy slots that another backend owns. A new user link has no

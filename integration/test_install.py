@@ -160,6 +160,61 @@ class Install(unittest.TestCase):
                 )
                 self.assertFalse((slot / "LICENSE").exists())
 
+    def test_native_aqua_programs_resolve_from_their_published_bin_directory(self):
+        for tool, owner in (
+            ("pnpm", "pnpm"),
+            ("terraform", "hashicorp"),
+            ("packer", "hashicorp"),
+        ):
+            backend = f"aqua:{owner}/{tool}"
+            url = f"https://github.com/{owner}/{tool}/releases/download/v1.2.3/program.zip"
+            for name in (tool, backend):
+                with self.subTest(name=name):
+                    self.release(
+                        zipped([(tool, PROGRAM)]), tool=name, url=url, backend=backend
+                    )
+                    self.install()
+                    version = Path(self.invoke("where", name).stdout.strip())
+                    self.assertTrue((version / ".mise-blood.toml").is_file())
+                    self.assertEqual(
+                        self.invoke("which", tool).stdout.strip(),
+                        str(version / "bin" / tool),
+                    )
+                    self.assertEqual(
+                        self.invoke("exec", "--", tool, "ok").stdout, "tool:ok\n"
+                    )
+                    self.install()
+
+    def test_cpython_locks_require_a_release_date_supported_layout_and_both_names(self):
+        base = "https://github.com/astral-sh/python-build-standalone/releases/download"
+        stem = (
+            "cpython-1.2.3+{tag}-x86_64-unknown-linux-gnu-install_only{suffix}.tar.gz"
+        )
+        entries = [
+            ("python/bin/python3", PROGRAM),
+            ("python/bin/python", (tarfile.SYMTYPE, "python3")),
+        ]
+        for tag, suffix in (
+            ("release", ""),
+            ("2026121X", "_stripped"),
+            ("20261215", "_extra"),
+            ("20261215", "_stripped"),
+        ):
+            url = f"{base}/{tag}/" + stem.format(tag=tag, suffix=suffix)
+            missing = tag == "20261215" and suffix == "_stripped"
+            self.release(
+                tar(entries[:1] if missing else entries),
+                tool="python",
+                backend="core:python",
+                url=url,
+            )
+            self.install(1)
+            self.assertFalse((self.installs / "python/1.2.3").exists())
+        self.release(tar(entries), tool="python", backend="core:python", url=url)
+        self.install()
+        for name in ("python3", "python"):
+            self.assertEqual(self.invoke("exec", "--", name, "ok").stdout, "tool:ok\n")
+
     def test_direct_requests_respect_lock_and_network_policy(self):
         self.config.write_text('[tools]\nnode="26"\ngo={prefix="1.26"}\n')
         self.invoke("install", "--dry-run")
@@ -328,6 +383,7 @@ class Install(unittest.TestCase):
             "state/incomplete-installs/deno/2.9.10/postinstall-token",
             "state/incomplete-installs/bun/1.5.0/incomplete",
             "cache/deno/2.9.10/incomplete",
+            "cache/deno/2.9.10/postinstall-token",
         ):
             marker = self.f.root / path
             marker.parent.mkdir(parents=True, exist_ok=True)
@@ -355,6 +411,7 @@ class Install(unittest.TestCase):
         for marker in (
             state / "deno/2.9.10/postinstall-token",
             self.f.root / "cache/deno/2.9.10/incomplete",
+            self.f.root / "cache/deno/2.9.10/postinstall-token",
         ):
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.write_bytes(b"pending")

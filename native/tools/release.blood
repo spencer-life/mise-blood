@@ -118,11 +118,12 @@ pub fn plan_asset(v: Version, release: Release) -> Option<Asset> {
             let base = "https://github.com/astral-sh/python-build-standalone/releases/download/"
             let tail = std.text.strip_prefix(url, base) ?? return .None
             let parts = tail.split("/")
-            if parts.len() != 2 || !asset_label(parts[0]) ||
-                !file.starts_with("cpython-$version+${parts[0]}-x86_64-unknown-linux-gnu-install_only") ||
-                !file.ends_with(".tar.gz") { return .None }
+            if parts.len() != 2 || parts[0].len() != 8 || !stable_triple(version) { return .None }
+            for i in 0..8 { if !std.text.is_ascii_digit(parts[0].byte(i)) { return .None } }
+            let stem = "cpython-$version+${parts[0]}-x86_64-unknown-linux-gnu-install_only"
+            if file != "$stem.tar.gz" && file != "${stem}_stripped.tar.gz" { return .None }
             tree = "python"
-            programs = ["python3"]
+            programs = ["python3", "python"]
         }
         _ => {
             let repo = std.text.strip_prefix(v.backend, "aqua:") ??

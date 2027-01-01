@@ -325,7 +325,12 @@ priv fn release_bins(path: str) -> Vec<str> needs { std.sys.Fs } {
 
 priv fn bin_dirs(path: str, backend: str, managed: bool = false) -> Vec<str> needs { std.sys.Fs } {
     if installed_dir("$path/.mise-bins") { return ["$path/.mise-bins"] }
-    if managed && standalone_aqua(backend) { return [path.clone()] }
+    if managed && standalone_aqua(backend) {
+        // Rust uses the slot root for these standalone programs. A native
+        // receipt (validated in resolve) identifies our extracted bin tree.
+        if !absent("$path/.mise-blood.toml") { return ["$path/bin"] }
+        return [path.clone()]
+    }
     if backend.starts_with("github:") || backend.starts_with("gitlab:") || backend.starts_with("forgejo:") {
         return release_bins(path)
     }

@@ -742,6 +742,12 @@ set_gobin=false
         self.assert_refused("link", "node@26.22.1", str(path))
         self.assertEqual(marker.read_text(), "unfinished")
         self.assertFalse(os.path.lexists(slot.with_name("26.22.1")))
+        pending = Path(self.env["MISE_CACHE_DIR"]) / "node/26.22.2/postinstall-token"
+        pending.parent.mkdir(parents=True)
+        pending.write_text("pending")
+        self.assert_refused("link", "node@26.22.2", str(path))
+        self.assertFalse(os.path.lexists(slot.with_name("26.22.2")))
+        self.assertEqual(pending.read_text(), "pending")
 
     def test_link_needs_explicit_cache_and_unambiguous_backend_ownership(self):
         path = self.vendor()
