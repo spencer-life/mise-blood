@@ -1,0 +1,127 @@
+namespace mbl
+
+priv struct UpdateOptions {
+    preview: bool = false,
+    dry_code: bool = false,
+    bump: bool = false,
+    pin: bool = false,
+    prune: str = "24h",
+    keep: Vec<str> = [],
+    json: bool = false,
+    offline: bool = false,
+    installed: bool = false,
+    global: bool = false,
+    local: bool = false,
+    named: Vec<str> = [],
+    explicit: Vec<str> = [],
+    exclude: Vec<str> = [],
+}
+
+priv fn preview_settings(mut o: UpdateOptions, p: Project)
+    needs { std.sys.Env } fails { Problem } {
+    let prune = true
+    for f in settings_layers(p) {
+        let .Some(settings) = f.doc.get_table("settings") else { continue }
+        if settings.get("pin").is_some() {
+            o.pin = settings.get_bool("pin") ?? fail invalid("expected a boolean pin setting")
+        }
+        if settings.get_table("upgrade") is .Some(upgrade) {
+            if upgrade.get("auto_prune").is_some() {
+                prune = upgrade.get_bool("auto_prune") ?? fail invalid("expected a boolean upgrade.auto_prune")
+            }
+            if upgrade.get("prune_after").is_some() {
+                o.prune = upgrade.get_str("prune_after") ?? fail invalid("invalid upgrade.prune_after")
+            }
+        }
+        if settings.get_table("prune") is .Some(options) {
+            for item in options.get_array("exclude") ?? [] {
+                let .Str(name) = item else { fail invalid("invalid prune.exclude") }
+                o.keep.push(name.clone())
+            }
+        }
+    }
+    if std.sys.Env.var("MISE_PIN").is_some() { o.pin = flag_env("MISE_PIN")? }
+    if std.sys.Env.var("MISE_UPGRADE_AUTO_PRUNE").is_some() { prune = flag_env("MISE_UPGRADE_AUTO_PRUNE")? }
+    if std.sys.Env.var("MISE_UPGRADE_PRUNE_AFTER") is .Some(age) { o.prune = age }
+    if std.sys.Env.var("MISE_PRUNE_EXCLUDE") is .Some(keep) {
+        for name in keep.split(",") { o.keep.push(name.clone()) }
+    }
+    if !prune { o.prune = "" }
+    else {
+        if o.prune.contains("T") || o.prune.contains("-") { fail invalid("expected a prune duration") }
+        let _ = release_cutoff(o.prune, 0)?
+    }
+}
+
+// Parse the full command before any lookups. The preview path has no install,
+// config-edit, hooks, plugin, pruning or advisory-provider execution.
+priv fn update_options(p: Project, cli: Cli) -> Option<UpdateOptions>
+    needs { std.sys.Env } fails { Problem } {
+    let o = UpdateOptions {
+        preview: cli.verb != "outdated", offline: cli.offline,
+        global: cli.global_only, local: cli.local_only,
+    }
+    let dry = false
+    let pin = false
+    let i: u64 = 0
+    if o.preview { preview_settings(mut o, p)? }
+    while i < cli.rest.len() {
+        let arg = cli.rest[i]
+        match arg {
+            "--offline" => o.offline = true
+            "--installed" => o.installed = true
+            "--bump" | "-b" | "-l" => o.bump = true
+            "--global" | "-g" => o.global = true
+            "--no-global" | "--local" => o.local = true
+            "--json" | "-J" if !o.preview => o.json = true
+            "-bJ" | "-Jb" if !o.preview => {
+                o.bump = true
+                o.json = true
+            }
+            "--no-header" if !o.preview => {}
+            "--dry-run" | "-n" if o.preview => dry = true
+            "-bn" | "-nb" if o.preview => {
+                o.bump = true
+                dry = true
+            }
+            "--dry-run-code" if o.preview => o.dry_code = true
+            "--pin" if o.preview => pin = true
+            "--prune" if o.preview => o.prune = "immediate"
+            "--no-prune" if o.preview => o.prune = ""
+            "--exclude" | "-x" if o.preview => {
+                i += 1
+                let raw = cli.rest.get(i) ?? return .None
+                let .Some((name, _)) = mbl.tools.release_request(raw, "") else { return .None }
+                o.exclude.push(name)
+            }
+            _ if arg.starts_with("-") => return .None
+            _ => {
+                let .Some((name, version)) = mbl.tools.release_request(arg, "") else { return .None }
+                if o.named.contains(name) { return .None }
+                o.named.push(name)
+                if !version.is_empty() { o.explicit.push(arg.clone()) }
+            }
+        }
+        i += 1
+    }
+    if o.global && o.local || pin && !o.bump { return .None }
+    if o.preview && !dry && !o.dry_code { fail unsupported("upgrade without --dry-run") }
+    if pin { o.pin = true }
+    .Some(o)
+}
+
+priv fn update_catalog(p: Project, o: UpdateOptions) -> mbl.tools.Catalog
+    needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let scoped = p.clone()
+    if o.global || o.local {
+        for f in p.files {
+            if f.global == o.global { continue }
+            if f.doc.get_table("settings") is .Some(settings) &&
+                (settings.get("locked").is_some() || settings.get("disable_tools").is_some()) {
+                fail invalid("filtered scope cannot omit tool restrictions")
+            }
+        }
+        scoped.files = p.files.filter { f => f.global == o.global }
+    }
+    tool_catalog(scoped)?
+}

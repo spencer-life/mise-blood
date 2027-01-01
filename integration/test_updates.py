@@ -1,0 +1,154 @@
+"""Read-only update checks against isolated Rust and Blood installations."""
+
+import json
+import re
+import unittest
+import zlib
+from pathlib import Path
+
+from integration import test_tools
+
+
+class UpdateCompatibility(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        test_tools.ToolCompatibility.setUpClass()
+
+    def setUp(self):
+        self.c = test_tools.ToolCompatibility()
+        self.c.setUp()
+        self.addCleanup(self.c.doCleanups)
+
+    def local_feed(self):
+        # Ask Rust for its own build-specific cache name inside the disposable
+        # fixture. Its offline feed contains exactly the four local versions.
+        proc = self.c.invoke(self.c.rust, "--trace", "ls-remote", "node", "-J")
+        names = re.findall(r"remote_versions-[0-9a-f]{32}\.msgpack\.z", proc.stderr)
+        self.assertTrue(names, proc.stderr)
+        cache = Path(self.c.env["MISE_CACHE_DIR"]) / "node" / names[0]
+        cache.parent.mkdir(exist_ok=True)
+        # A fixed four-record MessagePack fixture. Each record has two strings.
+        entries = [b"\x94"]
+        for version in (b"24.9.0", b"24.15.1", b"26.15.0", b"26.18.1"):
+            entries.extend(
+                (
+                    b"\x82\xa7version",
+                    bytes([0xA0 + len(version)]),
+                    version,
+                    b"\xaacreated_at\xb42026-01-01T00:00:00Z",
+                )
+            )
+        cache.write_bytes(zlib.compress(b"".join(entries)))
+        result = self.c.invoke(self.c.rust, "ls-remote", "node", "-J")
+        self.assertEqual(len(json.loads(result.stdout)), 4)
+
+    def compare_installed(self, *args):
+        rust = self.c.invoke(self.c.rust, *args)
+        blood = self.c.invoke(self.c.blood, *args, "--installed")
+        self.assertEqual(
+            (rust.returncode, rust.stdout),
+            (blood.returncode, blood.stdout),
+            (args, rust.stderr, blood.stderr),
+        )
+        return blood
+
+    def test_missing_requests_and_runtime_sources(self):
+        self.c.config.write_text('[tools]\nnode="27.2.1"\ngo="1.5.1"\n')
+        for options in (
+            (),
+            ("--no-header",),
+            ("--json",),
+            ("-J", "node"),
+            ("node@28.1.0", "-J"),
+        ):
+            self.c.compare("outdated", *options)
+        self.c.compare("upgrade", "-n")
+        self.c.compare("upgrade", "--dry-run", "--exclude", "go")
+        self.c.compare("up", "--dry-run", "node@29.2.0")
+        self.c.env["MISE_NODE_VERSION"] = "28.5.1"
+        self.c.compare("outdated", "--json")
+        self.c.compare("outdated", "--no-global", "--json")
+        self.c.config.unlink()
+        del self.c.env["MISE_NODE_VERSION"]
+        (self.c.project / ".tool-versions").write_text("nodejs 27.1.0\n")
+        self.c.compare("outdated", "--json")
+
+    def test_scope_is_independent_of_runtime_selection(self):
+        folder = self.c.env["MISE_CONFIG_DIR"]
+        self.c.env["MISE_TRUSTED_CONFIG_PATHS"] += ":" + folder
+        (Path(folder) / "config.toml").write_text('[tools]\nnode="27.2.1"\n')
+        self.c.config.write_text('[tools]\nnode="28.3.2"\n')
+        self.c.env["MISE_NODE_VERSION"] = "29.1.2"
+        for scope in ("--global", "--no-global"):
+            self.c.compare("outdated", scope, "--json")
+
+    def test_local_feed_and_request_precision(self):
+        self.local_feed()
+        for request in ("24", "24.15", "24.9.0", "prefix:24", "latest"):
+            self.c.config.write_text(f'[tools]\nnode="{request}"\n')
+            with self.subTest(request=request):
+                self.compare_installed("outdated", "--bump", "--json")
+                self.compare_installed("outdated", "-b")
+                self.compare_installed("upgrade", "--dry-run-code", "-b")
+                self.compare_installed("up", "-bn", "--pin")
+        self.c.config.write_text('[tools]\nnode={version="24",bump=false}\n')
+        self.compare_installed("outdated", "--bump", "-J")
+        self.compare_installed("outdated", "--bump", "-J", "node")
+
+    def test_dry_run_preserves_installations_and_configuration(self):
+        self.local_feed()
+        config = '[tools]\nnode="24.9.0"\n[settings.upgrade]\nprune_after="7d"\n'
+        self.c.config.write_text(config)
+        for flags in ((), ("--no-prune",), ("--prune",), ("--pin",)):
+            self.compare_installed("upgrade", "--dry-run", "--bump", *flags)
+        self.c.env["MISE_PRUNE_EXCLUDE"] = "node"
+        self.compare_installed("upgrade", "--dry-run", "--bump")
+        self.c.env["MISE_UPGRADE_AUTO_PRUNE"] = "false"
+        del self.c.env["MISE_PRUNE_EXCLUDE"]
+        self.compare_installed("up", "-nb")
+        self.assertEqual(self.c.config.read_text(), config)
+        self.assertFalse((self.c.project / "mise.lock").exists())
+        self.assertTrue((self.c.installs / "node/24.9.0/bin/node").is_symlink())
+
+    def test_strict_lock_and_age_guards(self):
+        self.c.config.write_text('[tools]\nnode="24"\n[tool_config]\nlocked=true\n')
+        lock = self.c.project / "mise.lock"
+        lock.write_text(
+            'lockfile_version=3\n[tools]\nnode=[{version="24.9.0",specifiers=["24"]}]\n'
+        )
+        original = lock.read_bytes()
+        result = self.c.invoke(self.c.blood, "outdated", "--installed", "-J")
+        row = json.loads(result.stdout)["node"]
+        self.assertEqual((row["current"], row["latest"]), ("24.9.0", "24.15.1"))
+        self.c.assert_refused("upgrade", "--dry-run", "node@26.18.1")
+        marker = self.c.installs / "node/24.15.1/.mise.published-at"
+        marker.write_text("2099-01-01T00:00:00Z\n")
+        result = self.c.invoke(self.c.blood, "outdated", "--installed", "-J")
+        self.assertEqual(json.loads(result.stdout), {})
+        self.assertEqual(lock.read_bytes(), original)
+        lock.write_text(lock.read_text().replace("24.9.0", "24.20.1"))
+        result = self.c.invoke(self.c.blood, "upgrade", "--installed", "--dry-run")
+        self.assertEqual(result.stdout, "")
+        self.assertIn("predates", result.stderr)
+        lock.unlink()
+        self.c.assert_refused("outdated", "--installed", "-J")
+
+    def test_restricted_checks_stay_read_only_and_report_skips(self):
+        self.c.env.pop("MISE_OFFLINE")
+        for settings in ("offline=true", "use_versions_host=false"):
+            self.c.config.write_text(
+                f'[tools]\nnode="latest"\n[settings]\n{settings}\n'
+            )
+            proc = self.c.invoke(self.c.blood, "outdated", "--json")
+            self.assertEqual((proc.returncode, proc.stdout), (0, "{}\n"))
+            self.assertIn("Could not check", proc.stderr)
+            self.assertIn("node", proc.stderr)
+        self.c.config.write_text('[tools]\nnode="latest"\n')
+        proc = self.c.invoke(self.c.blood, "outdated", "--offline", "--json")
+        self.assertIn("offline", proc.stderr)
+        self.c.assert_refused("upgrade")
+        self.c.assert_refused("up", "--bump")
+        self.c.assert_refused("upgrade", "-n", "--pr")
+        self.c.assert_refused("upgrade", "--dry-run", "--interactive")
+        self.c.assert_refused("outdated", "--global", "--no-global")
+        self.c.assert_refused("outdated", "--inactive")

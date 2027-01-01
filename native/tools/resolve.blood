@@ -453,7 +453,7 @@ priv fn effective_requests(c: Catalog) -> Map<str, Request> needs { std.sys.Env 
     Map.union_with(move out, c.requests.clone()) { move override, move _declared => override }
 }
 
-pub fn resolve(c: Catalog) -> Resolved needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+pub fn resolve(c: Catalog, use_environment: bool = true) -> Resolved needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let dirs = roots()
     dirs.trusted = c.trusted_lock_roots.clone()
     let r = Resolved { roots: dirs.clone(), unsupported: c.unsupported.clone() }
@@ -472,7 +472,7 @@ pub fn resolve(c: Catalog) -> Resolved needs { std.sys.Fs, std.sys.Env } fails {
         value.split(",")
     } else { c.disabled.clone() }
     let locks: Map<str, Map<str, Vec<Pin>>> = Map.new()
-    let requests = effective_requests(c)
+    let requests = if use_environment { effective_requests(c) } else { c.requests.clone() }
     let locked = invocation_locked(c)
     let use_lock = if std.sys.Env.var_non_empty("MISE_LOCKFILE") is .Some(setting) {
         match std.text.ascii_lower_str(setting) {

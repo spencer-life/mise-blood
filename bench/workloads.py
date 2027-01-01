@@ -193,6 +193,18 @@ CASES = [
         ("latest", "-i", "node"),
         "latest installed Node version",
     ),
+    Case(
+        "outdated-json",
+        "empty",
+        ("outdated", "--json", "node@27.1.0"),
+        "missing exact request and argument source",
+    ),
+    Case(
+        "upgrade-preview",
+        "empty",
+        ("upgrade", "--dry-run", "node@27.1.0"),
+        "one missing install in a read-only preview",
+    ),
     Case("list", "small", ("tasks", "--name-only"), "all 12 names in order"),
     Case("list-500", "many", ("tasks", "--name-only"), "500 names in order"),
     Case("upstream-list", "large", ("tasks", "--name-only"), "47 upstream names"),
@@ -701,6 +713,23 @@ def validate(name: str, fixture: Fixture, stdout: str, stderr: str):
         expect((stdout, stderr), ("core:node\n", ""))
     elif name == "latest-installed":
         expect((stdout, stderr), (f"{NODE}\n", ""))
+    elif name == "outdated-json":
+        expect(
+            json.loads(stdout),
+            {
+                "node": {
+                    "name": "node",
+                    "requested": "27.1.0",
+                    "current": None,
+                    "bump": None,
+                    "latest": "27.1.0",
+                    "source": {"type": "argument"},
+                }
+            },
+        )
+        expect(stderr, "")
+    elif name == "upgrade-preview":
+        expect((stdout, stderr), ("Would install node@27.1.0\n", ""))
     elif name == "dry-run":
         expect(stdout, "")
         expect(

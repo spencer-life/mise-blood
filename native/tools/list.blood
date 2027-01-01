@@ -73,7 +73,7 @@ priv fn source_version(v: Version) -> str {
     if v.original.is_empty() { v.requested.clone() } else { v.original.clone() }
 }
 
-priv fn source_of(source: str, requested: str) -> Map<str, str> {
+pub fn source_of(source: str, requested: str) -> Map<str, str> {
     let m: Map<str, str> = Map.new()
     if requested.is_empty() { return m }
     if source.starts_with("MISE_") {
@@ -162,7 +162,7 @@ priv fn json_rows(list: Vec<Version>, filtered: bool) -> str {
     std.json.encode_pretty(groups)
 }
 
-priv fn display_source(source: str, requested: str) -> str needs { std.sys.Env } {
+pub fn display_source(source: str, requested: str) -> str needs { std.sys.Env } {
     if source.starts_with("MISE_") { return "${source}=${requested}" }
     if std.sys.home_dir() is .Some(home) {
         if source.starts_with("$home/") { return "~${source[home.len()..source.len()]}" }

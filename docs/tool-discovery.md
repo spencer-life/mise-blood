@@ -49,6 +49,21 @@ The port does not read or write Rust's remote cache. Use `latest -i` for
 local installations. Unsupported source overrides, mirror exclusions and
 `use_versions_host = false` prevent a public lookup.
 
+## Checking for updates
+
+`outdated` and `outdated --json` compare configured tools to available
+versions. `--bump` can show updates outside the requested range. Pass
+`--installed` to compare against versions already in the tool store without
+a remote lookup. `--offline` suppresses downloads. Incomplete checks produce
+a warning on standard error. An empty result with warnings does not establish
+that every tool is current.
+
+`upgrade --dry-run` previews matching installations, pin changes and
+pruning. `--dry-run-code` signals a proposed update with exit code 1.
+`--no-prune` removes pruning from the preview. The port does not perform
+upgrade or removal writes. Unsupported plugin and advisory checks and
+external installations require upstream mise.
+
 ## Snapshot provenance
 
 The generator uses the [mise v2026.12.19 registry](https://github.com/jdx/mise/tree/0390ac454c75d81dcb838089254506834998da1c/registry)

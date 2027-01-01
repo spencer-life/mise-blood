@@ -5,6 +5,7 @@ priv struct Listing {
     mirror: bool = true,
     age: str = "24h",
     prerelease: bool = false,
+    bump: bool = true,
 }
 
 // Only a public, bundled shorthand can become an outbound request. Reject
@@ -37,11 +38,14 @@ priv fn release_policy(p: Project, name: str, offline: bool) -> Listing
                 for e in entries {
                     match e.key {
                         "minimum_release_age" => tool_age = value.get_str(e.key) ?? fail invalid("invalid release age")
+                        "bump" => policy.bump = value.get_bool(e.key) ?? fail invalid("invalid bump setting")
                         "prerelease" => policy.prerelease = value.get_bool(e.key) ?? fail invalid("invalid prerelease setting")
                         "version" | "prefix" | "os" => {}
                         _ => policy.mirror = false
                     }
                 }
+            } else if value is .Array(items) {
+                for item in items { if !(item is .Str(_)) { policy.mirror = false } }
             } else if !(value is .Str(_)) { policy.mirror = false }
         }
         let .Some(settings) = doc.get_table("settings") else { continue }

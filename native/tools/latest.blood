@@ -11,7 +11,7 @@ pub fn release_request(spec: str, other: str) -> Option<(str, str)> {
     .Some((name, prefix))
 }
 
-pub fn latest_installed(name: str, prefix: str, prerelease: bool) -> Option<str>
+pub fn latest_installed(name: str, prefix: str, prerelease: bool, before: i64 = std.i64.MAX) -> Option<str>
     needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     if !valid_name(name) { return .None }
     let dirs = roots()
@@ -22,11 +22,15 @@ pub fn latest_installed(name: str, prefix: str, prerelease: bool) -> Option<str>
     let candidates = versions(dirs, name)?
     let recorded = false
     let marked: Set<str> = Set.new()
+    let withheld: Set<str> = Set.new()
     for version in candidates {
         let path = "$root/$version/.mise.published-at"
         let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 1024) ?? continue
         let lines = (bytes.to_str() ?? "").lines()
-        if (try std.time.parse_rfc3339(lines.get(0) ?? "")).is_ok() { recorded = true }
+        if (try std.time.parse_rfc3339(lines.get(0) ?? "")).ok() is .Some(created) {
+            recorded = true
+            if created.ns >= before { let _ = withheld.insert(version.clone()) }
+        }
         if (lines.get(1) ?? "") == "prerelease" { let _ = marked.insert(version.clone()) }
     }
     // A bare query can use mise's precomputed alias. A prefix, even @latest,
@@ -44,7 +48,7 @@ pub fn latest_installed(name: str, prefix: str, prerelease: bool) -> Option<str>
     let chosen: Option<str> = .None
     let last: Option<str> = .None
     for candidate in candidates {
-        if candidate == "latest" { continue }
+        if candidate == "latest" || withheld.contains(candidate) { continue }
         let version = display_version(backend, candidate)
         let raw = unprefixed(version)
         if !prefix.is_empty() && raw == requested { return .Some(version) }

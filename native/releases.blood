@@ -99,17 +99,17 @@ priv fn parse_releases(body: str, before: i64, include_pre: bool) -> Vec<Release
     releases
 }
 
-priv fn newest(releases: Vec<Release>, prefix: str, order: str) -> Option<str> {
+priv fn newest(releases: Vec<Release>, prefix: str, order: str, include_pre: bool = false) -> Option<str> {
     let requested = std.text.strip_prefix(prefix, "v") ?? prefix.clone()
     let latest: Option<semver.Version> = .None
     let best: Option<str> = .None
     for item in releases {
-        if (item.rolling ?? false) || (item.prerelease ?? false) { continue }
+        if (item.rolling ?? false) || (!include_pre && (item.prerelease ?? false)) { continue }
         let version = std.text.strip_prefix(item.version, "v") ?? item.version.clone()
         if !requested.is_empty() && requested != "latest" && requested != "*" &&
             version != requested && !version.starts_with("$requested.") { continue }
         let parsed = semver.Version.parse(version) ?? continue
-        if parsed.is_prerelease() { continue }
+        if !include_pre && parsed.is_prerelease() { continue }
         if order == "semver" && latest is .Some(prev) &&
             semver.Version.cmp_precedence(parsed, prev) is .Less { continue }
         latest = .Some(parsed)

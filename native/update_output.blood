@@ -1,0 +1,61 @@
+namespace mbl
+
+priv fn update_table(rows: Vec<Change>, bump: bool) -> str needs { std.sys.Env } {
+    let cells: Vec<Vec<str>> = []
+    for row in rows {
+        let item = row.info
+        let fields: Vec<str> = [item.name.clone(), item.requested.clone(), item.current.clone() ?? "[MISSING]"]
+        if bump { fields.push(item.bump.clone() ?? "[NONE]") }
+        fields.push(item.latest.clone())
+        fields.push(if row.source.is_empty() { "--runtime" }
+            else { mbl.tools.display_source(row.source, item.requested) })
+        cells.push(fields)
+    }
+    let widths = std.text.column_widths(cells)
+    let out = ""
+    for fields in cells {
+        for i in 0..fields.len() - 1 {
+            let spaces: u64 = if i + 2 == fields.len() { 1 } else { 2 }
+            std.text.push_pad_end(mut out, fields[i], widths[i] + spaces, std.text.Char(32))
+        }
+        out.push(fields[fields.len() - 1])
+        out.push("\n")
+    }
+    out
+}
+
+priv fn preview_changes(rows: Vec<Change>, o: UpdateOptions) -> str needs { std.sys.Env } {
+    let out = ""
+    for row in rows {
+        if !row.install || o.prune.is_empty() || o.keep.contains(row.info.name) || o.keep.contains(row.backend) {
+            continue
+        }
+        let .Some(current) = row.info.current else { continue }
+        if o.prune == "immediate" { out.push("Would uninstall ${row.info.name}@$current\n") }
+        else { out.push("Would schedule ${row.info.name}@$current for pruning after ${o.prune}\n") }
+    }
+    for row in rows {
+        if row.install { out.push("Would install ${row.info.name}@${row.info.latest}\n") }
+    }
+    for row in rows {
+        let .Some(request) = row.write_request else { continue }
+        let file = mbl.tools.display_source(row.source, row.info.requested)
+        if o.bump { out.push("Would bump ${row.info.name}@$request in $file\n") }
+        else { out.push("Would update ${row.info.name} from ${row.prior} to $request in $file\n") }
+    }
+    out
+}
+
+priv fn display_updates(o: UpdateOptions, report: Report) -> u8
+    needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    if o.json {
+        let objects: Map<str, UpdateInfo> = Map.new()
+        for row in report.rows { objects.insert(row.info.name.clone(), row.info.clone()) }
+        output("${std.json.encode_pretty(objects)}\n")?
+    } else if o.preview { output(preview_changes(report.rows, o))? }
+    else { output(update_table(report.rows, o.bump))? }
+    if !report.unchecked.is_empty() {
+        std.sys.Stdio.eprintln("mise-blood: Could not check for updates: ${std.text.join(report.unchecked, ", ")}")
+    }
+    if o.dry_code && !report.rows.is_empty() { 1 } else { 0 }
+}

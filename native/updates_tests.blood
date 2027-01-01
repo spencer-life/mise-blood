@@ -1,0 +1,81 @@
+namespace mbl
+
+test "update requests preserve precision and avoid changing channels" {
+    assert update_bump("24", "26.18.1")? == .Some("26")
+    assert update_bump("24.11", "26.18.1")? == .Some("26.18")
+    assert update_bump("24.11.0", "26.18.1")? == .Some("26.18.1")
+    assert update_bump("prefix:24", "26.18.1")? == .Some("prefix:26")
+    assert update_bump("v24", "v26.18.1")? == .Some("v26")
+    assert update_bump("24", "24.9.0")?.is_none()
+    assert update_bump("latest", "26.18.1")?.is_none()
+    for invalid_request in ["", "1..0", "path:./bin", "tag:custom", ">=24", "1.2.3.4"] {
+        assert (try update_prefix(invalid_request)).is_err()
+    }
+}
+
+test "update comparisons use semantic precedence instead of string ordering" {
+    assert current_order("v24.9.0", "24.15.0")? is .Less
+    assert current_order("24.15.0", "24.9.0")? is .Greater
+    assert current_order("24.15.0+build", "24.15.0")? is .Equal
+    assert current_order("24.15.0-rc.1", "24.15.0")? is .Less
+    assert (try current_order("other", "24.15.0")).is_err()
+}
+
+test "preview parsing only accepts explicit read-only operations" {
+    provide { std.sys.Env.Test } {
+        let p = Project { cwd: "/src", config_dir: "/config" }
+        assert (try update_options(p, options(["upgrade", "--bump"])?)).is_err()
+        assert update_options(p, options(["up", "-n", "--pr"])?)?.is_none()
+        assert update_options(p, options(["up", "-n", "--pin"])?)?.is_none()
+        assert update_options(p, options(["outdated", "--global", "--no-global"])?)?.is_none()
+        let cli = options(["--offline", "up", "--dry-run-code", "-b", "node", "--no-prune"])?
+        let .Some(o) = update_options(p, cli)? else { assert false }
+        assert o.preview && o.dry_code && o.bump && o.offline
+        assert o.prune.is_empty() && o.named == ["node"]
+    }
+}
+
+test "one public feed serves repeated requests with bounds and optional release URLs" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed } {
+        let report = Report {}
+        let body = TEST_RELEASES.replace("2026-03-14T00:00:00Z }",
+            "2026-03-14T00:00:00Z, release_url = 'https://example.com/v27' }")
+        report.feeds.insert("node", parse_releases(body, std.i64.MAX, false)?)
+        let p = Project { cwd: "/src", config_dir: "/config" }
+        let c = mbl.tools.Catalog {}
+        let v = mbl.tools.Version {
+            name: "node", backend: "core:node", version: "26.0.0",
+            requested: "26", installed: true, install_path: "/data/installs/node/26.0.0",
+            source: "/src/mise.toml",
+        }
+        check_request(p, UpdateOptions {}, v, c, mut report)?
+        assert report.rows.len() == 1
+        assert report.rows[0].info.latest == "26.1.0"
+        assert report.rows[0].info.bump.is_none()
+        assert !std.json.encode(report.rows[0].info).contains("release_url")
+        check_request(p, UpdateOptions { bump: true }, v, c, mut report)?
+        assert report.rows.len() == 2
+        assert report.rows[1].info.bump == .Some("27")
+        assert report.rows[1].info.release_url == .Some("https://example.com/v27")
+        assert report.rows[1].info.source.lookup("path") == .Some("/src/mise.toml")
+        // An installed version newer than the eligible feed is left alone.
+        v.version = "26.5.1"
+        check_request(p, UpdateOptions {}, v, c, mut report)?
+        assert report.rows.len() == 2
+        // A newer lock entry must never be rolled back when the store is empty.
+        v.installed = false
+        let rejected = false
+        check_request(p, UpdateOptions {}, v, c, mut report) catch {
+            Problem { message } => rejected = message.contains("predates")
+            std.sys.IoError { .. } => { assert false }
+        }
+        assert rejected
+        assert report.rows.len() == 2
+    }
+}
+
+test "update feed selection skips rolling versions and requires explicit prerelease opt-in" {
+    let releases = parse_releases(TEST_RELEASES, std.i64.MAX, true)?
+    assert newest(releases, "26", "semver") == .Some("26.1.0")
+    assert newest(releases, "26", "semver", true) == .Some("26.3.0-rc.1")
+}

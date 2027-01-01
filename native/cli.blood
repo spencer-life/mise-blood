@@ -22,6 +22,8 @@ Usage: mise-blood [-C DIR] [-E ENV] [--no-config] <command> [arguments]
   backends [ls]                           List known backend identifiers
   latest [-i] TOOL[@PREFIX]               Find the newest release or installation
   ls-remote TOOL[@PREFIX] [--json]        List public release metadata
+  outdated [--bump] [--json] [--installed]  Compare configured tools
+  upgrade --dry-run [--bump]              Preview tool changes without writes
   current | ls | bin-paths | which | where
                                          Inspect installed tools
   use [--pin] TOOL@X.Y.Z                 Pin an installed core version
