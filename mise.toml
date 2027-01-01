@@ -9,7 +9,7 @@ uv = "0.14.0"
 "pipx:pyflakes" = "4.1.0"
 "aqua:astral-sh/ruff" = "0.17.8"
 "aqua:tamasfe/taplo" = "0.10.0"
-"aqua:rvben/rumdl" = "0.4.5"
+"aqua:rvben/rumdl" = "0.5.0"
 
 [tasks.setup]
 description = "Install repository tools and validate task configuration"
