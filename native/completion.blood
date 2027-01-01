@@ -36,7 +36,8 @@ priv fn completion_flags(verb: str, sub: str) -> str {
             _ => COMPLETE_LIST
         }
         "config" if sub == "" || sub == "ls" || sub == "list" => "--json --no-header"
-        "settings" if sub != "get" => "--local -l --json"
+        "settings" if sub == "get" || sub == "set" || sub == "unset" => "--local -l"
+        "settings" => "--local -l --json -J"
         "vars" => "--json --json-extended"
         "trust" => "--show --untrust"
         "activate" => "--shims"
@@ -68,7 +69,7 @@ priv fn completion_words(verb: str) -> str {
         "help" => COMPLETE_COMMANDS
         "tasks" => "ls list info deps history validate"
         "config" => "ls list get set unset"
-        "settings" => "ls list get"
+        "settings" => "ls list get set unset"
         "vars" | "backends" | "backend" | "backend-list" | "b" => "ls list"
         "activate" | "deactivate" | "completion" | "completions" => "bash zsh"
         _ => ""

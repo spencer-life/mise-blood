@@ -278,6 +278,12 @@ CASES = [
     Case("which", "tools", ("which", "node"), "executable path"),
     Case("current", "tools", ("current", "node"), "active version"),
     Case("version-file", "version-file", ("current", "node"), "Node from .nvmrc"),
+    Case(
+        "settings-local",
+        "version-file",
+        ("settings", "ls", "--local", "--json"),
+        "explicit version reader settings",
+    ),
     Case("bin-paths", "tools", ("bin-paths",), "bin directory"),
     Case(
         "tool-installed",
@@ -724,6 +730,10 @@ def validate(name: str, fixture: Fixture, stdout: str, stderr: str):
         expect(stderr, "")
     elif name == "registry-node":
         expect((stdout, stderr), ("core:node\n", ""))
+    elif name == "settings-local":
+        expect(json.loads(stdout), {"idiomatic_version_file_enable_tools": ["node"]})
+        expect(stderr, "")
+        expect(snapshot(fixture), fixture.original)
     elif name == "version-file":
         expect((stdout, stderr), (f"{NODE}\n", ""))
         expect(snapshot(fixture), fixture.original)

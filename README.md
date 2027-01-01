@@ -81,6 +81,7 @@ state separate from regular mise, and leaves the new files under `build/`.
 | Update a project | `use node@26`, `use --pin node@26`, `unuse --no-prune node`, `config set env.MODE dev` |
 | Review project trust | `trust --show`, `trust DIR`, `untrust DIR` |
 | Diagnose a project | `doctor`, `doctor --json` |
+| Edit [local settings](docs/settings.md) | `settings get jobs`, `settings set --local pin true`, `settings unset --local pin` |
 | Inspect configuration | `config ls --json`, `vars --json`, `settings ls --local --json`, `fmt --check` |
 | Run in a project environment | `-E test env --dotenv`, `exec -- python -V`, `exec node@26 -- node -v` |
 | Inspect and run tasks | `tasks deps build --dot`, `tasks info build --json`, `run -j 4 --timings build` |

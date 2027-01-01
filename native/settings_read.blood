@@ -1,0 +1,100 @@
+namespace mbl
+
+priv struct SettingRow {
+    key: str,
+    value: str,
+    source: str,
+}
+
+// Keep a row per declaration for the human-readable source report. JSON
+// and get merge individual leaves, so a local task setting keeps siblings
+// inherited from a parent or global file.
+priv fn merge_settings(base: toml.Value, next: toml.Value, mut rows: Vec<SettingRow>,
+    source: str, prefix: str, depth: u64, listing: bool, local: bool) -> toml.Value fails { Problem } {
+    if depth > 32 { fail invalid("settings are too deeply nested") }
+    let .Table(earlier) = base else { fail invalid("conflicting settings") }
+    let .Table(fields) = next else { fail invalid("expected a settings table") }
+    let entries: Vec<toml.Entry> = []
+    for previous in earlier {
+        if next.get(previous.key).is_none() { entries.push(previous.clone()) }
+    }
+    let ordered = fields.clone()
+    ordered.sort_by { a, b =>
+        if (a.value is .Table(_)) != (b.value is .Table(_)) {
+            if a.value is .Table(_) { .Greater } else { .Less }
+        } else { std.text.cmp(a.key, b.key) }
+    }
+    for entry in ordered {
+        let name = "$prefix${entry.key}"
+        if !valid_setting_type(name, entry.value) { fail invalid("invalid setting type") }
+        if entry.value is .Table(_) {
+            let prev = base.get(entry.key) ?? toml.Value.Table([])
+            let child = merge_settings(prev, entry.value, mut rows, source, "$name.", depth + 1, listing, local)?
+            if child is .Table(items) && items.is_empty() { continue }
+            entries.push(toml.Entry { key: entry.key.clone(), value: child })
+        } else {
+            let value = if listing { normalized_setting(name, entry.value) } else { entry.value.clone() }
+            if listing {
+                // A full upstream catalogue is needed to filter hidden settings
+                // safely when listing other scopes.
+                if !local && setting(name).is_none() && !legacy_task_setting(name) {
+                    fail unsupported("listing this settings catalogue")
+                }
+                rows.push(SettingRow { key: name, value: mbl.editor.scalar(value, true), source: source.clone() })
+            }
+            entries.push(toml.Entry { key: entry.key.clone(), value })
+        }
+    }
+    .Table(entries)
+}
+
+priv fn read_settings(p: Project, cli: Cli) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { Problem, std.sys.IoError } {
+    let local = false
+    let json = false
+    let rest: Vec<str> = []
+    for arg in cli.rest {
+        match arg {
+            "-l" | "--local" if !local => local = true
+            "-J" | "--json" if !json => json = true
+            _ if arg.starts_with("-") || arg.contains("=") => fail unsupported("settings option or write operation")
+            _ => rest.push(arg.clone())
+        }
+    }
+    let first = rest.get_cloned(0) ?? ""
+    let listing = rest.is_empty() || ((first == "ls" || first == "list") && rest.len() == 1)
+    let key = if listing { "" }
+        else if first == "get" && rest.len() == 2 && !json { rest[1].clone() }
+        else if first != "get" && rest.len() == 1 && !json { first }
+        else { fail unsupported("settings arguments") }
+    if !listing && (key.is_empty() || key.len() > 4096) { fail invalid("expected a setting name") }
+    let target = if local { local_settings_source(p) } else { "" }
+    let table: toml.Value = .Table([])
+    let rows: Vec<SettingRow> = []
+    for layer in p.files {
+        if local && (layer.global || layer.source != target) { continue }
+        let .Some(doc) = layer.doc.get("settings") else { continue }
+        require_trust(p, layer.source)?
+        table = merge_settings(table, doc, mut rows, layer.source, "", 0, listing, local)?
+    }
+    if !listing {
+        let value = effective_setting(table, key, cli, local)?
+        if value is .Array(_) { output("${mbl.editor.scalar(value, true)}\n")? }
+        else { output("${scalar(value)?}\n")? }
+    } else if json {
+        let text = std.json.format_pretty(toml.encode_json(table, false)) ?? fail invalid("invalid JSON setting")
+        output("$text\n")?
+    } else if rows.is_empty() { output("\n")? }
+    else {
+        let keys: u64 = 0
+        let width: u64 = 0
+        for row in rows {
+            keys = std.num.max(keys, row.key.len())
+            width = std.num.max(width, row.value.len())
+        }
+        for row in rows {
+            let gap = std.text.repeat(" ", width - row.value.len() + 1)
+            output("${pad(row.key, keys)}${row.value}$gap${row.source}\n")?
+        }
+    }
+}

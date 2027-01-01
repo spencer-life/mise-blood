@@ -184,8 +184,14 @@ Print completion code for mise-blood. --no-config disables task discovery.
 Initialize Zsh completion with compinit before loading the Zsh version.
 """
         "settings" => """
-settings get KEY
-Read an explicit setting. Use 'settings ls --local --json' for local values.
+settings get [--local] KEY
+Read an effective or local value. Use 'settings ls --local --json' to list
+local declarations. Writes require --local and a trusted project.
+
+  settings set --local KEY VALUE
+  settings unset --local KEY
+
+Example: mise-blood settings set --local jobs 4
 """
         "config" | "cfg" | "toml" => """
 config ls [--json]

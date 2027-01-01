@@ -67,7 +67,8 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     let sub = cli.rest.get_cloned(0) ?? ""
     let selecting = cli.verb == "use" || cli.verb == "unuse"
     let reading_values = cli.verb == "vars" || (cli.verb == "set" && !(cli.rest.any { s => s.contains("=") }))
-    let editing = selecting || (cli.verb == "set" && !reading_values) || cli.verb == "unset" || cli.verb == "fmt" ||
+    let setting_edit = cli.verb == "settings" && (cli.rest.contains("set") || cli.rest.contains("unset"))
+    let editing = selecting || setting_edit || (cli.verb == "set" && !reading_values) || cli.verb == "unset" || cli.verb == "fmt" ||
         (cli.verb == "config" && (sub == "get" || sub == "set" || sub == "unset"))
     if editing && cli.verb == "fmt" && (cli.rest.contains("-s") || cli.rest.contains("--stdin")) {
         return mbl.editor.run("", args_for(cli), [])?
@@ -81,13 +82,13 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     if cli.verbose && !cli.silent {
         std.sys.Stdio.eprintln("mise-blood: loaded ${p.files.len()} configuration files")
     }
+    if cli.verb == "settings" && !setting_edit {
+        read_settings(p, cli)?
+        return 0
+    }
     task_settings(mut cli, settings_layers(p))?
     if reading_values {
         read_values(p, cli)?
-        return 0
-    }
-    if cli.verb == "settings" {
-        read_settings(p, cli.rest)?
         return 0
     }
     if editing {
@@ -98,8 +99,10 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
             std.sys.Env.var_non_empty("MISE_WRITE_TARGETS_TOOLS").is_some() {
             fail invalid("editing is limited to the local mise.toml without profile or filename overrides")
         }
+        if setting_edit { check_settings_target(p, cli)? }
         let argv = args_for(cli)
         for layer in p.files {
+            if setting_edit && layer.version_file.is_some() { continue }
             if !layer.global && layer.root == p.cwd && layer.source != std.path.join(p.cwd, "mise.toml") && layer.asdf.is_empty() {
                 fail invalid("multiple or alternate local files. Specify the target with upstream mise")
             }

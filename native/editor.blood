@@ -14,7 +14,7 @@ priv fn usage() -> Issue {
 
 @derive(Copy, std.Eq)
 priv enum Mode {
-    Get, Check, Stdin, Format, Set, Unset, ConfigSet, ConfigUnset, Use, Unuse,
+    Get, Check, Stdin, Format, Set, Unset, ConfigSet, ConfigUnset, Use, Unuse, Settings,
 }
 
 priv struct Change {
@@ -26,6 +26,7 @@ priv struct Change {
 
 priv struct Request {
     mode: Mode,
+    setting: Option<toml.Value> = .None,
     parts: Vec<str> = [],
     join: bool = false,
     quiet: bool = false,
@@ -97,6 +98,7 @@ priv fn config_request(args: Vec<str>) -> Request fails { Issue } {
 priv fn request(args: Vec<str>) -> Request fails { Issue } {
     let verb = args.get_cloned(0) ?? ""
     if verb == "config" { return config_request(args)? }
+    if verb == "settings" { return settings_request(args)? }
     if verb == "use" || verb == "unuse" { return selection_request(args)? }
     if verb == "fmt" {
         if args.len() == 1 { return Request { mode: .Format } }
@@ -143,7 +145,7 @@ priv fn lookup(doc: toml.Value, parts: Vec<str>, at: u64, join: bool) -> Option<
     .None
 }
 
-priv fn scalar(v: toml.Value, quoted: bool) -> str {
+pub fn scalar(v: toml.Value, quoted: bool) -> str {
     match v {
         .Str(text) => if quoted { toml.format_toml_string(text) } else { text.clone() },
         .Int(i) => "$i",
@@ -273,7 +275,7 @@ priv fn global_target(cwd: str, path: str) -> bool needs { std.sys.Env, std.sys.
         if std.path.is_under_in(.Posix, path, std.path.resolve("$xdg/mise")?) { return true }
     }
     if std.path.is_under_in(.Posix, path, "/etc/mise") { return true }
-    for name in ["MISE_CONFIG_DIR", "MISE_SYSTEM_CONFIG_DIR"] {
+    for name in ["MISE_CONFIG_DIR", "MISE_SYSTEM_CONFIG_DIR", "MISE_SYSTEM_DIR"] {
         if std.sys.Env.var_non_empty(name) is .Some(dir) {
             if std.path.is_under_in(.Posix, path, std.path.resolve(dir)?) { return true }
         }
@@ -356,7 +358,7 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection
         text = utf8(std.sys.Fs.read_regular_bounded_nofollow(path, LIMIT)?)?
     } else if r.mode == .Unset {
         return
-    } else if r.mode != .Set && !selecting {
+    } else if r.mode != .Set && !selecting && !(r.mode == .Settings && r.setting.is_some()) {
         fail Issue { message: "no mise.toml in current directory" }
     }
     if r.mode == .Get {
@@ -366,6 +368,7 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection
     let source = std.path.join(cwd, "mise.toml")
     let next = if selecting { selected_text(mut r, text, source, pinned, mut plan)? }
         else if r.mode == .Check || r.mode == .Format { formatted(text)? }
+        else if r.mode == .Settings { edited_setting(text, r)? }
         else { edited(text, r)? }
     if next == text && r.mode != .Use {
         if selecting { report_selection(r, source, false)? }

@@ -102,9 +102,10 @@ Do not rely on it for projects whose correctness depends on those features.
   `--no-config` to a task after `--`. Normal discovery handles
   layered TOML, local variants, selected global files and `.tool-versions`.
 - `config ls --json` lists sources. `vars --json-extended` includes sources for
-  resolved variables. `settings get KEY` reads an explicit setting and
-  `settings ls --local --json` lists local declarations. Rust supplies the full
-  settings registry, defaults and settings mutations.
+  resolved variables. `settings get KEY` reads an effective setting, and
+  `settings ls --local --json` lists local declarations. `settings set --local`
+  and `settings unset --local` edit supported [project settings](settings.md).
+  Global edits and the full settings catalog require upstream mise.
 - `env --json` prints the configured changes. `env --dotenv`, `env --paths` and
   shell exports are also available. Supported inputs include literal values,
   removals, dotenv files, relative PATH entries and selected expressions such
