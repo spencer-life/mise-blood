@@ -21,7 +21,7 @@ from pathlib import Path
 from statistics import median
 
 import compare
-from workloads import Fixture, snapshot
+from workloads import Fixture, script, snapshot
 
 BASH = Path("/bin/bash")
 FLAGS = ("--noprofile", "--norc", "-c")
@@ -30,6 +30,7 @@ CASES = {
     "hook-env-bash": "Generate a fresh Bash hook",
     "prompt-unchanged": "Refresh in the same directory",
     "prompt-switch": "Change projects and refresh",
+    "shell-select": "Select and unset Node with two refreshes",
 }
 SIDES = compare.SIDES
 IN_OPEN = 0x20
@@ -57,7 +58,8 @@ start=$(command "$1" activate bash) || exit 3
 builtin eval "$start" || exit 4
 registered=${PROMPT_COMMAND[0]}
 case "$registered" in
-    _mise_hook_prompt_command|__mise_blood_hook) ;;
+    _mise_hook_prompt_command) client=mise ;;
+    __mise_blood_hook) client=mise-blood ;;
     *) exit 5 ;;
 esac
 builtin declare -F "$registered" >/dev/null || exit 6
@@ -69,11 +71,20 @@ while IFS= read -r action; do
         stay) : ;;
         a) cd "$2" || exit 8 ;;
         b) cd "$3" || exit 8 ;;
+        select) "$client" shell node@24 || exit 12 ;;
+        clear) "$client" shell --unset node || exit 13 ;;
         *) exit 9 ;;
     esac
     "$registered" || exit 10
     builtin printf 'done\n'
-    IFS= read -r action && [[ "$action" == check ]] || exit 11
+    IFS= read -r reply && [[ "$reply" == check ]] || exit 11
+    case "$action" in
+        select)
+            [[ "${MISE_NODE_VERSION@a}:${MISE_NODE_VERSION-}" == x:24.9.0 ]] || exit 14
+            expected_node="$MISE_DATA_DIR/installs/node/24.9.0/bin/node"
+            [[ $(command -v node) == "$expected_node" ]] || exit 15 ;;
+        clear) [[ ! -v MISE_NODE_VERSION ]] || exit 16 ;;
+    esac
     show
 done
 """
@@ -109,6 +120,15 @@ class Projects:
             self.expected[folder.name] = (
                 f"{folder}\tx:{label}\t{values}\tx:{folder}/bin:{self.env['PATH']}\n"
             )
+        self.original = snapshot(self.base)
+
+    def add_selection(self):
+        node = Path(self.env["MISE_DATA_DIR"]) / "installs/node/24.9.0/bin"
+        script(node / "node", "#!/bin/sh\nexit 90\n")
+        self.expected["select"] = self.expected["a"].replace(
+            f":{self.env['PATH']}\n", f":{node}:{self.env['PATH']}\n"
+        )
+        self.expected["clear"] = self.expected["a"]
         self.original = snapshot(self.base)
 
     def verify(self, target, line, diagnostics):
@@ -239,6 +259,9 @@ def summary(pairs):
 def measure(name, projects, options):
     with contextlib.ExitStack() as stack:
         sessions = {}
+        if name == "shell-select":
+            for project in projects.values():
+                project.add_selection()
         if name != "hook-env-bash":
             sessions = {
                 side: stack.enter_context(live(projects[side])) for side in SIDES
@@ -252,12 +275,24 @@ def measure(name, projects, options):
             action = ("b" if i % 2 == 0 else "a") if switch else "stay"
             result = {"first": order[0]}
             if sessions:
-                result["action"] = action
+                result["action"] = "select-clear" if name == "shell-select" else action
             for side in order:
                 try:
-                    result[side] = (
-                        sessions[side](action) if sessions else one_shot(projects[side])
-                    )
+                    if name == "shell-select":
+                        # Each exchange stops timing before its own state check.
+                        first = sessions[side]("select")["wall_ns"]
+                        second = sessions[side]("clear")["wall_ns"]
+                        result[side] = {
+                            "wall_ns": first + second,
+                            "select_ns": first,
+                            "clear_ns": second,
+                        }
+                    else:
+                        result[side] = (
+                            sessions[side](action)
+                            if sessions
+                            else one_shot(projects[side])
+                        )
                 except (ValueError, OSError) as err:
                     raise ValueError(f"{name}/{side}, pair {i + 1}: {err}") from err
             return result
@@ -299,7 +334,9 @@ def report(data):
         [
             "",
             "Hook generation times one CLI launch. Live refreshes include the "
-            "hook, evaluation and a pipe round trip. Switching also includes `cd`.",
+            "hook, evaluation and a pipe round trip. Project changes include `cd`.",
+            "Tool selection adds two timed steps, each with a prompt refresh. "
+            "The shell selects the installed Node and then clears the override.",
             "Each sample checked exports, removals, working directory and PATH. "
             "Live samples also required a file-open event on the isolated CLI.",
             f"Intervals use {compare.RESAMPLES:,} paired bootstrap resamples at "

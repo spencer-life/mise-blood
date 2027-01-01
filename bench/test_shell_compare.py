@@ -18,11 +18,22 @@ case "$1" in
     --version) printf 'mise-blood 0.1.0\n' ;;
     activate)
         printf '%s\n' 'PROMPT_COMMAND=__mise_blood_hook' \
+            'function mise-blood {' \
+            '    case "$2" in' \
+            '        node@24) export MISE_NODE_VERSION=24.9.0 ;;' \
+            '        --unset) unset MISE_NODE_VERSION ;;' \
+            '        *) return 1 ;;' \
+            '    esac' \
+            '}' \
             '__mise_blood_hook() { builtin eval "$(command mise hook-env -s bash)"; }' \
             '__mise_blood_hook' ;;
     hook-env)
         [[ "$2" == -s && "$3" == bash ]] || exit 1
         printf '%s\n' 'saved=${saved-"$PATH"}' 'export PATH="$PWD/bin:$saved"'
+        if [[ -n "$MISE_NODE_VERSION" ]]; then
+            printf '%s\n' 'node="$MISE_DATA_DIR/installs/node/24.9.0/bin:"' \
+                'export PATH="$PWD/bin:$node$saved"'
+        fi
         case "$PWD" in
             */a) printf '%s\n' 'export LABEL="blue sky" FIRST=one' \
                      'unset GONE SECOND' ;;
@@ -69,6 +80,28 @@ class ShellComparisonTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "did not open"):
             with shell.live(self.projects(code=noop)) as refresh:
                 refresh("stay")
+
+    def test_switch_checks_both_steps_and_detects_noop_or_wrong_version(self):
+        opts = SimpleNamespace(warmup=0, runs=2, check_only=False)
+        projects = {side: self.projects(side) for side in shell.SIDES}
+        result = shell.measure("shell-select", projects, opts)
+        for pair in result["samples"]:
+            for side in shell.SIDES:
+                sample = pair[side]
+                self.assertEqual(
+                    sample["wall_ns"], sample["select_ns"] + sample["clear_ns"]
+                )
+        for i, broken in enumerate(
+            (
+                FAKE.replace("export MISE_NODE_VERSION=24.9.0", ":"),
+                FAKE.replace("unset MISE_NODE_VERSION", ":"),
+                FAKE.replace("MISE_NODE_VERSION=24.9.0", "MISE_NODE_VERSION=24.9.1"),
+                FAKE.replace("/24.9.0/bin:", "/26.0.0/bin:"),
+            )
+        ):
+            with self.subTest(case=i), self.assertRaises(ValueError):
+                test = {s: self.projects(f"bad-{i}-{s}", broken) for s in shell.SIDES}
+                shell.measure("shell-select", test, opts)
 
     def test_broken_exports_path_and_side_effects_fail_checks(self):
         for i, code in enumerate(
