@@ -38,10 +38,13 @@ Usage: mise-blood [-C DIR] [-E ENV] [--no-config] <command> [arguments]
   config get | set | unset                Read or edit local mise.toml
   set KEY=VALUE | unset KEY               Update a local environment variable
   fmt [--check | --stdin]                 Format local TOML
+  trust [DIRECTORY]                       Approve this directory and descendants
+  trust --show [DIRECTORY]                Inspect effective approval
+  untrust [DIRECTORY]                     Remove an exact directory approval
   completion bash|zsh                     Print shell completion code
   doctor [--json]                         Diagnose shell, trust and tool issues
 
-Use MISE_TRUSTED_CONFIG_PATHS to authorize reviewed project directories.
+Use trust only on reviewed directories. MISE_TRUSTED_CONFIG_PATHS overrides saved approvals.
 """
 
 priv struct Cli {

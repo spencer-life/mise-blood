@@ -88,10 +88,10 @@ priv fn doctor_shell(mut report: DoctorReport) needs { std.sys.Env, std.sys.Fs }
 
 priv fn doctor_untrusted(mut report: DoctorReport) {
     report.config = "untrusted"
-    report.errors.push("Untrusted configuration. Review files and symlink targets before setting MISE_TRUSTED_CONFIG_PATHS.")
+    report.errors.push("Untrusted configuration. Review files and symlink targets before running mise-blood trust DIR or setting MISE_TRUSTED_CONFIG_PATHS.")
 }
 
-priv fn doctor_project(mut report: DoctorReport, cli: Cli) needs { std.sys.Fs, std.sys.Env } {
+priv fn doctor_project(mut report: DoctorReport, cli: Cli) needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
     report.config = "error"
     let p = discover(cli) catch {
         Problem { message } if message.starts_with("untrusted configuration ") => {
@@ -206,14 +206,14 @@ priv fn doctor_tools(mut report: DoctorReport, p: Project, mut changes: Changes)
 // Keep a direct doctor request machine-readable without reinterpreting any
 // other command's arguments as a request for diagnostics.
 priv fn doctor_option_error(args: Vec<str>, move problem: Problem) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Problem, std.sys.IoError } {
     let name = args.get_cloned(0) ?? ""
     if name != "doctor" && name != "dr" { fail problem }
     doctor(Cli { rest: args.slice(1, args.len()) }, true)?
 }
 
 priv fn doctor(cli: Cli, invalid_options: bool = false) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let json = cli.rest == ["--json"] || cli.rest == ["-J"]
     if !json && !cli.rest.is_empty() {
         std.sys.Stdio.eprintln("usage: mise-blood doctor [--json | -J]")

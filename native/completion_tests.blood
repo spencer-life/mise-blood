@@ -1,7 +1,7 @@
 namespace mbl
 
 test "shell completion parses flags and contexts without reading config for static requests" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.os.Libc } {
         assert candidates("mise-blood comp", true, false) == ["completion", "completions"]
         assert candidates("mise-blood --no-config task v", false, false) == ["validate"]
         assert candidates("mise-blood r --dry", false, false) == ["--dry-run"]
@@ -27,7 +27,7 @@ test "shell completion suppresses terminal controls and operators" {
 }
 
 test "shell completion is a line protocol separate from dispatch and task execution" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed, std.os.Libc } {
         std.sys.Stdio.Capture.feed_text("mise-blood tasks history --s")
         assert complete_line(["--complete-line", "bash", "--no-config"])? == 0
         assert std.sys.Stdio.Capture.stdout_text()? == "--source\n--summary\n"

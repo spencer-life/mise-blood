@@ -66,7 +66,7 @@ priv fn save_run(dir: std.os.DirFd, root: str, task: str, event: mbl.runner.Obse
         file.runs = file.runs.slice(drop, file.runs.len())
         data = std.json.encode(file)
     }
-    publish_history(dir, filename, data)?
+    publish_state(dir, filename, data, HISTORY_BYTES, false)?
 }
 
 priv fn write_history(root: str, jobs: Vec<mbl.runner.Job>, events: Vec<mbl.runner.Observation>, limit: u64) -> bool
@@ -76,7 +76,7 @@ priv fn write_history(root: str, jobs: Vec<mbl.runner.Job>, events: Vec<mbl.runn
     let cancelled = events.any { e => e.status is .Cancelled }
     let dir = history_dir(root, true, true)?
     defer std.os.DirFd.close_quiet(move dir)
-    let lock = lock_history(dir, cancelled)?
+    let lock = lock_state(dir, cancelled)?
     defer std.os.close_quiet(move lock)
     let ok = true
     for i in 0..events.len() {

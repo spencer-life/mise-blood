@@ -1,8 +1,6 @@
 namespace mbl
 
-priv const HISTORY_BYTES: u64 = 4 * 1024 * 1024
-
-priv fn history_state() -> Option<str> needs { std.sys.Env } {
+priv fn state_root() -> Option<str> needs { std.sys.Env } {
     let state = if std.sys.Env.var_bytes("MISE_STATE_DIR") is .Some(raw) {
         raw.into_str() ?? return .None
     } else {
@@ -17,7 +15,7 @@ priv fn history_state() -> Option<str> needs { std.sys.Env } {
 
 // Anchor the entire walk to the filesystem layer's real root. Descriptor
 // operations must never escape a test, virtual or read-only filesystem.
-priv fn history_anchor(create: bool) -> std.os.DirFd needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+priv fn state_anchor(create: bool) -> std.os.DirFd needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
     let witness = std.sys.Fs.open("/", .ReadNonBlockNoFollow) ?? fail std.os.Errno { code: std.os.EACCES }
     defer std.sys.Fs.close_quiet(move witness)
     if std.sys.Fs.native_fd(witness).is_none() || (create && !std.sys.Fs.allow_native_child_mutations(witness)) {
@@ -33,7 +31,7 @@ priv fn history_anchor(create: bool) -> std.os.DirFd needs { std.sys.Fs, std.os.
     dir
 }
 
-priv fn history_child(parent: std.os.DirFd, name: str, create: bool) -> std.os.DirFd
+priv fn state_child(parent: std.os.DirFd, name: str, create: bool) -> std.os.DirFd
     needs { std.os.Libc } fails { std.os.Errno } {
     if name.is_empty() || name == "." || name == ".." || name.contains("/") {
         fail std.os.Errno { code: std.os.EINVAL }
@@ -51,14 +49,13 @@ priv fn history_child(parent: std.os.DirFd, name: str, create: bool) -> std.os.D
     }
 }
 
-priv fn history_dir(root: str, native: bool, create: bool) -> std.os.DirFd
-    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
-    if create && !native { fail std.os.Errno { code: std.os.EPERM } }
-    let state = history_state() ?? fail std.os.Errno { code: std.os.EINVAL }
-    let dir = history_anchor(create)?
-    for part in state.split("/") {
+priv fn walk_directory(path: str, create: bool) -> std.os.DirFd
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    if !std.path.is_abs(path) { fail std.os.Errno { code: std.os.EINVAL } }
+    let dir = state_anchor(create)?
+    for part in path.split("/") {
         if part.is_empty() { continue }
-        let next = history_child(dir, part, create) catch {
+        let next = state_child(dir, part, create) catch {
             e => {
                 std.os.DirFd.close_quiet(move dir)
                 fail e
@@ -67,19 +64,25 @@ priv fn history_dir(root: str, native: bool, create: bool) -> std.os.DirFd
         std.os.DirFd.close_quiet(move dir)
         dir = next
     }
+    dir
+}
+
+priv fn state_dir(names: Vec<str>, native: bool, create: bool) -> std.os.DirFd
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    if create && !native { fail std.os.Errno { code: std.os.EPERM } }
+    let state = state_root() ?? fail std.os.Errno { code: std.os.EINVAL }
+    let dir = walk_directory(state, create)?
     defer std.os.DirFd.close_quiet(move dir)
     let owner = std.os.current_euid() ?? fail std.os.Errno { code: std.os.EPERM }
-    if create {
+    if native {
         let info = dir.borrow().fstat()?
         if std.sys.stat_uid(info) != owner || (std.sys.stat_mode(info) & 0o022u16) != 0 {
             fail std.os.Errno { code: std.os.EPERM }
         }
     }
-    let names: Vec<str> = if native { ["mise-blood", "task-history", record_id(root)] }
-        else { ["task-history", record_id(root)] }
     let next = dir.open_dir_at_nofollow(".")?
     for name in names {
-        let child = history_child(next, name, create) catch {
+        let child = state_child(next, name, create) catch {
             e => {
                 std.os.DirFd.close_quiet(move next)
                 fail e
@@ -100,7 +103,7 @@ priv fn history_dir(root: str, native: bool, create: bool) -> std.os.DirFd
 
 // Never open a FIFO, symlink or device as a file. Check again after opening,
 // and bound the read before any allocation based on the file's size.
-priv fn history_file(dir: std.os.DirFd, filename: str, native: bool) -> Option<RunFile>
+priv fn state_bytes(dir: std.os.DirFd, filename: str, native: bool, limit: u64) -> Option<Vec<u8>>
     needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
     let original = dir.fstatat(filename, std.os.AT_SYMLINK_NOFOLLOW) catch {
         std.os.Errno { code } if code == std.os.ENOENT => return .None,
@@ -121,16 +124,15 @@ priv fn history_file(dir: std.os.DirFd, filename: str, native: bool) -> Option<R
     if native && ((info.mode & 0o7777u16) != 0o600 || std.os.current_euid() != .Some(std.sys.stat_uid(raw))) {
         fail std.os.Errno { code: std.os.EPERM }
     }
-    if info.len > HISTORY_BYTES { fail std.os.Errno { code: std.os.EFBIG } }
+    if info.len > limit { fail std.os.Errno { code: std.os.EFBIG } }
     let bytes = std.sys.Fs.read_exact_at(fd, 0, info.len) ?? fail std.os.Errno { code: std.os.EIO }
-    let data: RunFile = std.json.decode_bytes(bytes) ?? fail std.os.Errno { code: std.os.EINVAL }
-    .Some(data)
+    .Some(bytes)
 }
 
-// One lock per project batch keeps concurrent invocations from losing rows.
+// Keep concurrent updates from overwriting one another.
 // The directory itself is stable across atomic file replacements. No lock
 // files, subprocesses, unbounded waits or time spent holding running children.
-priv fn lock_history(dir: std.os.DirFd, cancelled: bool) -> std.os.Fd
+priv fn lock_state(dir: std.os.DirFd, cancelled: bool) -> std.os.Fd
     needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
     let lock = dir.open_at_bytes(".", std.os.o_directory() | std.os.o_nofollow() | std.os.O_RDONLY, 0)?
     errdefer std.os.close_quiet(move lock)
@@ -151,20 +153,20 @@ priv fn lock_history(dir: std.os.DirFd, cancelled: bool) -> std.os.Fd
 }
 
 // A same-directory, exclusive temporary file and rename publish either the
-// old or the complete new v1 file. Like Rust mise this is not an fsync point.
-priv fn publish_history(dir: std.os.DirFd, filename: str, data: str)
+// old or the complete new file. Trust changes also sync the file and directory.
+priv fn publish_state(dir: std.os.DirFd, filename: str, data: str, limit: u64, sync: bool)
     needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
-    if data.len() > HISTORY_BYTES { fail std.os.Errno { code: std.os.EFBIG } }
+    if data.len() > limit { fail std.os.Errno { code: std.os.EFBIG } }
     let temp = ".${std.os.current_pid()}.${std.sys.Clock.now()}.tmp"
     let flags = std.sys.open_flags(.CreateNew) | std.os.o_nofollow()
     let fd = dir.open_at_bytes(temp, flags, 0o600)?
     errdefer { let _ = try dir.unlink_at(temp, 0) }
-    std.os.write_all(fd, data) catch {
-        e => {
-            std.os.close_quiet(move fd)
-            fail e
-        }
+    {
+        errdefer std.os.close_quiet(move fd)
+        std.os.write_all(fd, data)?
+        if sync { std.os.sync(fd)? }
     }
     std.os.close(move fd)?
     dir.rename_at_bytes(temp, dir, filename)?
+    if sync { dir.sync()? }
 }

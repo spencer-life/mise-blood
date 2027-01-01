@@ -1,5 +1,21 @@
 namespace mbl
 
+priv const HISTORY_BYTES: u64 = 4 * 1024 * 1024
+
+priv fn history_dir(root: str, native: bool, create: bool) -> std.os.DirFd
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let names: Vec<str> = if native { ["mise-blood", "task-history", record_id(root)] }
+        else { ["task-history", record_id(root)] }
+    state_dir(names, native, create)?
+}
+
+priv fn history_file(dir: std.os.DirFd, filename: str, native: bool) -> Option<RunFile>
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let bytes = state_bytes(dir, filename, native, HISTORY_BYTES)? ?? return .None
+    let data: RunFile = std.json.decode_bytes(bytes) ?? fail std.os.Errno { code: std.os.EINVAL }
+    .Some(data)
+}
+
 // Only the v1 fields needed for timing and outcomes are decoded. In particular,
 // neither arguments nor command output belong in a task summary.
 @derive(std.Json)

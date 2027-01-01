@@ -1,0 +1,174 @@
+namespace mbl
+
+// A directory grant is recursive. No Rust trust markers or hashes are read
+// or written. Linux creation time distinguishes an inode reused after deletion.
+@derive(std.Json, std.Eq)
+priv struct Grant {
+    path: str,
+    device: u64,
+    inode: u64,
+    seconds: i64,
+    nanos: u32,
+}
+
+@derive(std.Json)
+priv struct Grants {
+    version: u64,
+    roots: Vec<Grant>,
+}
+
+priv const TRUST_FILE: str = "trusted.json"
+priv const TRUST_BYTES: u64 = 256 * 1024
+
+priv fn grant_identity(path: str) -> Grant
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? fail std.os.Errno { code: std.os.EPERM }
+    let user = std.path.resolve(home) ?? fail std.os.Errno { code: std.os.EPERM }
+    if !std.path.is_abs(home) || !std.path.is_abs(path) || below(user, path) ||
+        path == "/" || std.path.normalize(path) != path || std.text.escape_term_hazards(path) != path {
+        fail std.os.Errno { code: std.os.EPERM }
+    }
+    let dir = walk_directory(path, false)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let raw = dir.borrow().fstat()?
+    let info = std.sys.stat_meta(raw)
+    if std.os.current_euid() != .Some(std.sys.stat_uid(raw)) || (info.mode & 0o022u16) != 0 ||
+        info.file_id().is_none() || info.nlink == 0 {
+        fail std.os.Errno { code: std.os.EPERM }
+    }
+    let stx = std.os.zero_statx()
+    dir.statx_self(std.os.STATX_BTIME | std.os.STATX_INO, mut stx)?
+    if (stx.mask & std.os.STATX_BTIME) == 0 || stx.ino != info.inode {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    Grant { path: path.clone(), device: info.dev, inode: info.inode, seconds: stx.btime_sec, nanos: stx.btime_nsec }
+}
+
+priv fn read_grants(dir: std.os.DirFd) -> Grants
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let bytes = state_bytes(dir, TRUST_FILE, true, TRUST_BYTES)? ?? return Grants { version: 1, roots: [] }
+    let data: Grants = std.json.decode_bytes(bytes) ?? fail std.os.Errno { code: std.os.EINVAL }
+    if data.version != 1 { fail std.os.Errno { code: std.os.EINVAL } }
+    let seen: Map<str, bool> = Map.new()
+    for item in data.roots {
+        if !std.path.is_abs(item.path) || item.path == "/" || std.path.normalize(item.path) != item.path ||
+            std.text.escape_term_hazards(item.path) != item.path || seen.contains(item.path) {
+            fail std.os.Errno { code: std.os.EINVAL }
+        }
+        seen.insert(item.path.clone(), true)
+    }
+    data
+}
+
+priv fn stored_grants() -> Grants
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let dir = state_dir(["mise-blood"], true, false) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return Grants { version: 1, roots: [] },
+        e => fail e,
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    read_grants(dir)?
+}
+
+priv fn apply_grants(mut p: Project, grants: Grants)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    for grant in grants.roots {
+        // Do not probe other projects or mounts during ordinary discovery.
+        if !below(p.cwd, grant.path) && !below(p.config_dir, grant.path) { continue }
+        let current = grant_identity(grant.path) ?? continue
+        if current == grant { p.trusted.push(grant.path.clone()) }
+    }
+}
+
+priv fn trust_roots(mut p: Project, home: str)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    // Explicit environment isolation also disables persisted approvals.
+    if std.sys.Env.var_bytes("MISE_TRUSTED_CONFIG_PATHS").is_none() {
+        let root = state_root() ?? return
+        if !(std.sys.Fs.exists("$root/mise-blood/$TRUST_FILE") ?? false) { return }
+        let grants = stored_grants() ?? return
+        apply_grants(mut p, grants)
+        return
+    }
+    let trusted = std.sys.Env.var_non_empty("MISE_TRUSTED_CONFIG_PATHS") ?? ""
+    for value in trusted.split(":") {
+        if value.is_empty() { continue }
+        if value.starts_with("~/") && !std.path.is_abs(home) {
+            fail invalid("absolute HOME required to expand a trusted directory")
+        }
+        let path = if value.starts_with("~/") { "$home/${value[2..]}" } else { value.clone() }
+        if !path.starts_with("/") { fail invalid("trust paths must be absolute") }
+        p.trusted.push(std.path.resolve(path)?)
+    }
+}
+
+priv fn change_grant(path: str, remove: bool) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    let dir = state_dir(["mise-blood"], true, !remove) catch {
+        std.os.Errno { code } if remove && code == std.os.ENOENT => return false,
+        e => fail e,
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let lock = lock_state(dir, false)?
+    defer std.os.close_quiet(move lock)
+    let grants = read_grants(dir)?
+    let size = grants.roots.len()
+    grants.roots = grants.roots.filter { grant => grant.path != path }
+    if remove && size == grants.roots.len() { return false }
+    if !remove { grants.roots.push(grant_identity(path)?) }
+    publish_state(dir, TRUST_FILE, std.json.encode(grants), TRUST_BYTES, true)?
+    true
+}
+
+priv fn grant_command(cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let show = false
+    let remove = cli.verb == "untrust"
+    let requested = ""
+    if cli.no_config || cli.global_only || cli.local_only || !cli.profile.is_empty() {
+        fail invalid("trust cannot be limited to a configuration scope or profile")
+    }
+    for word in cli.rest {
+        match word {
+            "--show" if !show && !remove => show = true
+            "--untrust" if !show && !remove => remove = true
+            _ if !word.is_empty() && !word.starts_with("-") && requested.is_empty() => requested = word.clone()
+            _ => fail invalid("expected trust [--show|--untrust] [DIRECTORY]")
+        }
+    }
+    let cwd = std.path.resolve(".")?
+    let base = std.path.join(cwd, cli.dir)
+    let target = if requested.is_empty() { base.clone() } else { std.path.join(base, requested) }
+    let path = std.path.normalize(target)
+    if path == "/" || std.text.escape_term_hazards(path) != path || std.path.resolve(target)? != path {
+        fail invalid("use a real, non-root project directory without symbolic links")
+    }
+    let isolated = std.sys.Env.var_bytes("MISE_TRUSTED_CONFIG_PATHS").is_some()
+    if show {
+        if !(std.sys.Fs.stat(path)?.kind is .Dir) { fail invalid("expected a project directory") }
+        let p = Project { cwd: path.clone(), config_dir: "" }
+        if isolated {
+            trust_roots(mut p, std.sys.Env.var_non_empty("HOME") ?? "")?
+        } else {
+            let grants = stored_grants() ?? fail invalid("cannot read the private trust file")
+            apply_grants(mut p, grants)
+        }
+        let source = if isolated { "MISE_TRUSTED_CONFIG_PATHS" } else { "mise-blood" }
+        let visible = if authorized(p, path)? { "trusted" } else { "untrusted" }
+        output("$visible: $path ($source)\n")?
+        return 0
+    }
+    if !remove {
+        check_policy(Project { cwd: path.clone(), config_dir: "" })?
+        if isolated { fail invalid("unset MISE_TRUSTED_CONFIG_PATHS to save a directory approval") }
+        let _ = grant_identity(path) ?? fail invalid("expected an owned project directory with birth time, private write access and no symlinks, outside the home root")
+    }
+    let changed = change_grant(path, remove) ?? fail invalid("cannot update the private trust file. Inspect the state directory and permissions")
+    if !cli.quiet && !cli.silent {
+        let label = if !remove { "trusted directory and descendants" }
+            else if changed { "removed exact approval" } else { "no exact approval" }
+        output("$label: $path\n")?
+        if remove { output("Ancestor approvals and MISE_TRUSTED_CONFIG_PATHS still apply. Check with trust --show.\n")? }
+    }
+    0
+}

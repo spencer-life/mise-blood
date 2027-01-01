@@ -60,7 +60,7 @@ priv struct ShellDelta {
     paths: Vec<str> = [],
 }
 
-priv fn shell_delta(cli: Cli, inherited: str) -> ShellDelta needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+priv fn shell_delta(cli: Cli, inherited: str) -> ShellDelta needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let project = discover(cli)?
     check_policy(project)?
     for layer in settings_layers(project) { require_trust(project, layer.source)? }
@@ -96,7 +96,7 @@ priv fn shell_delta(cli: Cli, inherited: str) -> ShellDelta needs { std.sys.Env,
     delta
 }
 
-priv fn dynamic_shell(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+priv fn dynamic_shell(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Problem, std.sys.IoError } {
     let shell = shell_choice(cli)?
     check_policy(Project { cwd: "", config_dir: "" })?
     for (key, _) in std.sys.Env.vars() {

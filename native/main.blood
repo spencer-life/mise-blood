@@ -53,6 +53,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         output(HELP)?
         return 0
     }
+    if cli.verb == "trust" || cli.verb == "untrust" { return grant_command(cli)? }
     if cli.verb == "completion" || cli.verb == "completions" { return completion_script(cli)? }
     if cli.verb == "deactivate" {
         if cli.rest.is_empty() { return mbl.shell.deactivation()? }

@@ -43,7 +43,7 @@ priv fn authorized(p: Project, path: str) -> bool needs { std.sys.Fs } fails { s
 
 priv fn require_trust(p: Project, file: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     if !authorized(p, file)? {
-        fail invalid("untrusted configuration $file. After review, set MISE_TRUSTED_CONFIG_PATHS to its directory")
+        fail invalid("untrusted configuration $file. After reviewing the directory, use mise-blood trust DIR or set MISE_TRUSTED_CONFIG_PATHS")
     }
 }
 
@@ -128,7 +128,7 @@ priv fn reject_rc(path: str) needs { std.sys.Fs } fails { Problem, std.sys.IoErr
     }
 }
 
-priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
+priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, Problem } {
     let cwd = std.path.resolve(cli.dir)?
     if !(std.sys.Fs.stat(cwd)?.kind is .Dir) { fail invalid("invalid directory: $cwd") }
     // Return before resolving global paths, reading TOML or walking ancestors.
@@ -143,16 +143,7 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env } fails { 
     let global = cli.global_only || (cli.verb == "tasks" && (cli.rest.contains("--global") || cli.rest.contains("-g")))
     let local = cli.local_only || (cli.verb == "tasks" && (cli.rest.contains("--local") || cli.rest.contains("-l") || cli.rest.contains("--no-global")))
     if global && (local || cli.no_global_tasks) { fail invalid("select only one configuration scope") }
-    let trusted = std.sys.Env.var_non_empty("MISE_TRUSTED_CONFIG_PATHS") ?? ""
-    for value in trusted.split(":") {
-        if value.is_empty() { continue }
-        if value.starts_with("~/") && !std.path.is_abs(home) {
-            fail invalid("absolute HOME required to expand a trusted directory")
-        }
-        let path = if value.starts_with("~/") { "$home/${value[2..]}" } else { value.clone() }
-        if !path.starts_with("/") { fail invalid("trust paths must be absolute") }
-        p.trusted.push(std.path.resolve(path)?)
-    }
+    trust_roots(mut p, home)?
     let profiles = cli.profile.split(",")
     for name in profiles {
         if name.contains("/") || name == ".." { fail invalid("invalid environment name") }

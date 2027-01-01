@@ -270,11 +270,27 @@ overwritten. This operation creates neither shims nor version aliases.
 
 ## Trust and delegation
 
-Set `MISE_TRUSTED_CONFIG_PATHS` to absolute, reviewed directories separated
-by colons. Keep `MISE_CEILING_PATHS` outside the project when limiting parent
-discovery. Treat project files, task scripts, executable directories and PATH
-as code. A child runs with your permissions. Path checks happen during
-resolution and cannot protect against concurrent filesystem changes.
+Review project files, task scripts, executable directories and PATH as code.
+A child runs with your permissions. Use `mise-blood trust --show` to check the
+current directory. After review, `mise-blood trust` authorizes that directory
+and **all current and future descendants**. Supply a directory as an argument
+to select a different project. This approval covers future edits. A symlink
+target outside that tree requires its own approval. Use `mise-blood untrust`
+or `mise-blood trust --untrust DIR` to remove an exact grant. A trusted
+ancestor still applies. Check with `trust --show` after removal.
+
+Blood stores directory paths and Linux file identity in
+`$MISE_STATE_DIR/mise-blood/trusted.json`, independently of Rust mise.
+By default the state root is `$XDG_STATE_HOME/mise` or `~/.local/state/mise`.
+Saved approvals require a directory you own, without group or world write
+access, symlinks, or a missing filesystem birth time. The home directory
+and its ancestors cannot be approved this way. Blood checks directory identity
+each time. These checks cannot protect against concurrent filesystem changes.
+
+For a temporary scope, set `MISE_TRUSTED_CONFIG_PATHS` to colon-separated
+absolute directories. This replaces saved approvals for the process, even
+when set to an empty string. Unset it before saving a new approval.
+Keep `MISE_CEILING_PATHS` outside the project when limiting parent discovery.
 
 By default an unsupported operation stops. For one explicit upstream call,
 set `MISE_BLOOD_FALLBACK` to an absolute executable path for that process and

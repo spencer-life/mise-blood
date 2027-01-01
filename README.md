@@ -79,6 +79,7 @@ state separate from regular mise, and leaves the new files under `build/`.
 | Preview updates | `outdated --json`, `outdated --installed`, `upgrade --dry-run` |
 | Select installed tools | `current`, `ls --current --json`, `where node`, `which python`, `bin-paths` |
 | Update a project | `use --pin node@26.15.0`, `unuse --no-prune node`, `config set env.MODE dev` |
+| Review project trust | `trust --show`, `trust DIR`, `untrust DIR` |
 | Diagnose a project | `doctor`, `doctor --json` |
 | Inspect configuration | `config ls --json`, `vars --json`, `settings ls --local --json`, `fmt --check` |
 | Run in a project environment | `-E test env --dotenv`, `exec -- python -V`, `exec node@26 -- node -v` |
@@ -88,6 +89,10 @@ Use `mise-blood` as the command name in front of each example. The
 [tool registry](docs/tool-discovery.md) lists 1,106 Linux entries, including
 aliases, without a network request. A listing identifies a tool and its
 known backends. The installer supports a smaller set of release formats.
+
+For a project you have reviewed, `mise-blood trust DIR` saves approval for
+that directory and its descendants, including future changes. See
+[how to limit or revoke trust](docs/port.md#trust-and-delegation).
 
 The CLI leaves shell startup files and your existing `mise` command alone. See the
 [shell instructions](docs/port.md#interactive-shells) before evaluating

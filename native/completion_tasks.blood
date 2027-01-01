@@ -18,11 +18,12 @@ priv fn completion_name(name: str) -> bool {
 }
 
 priv fn completion_tasks(cli: Cli, top: bool, prefix: str) -> Vec<str>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { std.sys.IoError, Problem } {
-    if cli.no_config || std.sys.Env.var_non_empty("MISE_TRUSTED_CONFIG_PATHS").is_none() { return [] }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.os.Libc } fails { std.sys.IoError, Problem } {
+    if cli.no_config { return [] }
     let request = cli.clone()
     if top { request.verb = "run" }
     let p = discover(request)?
+    if p.trusted.is_empty() { return [] }
     check_policy(p)?
     for layer in settings_layers(p) { require_trust(p, layer.source)? }
     // Avoid scanning default task directories outside the opted-in roots.
