@@ -1,0 +1,36 @@
+namespace mbl.tools
+
+// An installed plugin can supply different binary names from the tool's
+// short name. Keep this out of the core tool and global selection paths.
+pub fn selectable_asdf(name: str) -> bool needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    if !asset_label(name) || folder(name) != name || mbl.registry.core_tools().contains(name) { return false }
+    let dirs = roots()
+    let data = store_data(dirs) ?? return false
+    if !mbl.separate_stores(data, true) { return false }
+    let tool = mbl.store_directory("${dirs.installs}/$name", false) ?? return false
+    defer std.os.DirFd.close_quiet(move tool)
+    if (try owned_dir(tool)).is_err() { return false }
+    (try asdf_file(tool, ASDF_BACKEND, asdf_metadata(name))).is_ok()
+}
+
+priv fn asdf_choice(name: str, selector: str) -> str
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let catalog = Catalog {}
+    if !selectable_asdf(name) || !set_request(mut catalog, "$name@$selector") {
+        fail std.sys.io(.Invalid, "invalid asdf tool selection")
+    }
+    let resolved = resolve(catalog, false)?
+    if !resolved.unsupported.is_empty() || resolved.selected.len() != 1 || !resolved.missing.is_empty() {
+        fail std.sys.io(.Denied, "expected an installed asdf tool")
+    }
+    let v = resolved.selected[0]
+    if v.name != name || !v.installed || v.linked || v.bins != ["${v.install_path}/bin"] ||
+        !stable_triple(v.version) || (stable_triple(selector) && v.version != selector) {
+        fail std.sys.io(.Denied, "expected a stable asdf installation")
+    }
+    verify_asdf_record(resolved.roots, v) ?? fail std.sys.io(.Denied, "invalid native asdf receipt")
+    let dir = mbl.store_directory(v.install_path, false) ?? fail std.sys.io(.Denied, "invalid asdf install directory")
+    defer std.os.DirFd.close_quiet(move dir)
+    asdf_programs(dir) ?? fail std.sys.io(.Denied, "expected regular asdf executables")
+    v.version.clone()
+}

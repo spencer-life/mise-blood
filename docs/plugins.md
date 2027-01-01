@@ -174,3 +174,23 @@ and configuration intact. It refuses to replace an existing recovery copy.
 After reviewing a recovered directory, move it back into its original
 unoccupied slot to restore it. An installed version can also be retired
 after its plugin has been removed.
+
+## Selecting an installed plugin tool
+
+For a simple local project with a linked or previously installed plugin,
+choose an installed stable version directly. This also works after removing
+the plugin itself.
+
+```sh
+miseblood use --dry-run --pin demo@1
+miseblood use --pin demo@1
+miseblood unuse --no-prune demo
+```
+
+The editor verifies the native backend and version receipts, then checks
+the executable directory. It never launches the plugin or installs missing
+plugin tools. Numeric selectors and a bare short name are supported for
+stable `X.Y.Z` releases. The local editor requires a plain project without
+a lockfile, a `[plugins]` section or global configuration layers. If the
+project declares plugin origins, keep its `[tools]` entry in the same
+configuration and use `miseblood install` directly.

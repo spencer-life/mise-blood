@@ -14,6 +14,10 @@ priv fn asdf_removal_receipt(parent: std.os.DirFd, slot: std.os.DirFd, request: 
     if !absent("$path/.miseblood.toml") { fail bad_archive() }
     asdf_file(parent, ASDF_BACKEND, asdf_metadata(request.name))?
     asdf_file(slot, ASDF_RECEIPT, asdf_receipt(request.name, request.version))?
+    asdf_programs(slot)?
+}
+
+priv fn asdf_programs(slot: std.os.DirFd) needs { std.os.Libc } fails { std.os.Errno } {
     let bin = slot.open_dir_at_nofollow("bin")?
     defer std.os.DirFd.close_quiet(move bin)
     owned_dir(bin)?

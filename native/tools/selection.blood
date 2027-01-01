@@ -75,6 +75,7 @@ priv fn interrupted(dirs: Roots, name: str, spec: str) -> bool needs { std.sys.F
 // A malformed or substituted installation must never trigger a download.
 pub fn local_choice(name: str, spec: str, global: bool = false) -> Option<str>
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if !global && !selection_tool(name) { return .Some(asdf_choice(name, spec)?) }
     if stable_triple(spec) && exact_install(name, spec, global)? { return .Some(spec.clone()) }
     let c = Catalog { installing: true }
     if !selection_tool(name) || !set_request(mut c, "$name@$spec") {

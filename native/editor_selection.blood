@@ -34,6 +34,10 @@ priv fn version_selector(value: str) -> bool {
     mbl.tools.stable_selector(std.text.strip_prefix(value, "prefix:") ?? value.clone())
 }
 
+priv fn selectable(name: str, local: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    mbl.tools.selection_tool(name) || (local && mbl.tools.selectable_asdf(name))
+}
+
 priv fn selection_request(args: Vec<str>) -> Request fails { Issue } {
     let adding = args[0] == "use"
     let no_prune = false
@@ -52,9 +56,9 @@ priv fn selection_request(args: Vec<str>) -> Request fails { Issue } {
         let pair = std.text.split_once(arg, "@") catch {
             NotFound => std.text.Pair { before: arg.clone(), after: "" }
         }
-        if !mbl.tools.selection_tool(pair.before) || arg.ends_with("@") ||
+        if pair.before.is_empty() || arg.ends_with("@") ||
             (r.changes.any { item => item.key == pair.before }) {
-            fail Issue { message: "expected one selector per supported core tool", status: 2 }
+            fail Issue { message: "expected one selector per supported tool", status: 2 }
         }
         if adding {
             if pair.after == "latest" {
@@ -79,7 +83,7 @@ priv fn selection_request(args: Vec<str>) -> Request fails { Issue } {
 
 // These commands cannot run hooks, interpret aliases, reconcile a lockfile,
 // or act on a configured write target. Require a plain local document.
-priv fn simple_project(doc: toml.Value, source: str) -> bool needs { std.sys.Env } {
+priv fn simple_project(doc: toml.Value, source: str, local: bool = false) -> bool needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
     let .Table(entries) = doc else { return false }
     for entry in entries {
         match entry.key {
@@ -109,7 +113,7 @@ priv fn simple_project(doc: toml.Value, source: str) -> bool needs { std.sys.Env
             "tools" => {
                 let .Table(tools) = entry.value else { return false }
                 for item in tools {
-                    if !mbl.tools.selection_tool(item.key) { return false }
+                    if !selectable(item.key, local) { return false }
                     let .Str(value) = item.value else { return false }
                     if value != "latest" && !version_selector(value) { return false }
                 }
@@ -196,7 +200,7 @@ priv fn choose_versions(mut r: Request, doc: toml.Value, mut plan: Selection)
 priv fn selected_text(mut r: Request, text: str, source: str, pinned: str, mut plan: Selection) -> str
     needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, Issue } {
     let doc = parse(text)?
-    if has_lockfile(pinned)? || !simple_project(doc, source) {
+    if has_lockfile(pinned)? || !simple_project(doc, source, !plan.global && !plan.installed_only) {
         fail Issue { message: "tool selection requires a simple configuration without hooks, overrides or a lockfile", status: 2 }
     }
     if r.mode == .Use {

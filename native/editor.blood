@@ -342,6 +342,13 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection
     }
     let writing = r.mode != .Get && r.mode != .Check
     let selecting = r.mode == .Use || r.mode == .Unuse
+    if selecting {
+        for change in r.changes {
+            if !selectable(change.key, !plan.global && !plan.installed_only) {
+                fail Issue { message: "expected a supported core or installed asdf tool", status: 2 }
+            }
+        }
+    }
     let file = if plan.global { "config.toml" } else { "mise.toml" }
     if plan.global {
         if (!selecting && !alias_edit) || plan.prepare { fail usage() }

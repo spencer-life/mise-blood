@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -700,3 +701,53 @@ class Plugins(unittest.TestCase):
         self.call("uninstall", spec, MISE_DISABLE_TOOLS="asdf:moonbeam", code=1)
         self.assertTrue(exe.is_file())
         self.assertFalse((self.data / ".miseblood-removed").exists())
+
+    def test_local_use_and_unuse_match_mise_without_running_an_installer(self):
+        binary = self.installer()
+        for client in (UPSTREAM, BINARY):
+            self.call("p", "ln", str(self.source), binary=client)
+            self.active("install", "moonbeam@1.2.3", binary=client)
+        versions = []
+        for client in (UPSTREAM, BINARY):
+            self.config.write_text("# Keep the project header\n")
+            if client == BINARY:
+                for name in ["list-all", "install", "download", "list-bin-paths"]:
+                    script(binary / name, f"#!/bin/sh\ntouch '{self.marker}'\n")
+                before = self.config.read_bytes()
+                self.active("use", "--dry-run", "--pin", "moonbeam@1")
+                self.assertEqual(self.config.read_bytes(), before)
+                self.active("use", "--pin", "moonbeam@2", code=1)
+                self.assertEqual(self.config.read_bytes(), before)
+            self.active("use", "--pin", "moonbeam@1", binary=client)
+            versions.append(self.config.read_text())
+            self.assertEqual(
+                self.call("current", binary=client).stdout, "moonbeam 1.2.3\n"
+            )
+            self.call("unuse", "--no-prune", "moonbeam", binary=client)
+            self.assertNotIn("moonbeam", self.config.read_text())
+        self.assertEqual(tomllib.loads(versions[0]), tomllib.loads(versions[1]))
+        self.assertTrue(versions[1].startswith("# Keep the project header\n"))
+        self.assertIn('moonbeam = "1.2.3"', versions[1])
+        self.assertTrue((self.data / "installs/moonbeam/1.2.3/bin/mbcolor").is_file())
+
+    def test_local_selection_checks_stable_receipt_and_executable_identity(self):
+        self.installer()
+        self.call("plugins", "link", str(self.source))
+        self.active("install", "moonbeam@1.2.3", "moonbeam@2.1.0-rc.1")
+        self.call("use", "--pin", "moonbeam@2", code=1)
+        self.assertFalse(self.config.exists())
+        slot = self.data / "installs/moonbeam/1.2.3"
+        exe = slot / "bin/mbcolor"
+        exe.rename(exe.with_name("saved"))
+        exe.symlink_to("saved")
+        self.call("use", "--pin", "moonbeam", code=1)
+        self.assertFalse(self.config.exists())
+        exe.unlink()
+        exe.with_name("saved").rename(exe)
+        self.call("plugins", "rm", "moonbeam")
+        self.call("use", "--pin", "moonbeam@1")
+        self.assertEqual(self.call("current").stdout, "moonbeam 1.2.3\n")
+        self.call("unuse", "--no-prune", "moonbeam")
+        (slot / ".miseblood-asdf.toml").unlink()
+        self.call("use", "--pin", "moonbeam@1", code=1)
+        self.assertNotIn("moonbeam", self.config.read_text())

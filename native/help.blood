@@ -140,8 +140,9 @@ and MISEBLOOD_CACHE_DIR explicitly. Existing installations are never replaced.
 """
         "use" | "u" => """
 use [OPTIONS] TOOL[@VERSION] ...
-Select stable core versions in the local mise.toml. Supported missing releases
-can be installed. Bare names prefer the newest installed version.
+Select stable core or installed asdf versions in the local mise.toml.
+Supported missing core releases can be installed. Bare names prefer the newest
+installed version.
 
   -g, --global   Select an installed version in your approved config.toml
   --pin          Save the exact version
