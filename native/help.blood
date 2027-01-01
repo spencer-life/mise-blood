@@ -113,6 +113,7 @@ Use tasks NAME -J for JSON details or tasks run for the task runner.
   tasks set NAME --depends STEP  Edit an existing declaration
   tasks rm NAME --dry-run --json Preview removal. Apply with --yes
   tasks history --summary [--json] [--source native|upstream]
+  tasks log TASK [--path]            Show the last log when task.logs is enabled
                                  Show run counts and durations
 """
         "plugins" | "p" | "plugin" | "plugin-list" => """
