@@ -1,0 +1,88 @@
+namespace mbl.tools
+
+// Bin paths are relative to the installed version, never to the plugin or
+// to the invoking project's current directory. Dot denotes the slot root.
+priv fn asdf_path(value: str) -> bool {
+    if value == "." { return true }
+    if !checked_name(value) || value.starts_with(".mise") || value.len() > 1024 { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '/' && b != '-' && b != '_' && b != '.' && b != '+' {
+            return false
+        }
+    }
+    true
+}
+
+pub fn asdf_bin_paths(raw: str) -> Vec<str> fails { std.sys.IoError } {
+    let paths: Vec<str> = []
+    for item in std.text.split_whitespace(raw) {
+        let relative = std.text.strip_suffix(item, "/") ?? item.clone()
+        let path = std.text.strip_prefix(relative, "./") ?? relative
+        if !asdf_path(path) || paths.len() >= 32 || paths.contains(path) {
+            fail std.sys.io(.Invalid, "expected unique relative asdf executable directories")
+        }
+        paths.push(path)
+    }
+    if paths.is_empty() { fail std.sys.io(.Invalid, "missing asdf executable directories") }
+    paths
+}
+
+priv fn asdf_bins(root: str, paths: Vec<str>) -> Vec<str> {
+    paths.map { path => if path == "." { "$root/" } else { "$root/$path" } }
+}
+
+// Preserve the original canonical marker for the default bin directory.
+priv fn asdf_receipt(name: str, version: str, paths: Vec<str>) -> str {
+    let text = "short = \"$name\"\nfull = \"asdf:$name\"\nversion = \"$version\"\n"
+    if paths != ["bin"] { text.push("bin_paths = ${std.json.encode(paths)}\n") }
+    text
+}
+
+priv fn asdf_read_paths(slot: std.os.DirFd, name: str, version: str) -> Vec<str>
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let file = owned_regular(slot, ASDF_RECEIPT, false)?
+    defer std.os.close_quiet(move file)
+    let bytes = std.sys.Fs.read_regular_bounded_fd(file, 4096) ?? fail bad_archive()
+    let text = bytes.to_str() ?? fail bad_archive()
+    if text == asdf_receipt(name, version, ["bin"]) { return ["bin"] }
+    let doc = toml.parse(text) ?? fail bad_archive()
+    let .Array(entries) = doc.get("bin_paths") ?? fail bad_archive() else { fail bad_archive() }
+    if entries.is_empty() || entries.len() > 32 { fail bad_archive() }
+    let paths: Vec<str> = []
+    for entry in entries {
+        let .Str(path) = entry else { fail bad_archive() }
+        if !asdf_path(path) || paths.contains(path) { fail bad_archive() }
+        paths.push(path.clone())
+    }
+    if text != asdf_receipt(name, version, paths) { fail bad_archive() }
+    paths
+}
+
+priv fn asdf_bin(slot: std.os.DirFd, path: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    if !asdf_path(path) { fail bad_archive() }
+    let bin = slot.open_dir_at_nofollow(".")?
+    if path == "." { return move bin }
+    for part in path.split("/") {
+        let child = bin.open_dir_at_nofollow(part) catch {
+            error => {
+                std.os.DirFd.close_quiet(move bin)
+                fail error
+            }
+        }
+        std.os.DirFd.close_quiet(move bin)
+        errdefer std.os.DirFd.close_quiet(move child)
+        owned_dir(child)?
+        bin = child
+    }
+    move bin
+}
+
+test "relative asdf program directories preserve order and reject PATH injection" {
+    assert asdf_bin_paths("tools ./nested/bin/ .\n")? == ["tools", "nested/bin", "."]
+    assert asdf_bins("/slot", [".", "bin"]) == ["/slot/", "/slot/bin"]
+    for raw in ["", "../escape", "inner/../../escape", "/bin", "./../foo", ".mise-bins",
+        "bin bin", "bin ./bin", "foo:bar", "foo//bar", "foo\\bar", "bin/\n/absolute"] {
+        assert (try asdf_bin_paths(raw)).is_err()
+    }
+}

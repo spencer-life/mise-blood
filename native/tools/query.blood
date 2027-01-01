@@ -150,7 +150,7 @@ priv fn which(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs
     for index in path_order(list) {
         let tool = list[index]
         for dir in tool.bins {
-            let full = "$dir/$program"
+            let full = std.path.join(dir, program)
             if std.sys.which(full, .BinaryOnly).is_some() {
                 let answer = match field {
                     "--plugin" => tool.name.clone(),
@@ -221,7 +221,7 @@ priv fn bin_paths(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Env, std.sy
         if !installed_dir(dir) { continue }
         let entries = std.sys.Fs.list(dir) ?? continue
         for entry in entries {
-            let full = "$dir/${entry.name}"
+            let full = std.path.join(dir, entry.name)
             if std.sys.which(full, .BinaryOnly).is_some() {
                 bins.push(Bin { name: entry.name.clone(), path: full, symlink: entry.kind is .Symlink })
             }

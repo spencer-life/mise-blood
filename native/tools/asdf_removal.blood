@@ -13,12 +13,12 @@ priv fn asdf_removal_receipt(parent: std.os.DirFd, slot: std.os.DirFd, request: 
     needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
     if !absent("$path/.miseblood.toml") { fail bad_archive() }
     asdf_file(parent, ASDF_BACKEND, asdf_metadata(request.name))?
-    asdf_file(slot, ASDF_RECEIPT, asdf_receipt(request.name, request.version))?
-    asdf_programs(slot)?
+    let paths = asdf_read_paths(slot, request.name, request.version)?
+    asdf_programs(slot, paths)?
 }
 
-priv fn asdf_programs(slot: std.os.DirFd) needs { std.os.Libc } fails { std.os.Errno } {
-    let bin = slot.open_dir_at_nofollow("bin")?
+priv fn asdf_executables(slot: std.os.DirFd, path: str) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let bin = asdf_bin(slot, path)?
     defer std.os.DirFd.close_quiet(move bin)
     owned_dir(bin)?
     let cursor = std.os.DirCursor.new()
@@ -31,9 +31,16 @@ priv fn asdf_programs(slot: std.os.DirFd) needs { std.os.Libc } fails { std.os.E
         if info.kind is .Dir { continue }
         if !(info.kind is .File) { fail bad_archive() }
         if (info.mode & 0o111) == 0 { continue }
+        if !asset_label(name) || name == "mise" || name == "miseblood" || name == "mise-blood" { fail bad_archive() }
         removal_program(bin, name)?
         found = true
     }
+    found
+}
+
+priv fn asdf_programs(slot: std.os.DirFd, paths: Vec<str>) needs { std.os.Libc } fails { std.os.Errno } {
+    let found = false
+    for path in paths { if asdf_executables(slot, path)? { found = true } }
     if !found { fail bad_archive() }
 }
 

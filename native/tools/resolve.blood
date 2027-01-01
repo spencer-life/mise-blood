@@ -487,10 +487,16 @@ priv fn resolve_version(
         }
     }
     let display = if version == spec { version } else { display_version(backend, version) }
-    .Some(Version {
+    let selected = Version {
         name: name.clone(), version: display, requested: spec, source: source.clone(), backend,
         install_path: path, installed, bins, linked, graph_pin: !label.is_empty(),
-    })
+    }
+    // Explicit queries for an inactive version also need its recorded paths.
+    if installed && !system && !absent("${selected.install_path}/$ASDF_RECEIPT") {
+        if pinned.is_some() { fail std.sys.io(.Denied, "an asdf installation cannot satisfy an archive lock") }
+        selected.bins = verify_asdf_record(dirs, selected) ?? fail std.sys.io(.Denied, "invalid asdf installation identity")
+    }
+    .Some(selected)
 }
 
 priv fn effective_requests(c: Catalog) -> Map<str, Request> needs { std.sys.Env } {

@@ -9,10 +9,6 @@ priv fn asdf_metadata(name: str) -> str {
     "short = \"$name\"\nfull = \"asdf:$name\"\nexplicit_backend = false\n"
 }
 
-priv fn asdf_receipt(name: str, version: str) -> str {
-    "short = \"$name\"\nfull = \"asdf:$name\"\nversion = \"$version\"\n"
-}
-
 priv fn asdf_file(dir: std.os.DirFd, name: str, expected: str)
     needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
     let file = owned_regular(dir, name, false)?
@@ -67,12 +63,12 @@ pub fn check_asdf_destinations(versions: Vec<Version>)
     }
 }
 
-// Require a relocatable tree with real files and an executable in bin/.
+// Require a relocatable tree with real files. The recorded executable
+// directories are checked separately under pinned descriptors.
 // Reject links, devices, shared write access and attempts to inject receipts.
 priv fn asdf_tree(path: str) needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
     let pending: Vec<str> = [""]
     let count: u64 = 0
-    let programs: u64 = 0
     while (try pending.pop()).ok() is .Some(relative) {
         let base = std.path.join(path, relative)
         let dir = pinned_root(base)?
@@ -93,23 +89,21 @@ priv fn asdf_tree(path: str) needs { std.sys.Fs, std.os.Libc } fails { std.os.Er
                 std.os.current_euid() != .Some(std.sys.stat_uid(raw)) { fail bad_archive() }
             if info.kind is .Dir { pending.push(child); continue }
             if !(info.kind is .File) || info.nlink != 1 { fail bad_archive() }
-            if relative == "bin" && (info.mode & 0o111) != 0 {
-                if !asset_label(name) || name == "mise" || name == "miseblood" || name == "mise-blood" ||
-                    !verify_program(path, name) { fail bad_archive() }
-                programs += 1
-            }
         }
     }
-    if programs == 0 { fail bad_archive() }
 }
 
-pub fn stage_asdf(work: str, v: Version) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+pub fn stage_asdf(work: str, v: Version, paths: Vec<str>) -> Vec<str>
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     let path = "$work/payload"
-    asdf_tree(path) ?? fail std.sys.io(.Denied, "expected a safe asdf tool tree with executables in bin")
+    asdf_tree(path) ?? fail std.sys.io(.Denied, "expected a safe asdf tool tree")
     let dir = pinned_root(path) ?? fail std.sys.io(.Denied, "unsafe asdf installation")
     defer std.os.DirFd.close_quiet(move dir)
-    asdf_write(dir, ASDF_RECEIPT, asdf_receipt(v.name, v.version)) ??
-        fail std.sys.io(.Denied, "cannot record asdf installation")
+    asdf_programs(dir, paths) ?? fail std.sys.io(.Denied, "expected regular asdf executables")
+    let marker = asdf_receipt(v.name, v.version, paths)
+    if marker.len() > 4096 { fail std.sys.io(.Invalid, "oversized asdf installation receipt") }
+    asdf_write(dir, ASDF_RECEIPT, marker) ?? fail std.sys.io(.Denied, "cannot record asdf installation")
+    asdf_bins(v.install_path, paths)
 }
 
 // Publish the sidecar and the first version together. Later versions use
@@ -132,7 +126,9 @@ priv fn publish_asdf_slot(dirs: Roots, data: str, work: str, v: Version)
     let payload = stage.open_dir_at_nofollow("payload")?
     defer std.os.DirFd.close_quiet(move payload)
     owned_dir(payload)?
-    asdf_file(payload, ASDF_RECEIPT, asdf_receipt(v.name, v.version))?
+    let paths = asdf_read_paths(payload, v.name, v.version)?
+    if asdf_bins(v.install_path, paths) != v.bins { fail bad_archive() }
+    asdf_programs(payload, paths)?
     if absent("${dirs.installs}/$slug") {
         stage.mkdir_at_bytes("first", 0o700)?
         let first = stage.open_dir_at_nofollow("first")?
@@ -167,12 +163,12 @@ pub fn publish_asdf(stage: str, versions: Vec<Version>, quiet: bool)
 
 // A renamed tool, a modified sidecar or an archive pin cannot claim the
 // result of an install script. Checking identity never invokes the plugin.
-priv fn verify_asdf_record(dirs: Roots, v: Version)
+priv fn verify_asdf_record(dirs: Roots, v: Version) -> Vec<str>
     needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
     let path = "${dirs.installs}/${folder(v.name)}"
     if v.backend != "asdf:${v.name}" || v.install_path != "$path/${v.version}" ||
         !absent("${v.install_path}/.miseblood.toml") || !absent("${v.install_path}/.mise-bins") ||
-        !canonical("${v.install_path}/bin") || v.release.is_some() || v.graph_pin { fail bad_archive() }
+        v.linked || v.release.is_some() || v.graph_pin { fail bad_archive() }
     let tool = pinned_root(path)?
     defer std.os.DirFd.close_quiet(move tool)
     owned_dir(tool)?
@@ -180,5 +176,10 @@ priv fn verify_asdf_record(dirs: Roots, v: Version)
     let slot = tool.open_dir_at_nofollow(v.version)?
     defer std.os.DirFd.close_quiet(move slot)
     owned_dir(slot)?
-    asdf_file(slot, ASDF_RECEIPT, asdf_receipt(v.name, v.version))?
+    let paths = asdf_read_paths(slot, v.name, v.version)?
+    for path in paths {
+        let bin = asdf_bin(slot, path)?
+        std.os.DirFd.close_quiet(move bin)
+    }
+    asdf_bins(v.install_path, paths)
 }

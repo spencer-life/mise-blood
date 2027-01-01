@@ -139,11 +139,15 @@ Installation runs optional `bin/download` and then `bin/install`. The plugin
 receives matching `ASDF_` and `MISE_` variables for `INSTALL_TYPE`,
 `INSTALL_VERSION`, `INSTALL_PATH` and `DOWNLOAD_PATH`. Programs must work
 after their directory moves from staging into the private install store.
-At least one executable in `bin` must be a Linux x64 ELF program or a script
-with an absolute interpreter. Optional `bin/list-bin-paths` must return
-`bin`. Trees containing links, special files, reserved metadata or shared
-write permissions are rejected. Plugins requiring `bin/exec-env`, custom
-binary directories or a fixed installation prefix are unsupported.
+By default, executables come from `bin`. The optional `bin/list-bin-paths`
+script may instead list up to 32 unique relative directories in lookup
+order, separated by whitespace. A dot selects the installation root.
+For example, `tools nested/commands .` checks `tools` first. Each directory
+must exist inside the installation and the list must provide at least one
+executable. Programs must be Linux x64 ELF files or scripts with absolute
+interpreters. Trees containing links, special files, reserved metadata or
+shared write permissions are rejected. Plugins requiring `bin/exec-env`
+or a fixed installation prefix are unsupported.
 
 Plugin installs require online mode because trusted scripts may perform
 their own downloads. Install missing plugin tools separately from missing
@@ -153,7 +157,8 @@ plugin tools before publishing any. Each version then moves atomically.
 If another writer wins a later slot, earlier publications remain.
 
 The per-tool `.mise.backend.toml` file identifies the asdf backend.
-A separate `.miseblood-asdf.toml` receipt records the tool and version.
+A separate `.miseblood-asdf.toml` receipt records the tool, version and any
+custom executable directories. Each selection rechecks these directories.
 Plugin downloads carry no CLI-verified archive digest. Installed tools work
 in tasks, `exec` and `reshim` without running the plugin again. Removing
 the plugin preserves those tools and their receipts.

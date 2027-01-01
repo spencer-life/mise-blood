@@ -25,6 +25,7 @@ priv struct PluginTool {
     prerelease: bool,
     download: bool,
     bins: bool,
+    paths: Vec<str> = ["bin"],
 }
 
 priv fn plugin_script(root: str, script: str) -> bool
@@ -80,7 +81,7 @@ priv fn resolve_plugin_tool(p: Project, cli: Cli, item: PluginTool) -> mbl.tools
     mbl.tools.asdf_request(v, selected)?
 }
 
-priv fn stage_plugin_tool(p: Project, cli: Cli, item: PluginTool, target: mbl.tools.Version, work: str)
+priv fn stage_plugin_tool(p: Project, cli: Cli, item: PluginTool, target: mbl.tools.Version, work: str) -> Vec<str>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Problem, std.sys.IoError } {
     std.sys.Fs.create_dir_mode(work, 0o700)?
     for sub in ["payload", "downloads"] { std.sys.Fs.create_dir_mode("$work/$sub", 0o700)? }
@@ -95,8 +96,9 @@ priv fn stage_plugin_tool(p: Project, cli: Cli, item: PluginTool, target: mbl.to
     let _ = run_plugin(p, cli, item.slot, "install", work, version)?
     if item.bins {
         let raw = run_plugin(p, cli, item.slot, "list-bin-paths", work, version)?
-        if std.text.split_whitespace(raw) != ["bin"] { fail invalid("expected bin as the asdf executable directory") }
+        return mbl.tools.asdf_bin_paths(raw)?
     }
+    ["bin"]
 }
 
 // Complete selection, approval and destination checks before invoking any
@@ -135,12 +137,14 @@ priv fn install_plugin_tools(p: Project, cli: Cli, opts: Installation, missing: 
     let stage = std.r#test.TempDir.new_in(data, "asdf-install")?
     defer std.r#test.TempDir.close_quiet(move stage)
     for i in 0..pending.len() {
-        stage_plugin_tool(p, cli, pending[i], versions[i], "${stage.path()}/$i")?
+        let paths = stage_plugin_tool(p, cli, pending[i], versions[i], "${stage.path()}/$i")?
+        pending[i].paths = paths
     }
     for i in 0..pending.len() {
         let item = pending[i]
         if approved_plugin(p, cli, item.target.name)? != item.slot { fail invalid("plugin changed during installation") }
-        mbl.tools.stage_asdf("${stage.path()}/$i", versions[i])?
+        let bins = mbl.tools.stage_asdf("${stage.path()}/$i", versions[i], item.paths)?
+        versions[i].bins = bins
     }
     mbl.tools.publish_asdf(stage.path(), versions, opts.quiet)?
     true

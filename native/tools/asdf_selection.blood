@@ -24,13 +24,15 @@ priv fn asdf_choice(name: str, selector: str) -> str
         fail std.sys.io(.Denied, "expected an installed asdf tool")
     }
     let v = resolved.selected[0]
-    if v.name != name || !v.installed || v.linked || v.bins != ["${v.install_path}/bin"] ||
+    if v.name != name || !v.installed || v.linked || v.bins.is_empty() ||
         !stable_triple(v.version) || (stable_triple(selector) && v.version != selector) {
         fail std.sys.io(.Denied, "expected a stable asdf installation")
     }
-    verify_asdf_record(resolved.roots, v) ?? fail std.sys.io(.Denied, "invalid native asdf receipt")
+    let bins = verify_asdf_record(resolved.roots, v) ?? fail std.sys.io(.Denied, "invalid native asdf receipt")
+    if bins != v.bins { fail std.sys.io(.Denied, "asdf executable directories changed") }
     let dir = mbl.store_directory(v.install_path, false) ?? fail std.sys.io(.Denied, "invalid asdf install directory")
     defer std.os.DirFd.close_quiet(move dir)
-    asdf_programs(dir) ?? fail std.sys.io(.Denied, "expected regular asdf executables")
+    let paths = asdf_read_paths(dir, v.name, v.version) ?? fail std.sys.io(.Denied, "invalid native asdf receipt")
+    asdf_programs(dir, paths) ?? fail std.sys.io(.Denied, "expected regular asdf executables")
     v.version.clone()
 }

@@ -107,10 +107,6 @@ priv fn inventory(r: Resolved, filtered: bool) -> Vec<InstalledTool> needs { std
 // silently reuse the same slot. The label describes the input archive,
 // not the integrity of an existing, potentially user-modified installation.
 priv fn verify_record(v: Version, dirs: Roots) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
-    if !absent("${v.install_path}/$ASDF_RECEIPT") {
-        verify_asdf_record(dirs, v) ?? fail std.sys.io(.Denied, "invalid asdf installation identity or incompatible lock")
-        return
-    }
     let path = "${v.install_path}/.miseblood.toml"
     if absent(path) {
         if v.graph_pin && v.backend.starts_with("pipx:") &&
