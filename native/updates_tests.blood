@@ -1,5 +1,53 @@
 namespace mbl
 
+priv fn check_request(p: Project, o: UpdateOptions, v: mbl.tools.Version,
+    original: mbl.tools.Catalog, mut report: Report)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc }
+    fails { Problem, std.sys.IoError } {
+    let .Some(query) = prepare_update(p, o, v, mut report)? else { return }
+    finish_update(o, query, original, mut report)?
+}
+
+test "public release jobs coalesce aliases and retain distinct publication policies" {
+    let report = Report {}
+    let .Some(tool) = mbl.registry.feed("aqua:astral-sh/uv") else { assert false }
+    queue_feed(mut report, tool, "uv", std.i64.MAX, true)?
+    queue_feed(mut report, tool, "uv", std.i64.MAX, true)?
+    let cutoff = release_cutoff("2026-03-14", 0)?
+    queue_feed(mut report, tool, "aqua:astral-sh/uv", cutoff, false)?
+    assert report.pending.len() == 1
+    let .Some(job) = report.pending.lookup("uv") else { assert false }
+    assert job.filters.len() == 2
+    let ok = std.sys.Output { status: .Code { code: 0 }, stdout: "$TEST_RELEASES\n200", stderr: "" }
+    accept_feed(mut report, job, ok)
+    assert (report.feeds.lookup("uv") ?? []).len() == 6
+    assert (report.feeds.lookup("aqua:astral-sh/uv") ?? []).len() == 3
+    assert report.failed.is_empty()
+}
+
+test "failed release jobs do not overwrite successful siblings" {
+    let report = Report {}
+    for name in ["node", "go"] {
+        let .Some(tool) = mbl.registry.feed(name) else { assert false }
+        queue_feed(mut report, tool, name, std.i64.MAX, false)?
+    }
+    let .Some(first) = report.pending.lookup("go") else { assert false }
+    let .Some(second) = report.pending.lookup("node") else { assert false }
+    let output = std.sys.Output { status: .Code { code: 0 }, stdout: "$TEST_RELEASES\n200", stderr: "" }
+    accept_feed(mut report, first, output)
+    output.status = .Code { code: 22 }
+    accept_feed(mut report, second, output)
+    assert report.failed.contains("node") && !report.failed.contains("go")
+    assert (report.feeds.lookup("node") ?? []).is_empty()
+    assert (report.feeds.lookup("go") ?? []).len() > 0
+    output.status = .Code { code: 0 }
+    output.timed_out = true
+    assert (try version_response(output)).is_err()
+    output.timed_out = false
+    output.stdout = "$TEST_RELEASES\n302"
+    assert (try version_response(output)).is_err()
+}
+
 test "update requests preserve precision and avoid changing channels" {
     assert update_bump("24", "26.18.1")? == .Some("26")
     assert update_bump("24.11", "26.18.1")? == .Some("26.18")

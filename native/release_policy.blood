@@ -43,6 +43,9 @@ priv fn release_policy(p: Project, name: str, offline: bool, default_age: str = 
                         "minimum_release_age" => tool_age = value.get_str(e.key) ?? fail invalid("invalid release age")
                         "bump" => policy.bump = value.get_bool(e.key) ?? fail invalid("invalid bump setting")
                         "prerelease" => policy.prerelease = value.get_bool(e.key) ?? fail invalid("invalid prerelease setting")
+                        "auto_update" => {
+                            if !(e.value is .Bool(_) || e.value is .Str(_)) { fail invalid("invalid auto_update setting") }
+                        }
                         "version" | "prefix" | "os" => {}
                         _ => policy.mirror = false
                     }

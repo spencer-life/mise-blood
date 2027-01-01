@@ -197,6 +197,7 @@ Use --offline to avoid remote access and plugin execution.
 outdated [TOOL ...] [--json] [--bump] [--installed] [--inactive]
 Compare requests to eligible releases. --installed uses only versions on disk.
 --bump checks newer ranges. --global ignores the project.
+Set --jobs N to limit concurrent public lookups. The maximum is 16.
 """
         "upgrade" | "up" => """
 upgrade [TOOL ...] [--dry-run] [--bump] [--pin] [--no-prune | --prune]
@@ -204,6 +205,7 @@ Install eligible releases. --bump updates version selectors in mise.toml.
 Use --global for the independently approved user configuration.
 Preview with --dry-run --json. --dry-run-code exits 1 for pending installs.
 --installed uses only local versions. --no-prune keeps the old installation.
+Set --jobs N to limit concurrent public lookups. The maximum is 16.
 """
         "cache" => """
 cache [path|dir] [--json]

@@ -97,6 +97,10 @@ class Apply(unittest.TestCase):
             ('"24"', "26"),
             ('"24.15"', "26.18"),
             ('"24.15.1"', "26.18.1"),
+            (
+                '{version="24",auto_update="7d"}',
+                {"version": "26", "auto_update": "7d"},
+            ),
             ('{prefix="24", os=["linux"]}', {"prefix": "26", "os": ["linux"]}),
             (
                 '{version="24",minimum_release_age="0s",bump=true}',

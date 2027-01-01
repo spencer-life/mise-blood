@@ -36,9 +36,8 @@ priv fn version_command(tool: mbl.registry.Tool) -> std.sys.Command fails { Prob
     cmd
 }
 
-priv fn version_document(tool: mbl.registry.Tool) -> str
-    needs { std.sys.Process, std.sys.Fs } fails { Problem, std.sys.IoError } {
-    let cmd = version_command(tool)?
+priv fn check_version_client(cmd: std.sys.Command)
+    needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     for path in ["/usr", "/usr/bin", cmd.program.clone()] {
         let info = std.sys.Fs.lstat(path)?
         if (info.mode & 0o022) != 0 || (std.sys.Fs.resolve(path) ?? "") != path ||
@@ -46,11 +45,22 @@ priv fn version_document(tool: mbl.registry.Tool) -> str
             fail invalid("untrusted system curl installation")
         }
     }
-    let result = std.sys.Process.run(cmd) ?? fail invalid("cannot read the public mise versions host")
+}
+
+priv fn version_response(result: std.sys.Output) -> str fails { Problem } {
+    if !(result.status is .Code { code: 0 }) { fail invalid("cannot read the public mise versions host") }
     if result.timed_out || result.stdout.len() > 2097156 || !result.stdout.ends_with("\n200") {
         fail invalid("invalid version host response")
     }
     result.stdout[0..result.stdout.len() - 4].clone()
+}
+
+priv fn version_document(tool: mbl.registry.Tool) -> str
+    needs { std.sys.Process, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let cmd = version_command(tool)?
+    check_version_client(cmd)?
+    let result = std.sys.Process.run(cmd) ?? fail invalid("cannot read the public mise versions host")
+    version_response(result)?
 }
 
 // Version labels are data, never path fragments, terminal escapes or arguments.

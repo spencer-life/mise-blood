@@ -86,7 +86,7 @@ priv fn upgrade_key(doc: toml.Value, name: str, previous: str, next: str) -> tom
             continue
         }
         let .Table(options) = entry.value else { fail invalid("expected one request for $name") }
-        let allowed: Vec<str> = ["version", "prefix", "os", "bump", "minimum_release_age", "prerelease"]
+        let allowed: Vec<str> = ["version", "prefix", "os", "bump", "minimum_release_age", "prerelease", "auto_update"]
         for option in options {
             if !allowed.contains(option.key) { fail unsupported("upgrade with $name.${option.key}") }
         }

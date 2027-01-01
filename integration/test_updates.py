@@ -256,3 +256,20 @@ class UpdateCompatibility(unittest.TestCase):
         self.c.config.write_text('[tools]\nnode="latest"\n')
         result = self.c.invoke(self.c.blood, "upgrade", "-n", "-J")
         self.assertEqual(json.loads(result.stdout)["unchecked_count"], 1)
+
+    def test_lookup_concurrency_does_not_change_scope_or_consume_preview_flags(self):
+        text = '[tools]\nnode={version="24",auto_update="7d"}\n'
+        self.c.config.write_text(text)
+        args = ("outdated", "-b", "-J", "--installed")
+        expected = self.c.invoke(self.c.blood, *args)
+        self.assertEqual(json.loads(expected.stdout)["node"]["latest"], "26.18.1")
+        for jobs in (("-j", "1"), ("--jobs", "2"), ("-j4",), ("--jobs=16",)):
+            result = self.c.invoke(self.c.blood, *args, *jobs)
+            self.assertEqual((result.returncode, result.stdout), (0, expected.stdout))
+        self.c.assert_refused("up", "-b", "--jobs", "--dry-run", "node")
+        self.c.assert_refused("up", "-b", "-j--dry-run", "node")
+        self.assertEqual(self.c.config.read_text(), text)
+        self.c.config.write_text(text.replace('"7d"', "3"))
+        result = self.c.invoke(self.c.blood, *args)
+        self.assertEqual(json.loads(result.stdout), {})
+        self.assertIn("auto_update", result.stderr)

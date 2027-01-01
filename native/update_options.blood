@@ -4,6 +4,7 @@ priv struct UpdateOptions {
     upgrade: bool = false,
     apply: bool = false,
     quiet: bool = false,
+    jobs: u64 = 8,
     dry_code: bool = false,
     bump: bool = false,
     pin: bool = false,
@@ -65,7 +66,7 @@ priv fn update_options(p: Project, cli: Cli) -> Option<UpdateOptions>
     needs { std.sys.Env } fails { Problem } {
     let o = UpdateOptions {
         upgrade: cli.verb != "outdated", offline: cli.offline, quiet: cli.quiet || cli.silent,
-        global: cli.global_only, local: cli.local_only,
+        global: cli.global_only, local: cli.local_only, jobs: cli.jobs,
     }
     let dry = cli.dry
     let pin = false
@@ -75,6 +76,9 @@ priv fn update_options(p: Project, cli: Cli) -> Option<UpdateOptions>
         let arg = cli.rest[i]
         match arg {
             "--offline" => o.offline = true
+            "-j" | "--jobs" => o.jobs = numeric(option_value(cli.rest, mut i)?)?
+            _ if arg.starts_with("--jobs=") => o.jobs = numeric(arg[7..].clone())?
+            _ if arg.starts_with("-j") && arg.len() > 2 => o.jobs = numeric(arg[2..].clone())?
             "-q" | "--quiet" | "-S" | "--silent" if o.upgrade => o.quiet = true
             "-y" | "--yes" if o.upgrade => {}
             "--installed" => o.installed = true
