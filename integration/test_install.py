@@ -424,6 +424,29 @@ class Install(unittest.TestCase):
         self.assertFalse(self.config.exists())
         self.invoke("install", "deno@2")
 
+    def test_interrupted_locked_releases_cannot_be_reused_after_state_migration(self):
+        state = self.f.root / "state/incomplete-installs"
+        state.mkdir(parents=True)
+        (state / ".migrated").touch()
+        for backend in ("github", "aqua"):
+            name = f"{backend}:acme/example"
+            self.release(
+                PROGRAM,
+                tool=name,
+                url="https://github.com/acme/example/releases/download/1.2.3/example",
+            )
+            self.install()
+            for filename in ("incomplete", "postinstall-token"):
+                marker = (
+                    self.f.root / "cache" / f"{backend}-acme-example/1.2.3" / filename
+                )
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text("busy")
+                self.assertIn("incomplete", self.install(1).stderr)
+                self.assertEqual(marker.read_text(), "busy")
+                marker.unlink()
+            self.install()
+
     def test_recorded_github_attestation_never_relaxes_a_reverification_policy(self):
         self.release(
             PROGRAM,
@@ -478,6 +501,15 @@ class Install(unittest.TestCase):
             self.f.env["MISE_DISABLE_TOOLS"] = disabled
             self.invoke("which", "node", status=1)
             self.assertEqual(self.invoke("bin-paths", "--json").stdout.strip(), "[]")
+
+    def test_legacy_and_current_node_mirror_settings_have_the_same_policy(self):
+        self.release(tar([(NODE, PROGRAM)]))
+        for key in ("NODE_BUILD_MIRROR_URL", "MISE_NODE_MIRROR_URL"):
+            self.f.env[key] = "https://mirror.invalid"
+            self.assertIn(key, self.install(1).stderr)
+            self.assertFalse(self.installs.exists())
+            self.f.env.pop(key)
+        self.install()
 
     def test_checksum_is_required_before_extraction_or_execution(self):
         self.release(tar([(NODE, PROGRAM)]))

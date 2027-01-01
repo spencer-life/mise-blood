@@ -64,7 +64,7 @@ priv fn check_download_policy(p: Project) needs { std.sys.Env } fails { Problem 
     for (key, _) in std.sys.Env.vars() {
         if key == "MISE_VERIFY_INSTALLS" { continue } // Parsed before selection in install_options.
         for override in ["MISE_OS", "MISE_ARCH", "MISE_LIBC", "MISE_PLATFORM", "MISE_LOCKED_SCOPES",
-            "BUN_INSTALL_MIRROR", "BUN_DOWNLOAD_MIRROR", "BUN_INSTALL_URL",
+            "NODE_BUILD_MIRROR_URL", "BUN_INSTALL_MIRROR", "BUN_DOWNLOAD_MIRROR", "BUN_INSTALL_URL",
             "DENO_INSTALL_MIRROR", "DENO_DOWNLOAD_MIRROR", "DENO_INSTALL_URL",
             "MISE_GPG_VERIFY", "MISE_ALL_COMPILE", "MISE_TRUST_LOCKFILES", "MISE_PROVENANCE_API_FAILURES_FATAL"] {
             if key == override { fail unsupported("install with $key") }

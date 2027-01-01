@@ -563,7 +563,7 @@ pub fn resolve(c: Catalog, use_environment: bool = true) -> Resolved needs { std
             if v.installed && !v.linked && v.version != "system" && !spec.starts_with("path:") {
                 // Install and use must check both generations of markers,
                 // including a pending postinstall after the state migration.
-                if c.installing && v.backend == "core:$key" && !v.graph_pin && !clean_slot(dirs, folder(key), v.version) {
+                if c.installing && !v.graph_pin && !clean_slot(dirs, folder(key), v.version) {
                     fail std.sys.io(.Denied, "incomplete installation for $key@${v.version}")
                 }
                 verify_record(v)?
