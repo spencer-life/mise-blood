@@ -2,17 +2,18 @@ namespace mbl
 
 test "dynamic shell arguments, inference and PID checks" {
     provide { std.sys.Env.Test } {
-        assert (try shell_choice(Cli { verb: "activate" })).is_err()
+        assert (try shell_options(Cli { verb: "activate" })).is_err()
         std.sys.Env.Test.set("SHELL", "/bin/zsh")
-        assert shell_choice(Cli { verb: "hook-env" })? == "zsh"
-        assert shell_choice(Cli { verb: "activate", rest: ["bash"] })? == "bash"
-        assert shell_choice(Cli { verb: "hook-env", rest: ["--shell=bash", "--force"] })? == "bash"
-        assert shell_choice(Cli { verb: "hook-env", rest: ["-s", "zsh", "--shell-pid", "912"] })? == "zsh"
+        assert shell_options(Cli { verb: "hook-env" })?.name == "zsh"
+        assert shell_options(Cli { verb: "activate", rest: ["bash"] })?.name == "bash"
+        assert shell_options(Cli { verb: "hook-env", rest: ["--shell=bash", "--force"] })?.name == "bash"
+        assert shell_options(Cli { verb: "hook-env", rest: ["-s", "zsh", "--shell-pid", "912"] })?.name == "zsh"
         let invalid: Vec<Vec<str>> = [
             ["--shell"], ["--shell="], ["--shell", ""], ["-s", "bash", "-s", "zsh"],
-            ["--shell-pid", "-1"], ["--shell-pid", "0"], ["fish"], ["--install"],
+            ["--shell-pid", "-1"], ["--shell-pid", "0"], ["--shell-pid=4294967296"],
+            ["--reason=typo"], ["--reason"], ["--no-hook-env"], ["fish"], ["--install"],
         ]
-        for args in invalid { assert (try shell_choice(Cli { verb: "hook-env", rest: args.clone() })).is_err() }
+        for args in invalid { assert (try shell_options(Cli { verb: "hook-env", rest: args.clone() })).is_err() }
     }
 }
 

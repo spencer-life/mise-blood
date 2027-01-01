@@ -728,6 +728,72 @@ line ☂ @KEY@ @SHELL@"""
                 )
                 self.assertEqual(result.stderr, "")
 
+    def test_manual_refresh_mode_matches_upstream_without_prompt_side_effects(self):
+        (self.project / "mise.toml").write_text('[env]\nLABEL="installed"\n')
+        for shell in self.dynamic_shells():
+            for binary in (self.reference, self.blood):
+                with self.subTest(shell=shell, binary=binary):
+                    result = self.session(
+                        shell,
+                        self.env | {"SHELL": SHELLS[shell][0]},
+                        r"""
+                        setup=$("$1" activate --no-hook-env -q -s "$2")
+                        eval "$setup"
+                        [[ -z "${LABEL+x}" ]]
+                        if [[ "$2" == bash ]]; then
+                            [[ -z "${PROMPT_COMMAND+x}" ]]
+                        else
+                            [[ -z "${precmd_functions+x}${chpwd_functions+x}" ]]
+                        fi
+                        refresh=$("$1" hook-env --force --shell="$2" \
+                            --reason precmd --shell-pid $$)
+                        eval "$refresh"
+                        printf '%s\n' "$LABEL"
+                        cd "$3"
+                        printf '%s\n' "$LABEL"
+                        eval "$("$1" hook-env --reason=chpwd --shell-pid=$$)"
+                        printf '%s\n' "${LABEL-removed}"
+                        eval "$("$1" deactivate)"
+                        """,
+                        binary,
+                        shell,
+                        self.root,
+                    )
+                    self.assertEqual(
+                        result.stdout.splitlines(),
+                        ["installed", "installed", "removed"],
+                    )
+
+    def test_activation_uses_current_shell_and_respects_manual_mode(self):
+        (self.project / "mise.toml").write_text('[env]\nLABEL="project"\n')
+        for shell in self.dynamic_shells():
+            other = "bash" if shell == "zsh" else "zsh"
+            result = self.session(
+                shell,
+                self.env | {"SHELL": f"/bin/{other}", "MISEBLOOD_SHELL": shell},
+                r"""
+                setup=$("$1" activate --no-hook-env)
+                eval "$setup"
+                eval "$setup"
+                [[ -z "${LABEL+x}" && "$__MISEBLOOD_SHELL" == "$2" ]]
+                unset MISEBLOOD_SHELL
+                if eval "$("$1" activate "$2")"; then exit 3; fi
+                eval "$(miseblood hook-env --reason=precmd)"
+                printf '%s\n' "$LABEL"
+                miseblood deactivate
+                [[ -z "${LABEL+x}${__MBL_ACTIVE+x}${__MISEBLOOD_SHELL+x}" ]]
+                """,
+                self.blood,
+                shell,
+            )
+            self.assertEqual(result.stdout, "project\n")
+            self.assertIn("deactivate", result.stderr)
+            env = self.env | {"SHELL": SHELLS[shell][0]}
+            self.assertEqual(
+                self.invoke([self.blood, "activate", "--shims"], env).stdout,
+                self.invoke([self.blood, "activate", shell, "--shims"], env).stdout,
+            )
+
     def test_static_shims_and_dynamic_hooks_do_not_overlap(self):
         (self.project / "mise.toml").write_text('[env]\nLABEL="base"\n')
         for shell in self.dynamic_shells():
@@ -792,7 +858,7 @@ line ☂ @KEY@ @SHELL@"""
     def test_unsupported_forms_and_unsafe_paths_emit_nothing(self):
         for args in (
             ["activate", "fish"],
-            ["activate", "zsh", "--no-hook-env"],
+            ["activate", "zsh", "--no-hook"],
             ["activate", "fish", "--shims"],
             ["activate", "bash", "--shims", "--status"],
             ["deactivate", "fish"],

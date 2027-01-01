@@ -2,36 +2,52 @@ namespace mbl
 
 // A shell session is opt-in. The hook only reads files and installed tools;
 // it never starts a project command or spawns another copy of Rust mise.
-priv fn shell_choice(cli: Cli) -> str needs { std.sys.Env } fails { Problem } {
-    let name = ""
-    if cli.verb == "hook-env" {
-        let i: u64 = 0
-        while i < cli.rest.len() {
-            let flag = cli.rest[i]
-            if (flag == "-s" || flag == "--shell") && name.is_empty() {
-                name = option_value(cli.rest, mut i)?
-                if name.is_empty() { fail invalid("empty shell name") }
-            } else if flag.starts_with("--shell=") && name.is_empty() {
-                name = flag[8..].clone()
-                if name.is_empty() { fail invalid("empty shell name") }
-            } else if flag == "--shell-pid" {
-                if numeric(option_value(cli.rest, mut i)?)? == 0 { fail invalid("invalid shell PID") }
-            } else if flag != "--_snapshot" && flag != "--quiet" && flag != "-q" && flag != "-f" && flag != "--force" {
-                fail invalid("expected hook-env -s bash|zsh")
-            }
-            i += 1
-        }
-    } else {
-        if cli.rest.len() > 1 { fail invalid("expected ${cli.verb} bash|zsh") }
-        name = cli.rest.get_cloned(0) ?? ""
-        if !cli.rest.is_empty() && name.is_empty() { fail invalid("empty shell name") }
+priv struct ShellOptions {
+    name: str = "",
+    manual: bool = false,
+    quiet: bool = false,
+}
+
+priv fn shell_options(cli: Cli) -> ShellOptions needs { std.sys.Env } fails { Problem } {
+    let opts = ShellOptions { quiet: cli.quiet || cli.silent }
+    let activate = cli.verb == "activate"
+    let i: u64 = 0
+    while i < cli.rest.len() {
+        let flag = cli.rest[i]
+        if flag == "-q" || flag == "--quiet" || flag == "--silent" {
+            opts.quiet = true
+        } else if activate && flag == "--no-hook-env" {
+            opts.manual = true
+        } else if activate && flag == "--shims" {
+            // Static activation is dispatched separately.
+        } else if !activate && (flag == "--shell-pid" || flag.starts_with("--shell-pid=")) {
+            let value = if flag == "--shell-pid" { option_value(cli.rest, mut i)? } else { flag[12..].clone() }
+            let pid = numeric(value)?
+            if pid == 0 || pid > 4294967295 { fail invalid("invalid shell PID") }
+        } else if !activate && (flag == "--reason" || flag.starts_with("--reason=")) {
+            let value = if flag == "--reason" { option_value(cli.rest, mut i)? } else { flag[9..].clone() }
+            if value != "chpwd" && value != "precmd" { fail invalid("invalid hook reason") }
+        } else if !activate && (flag == "--_snapshot" || flag == "-f" || flag == "--force" ||
+            flag == "--no-config" || flag == "--no-env") {
+            // The ordinary CLI has already consumed the discovery flags.
+        } else if opts.name.is_empty() {
+            opts.name = if flag == "-s" || flag == "--shell" { option_value(cli.rest, mut i)? }
+                else if flag.starts_with("--shell=") { flag[8..].clone() }
+                else if activate && !flag.starts_with("-") { flag.clone() }
+                else { fail invalid("expected a Bash or Zsh shell") }
+            if opts.name.is_empty() { fail invalid("empty shell name") }
+        } else { fail invalid("unexpected shell option") }
+        i += 1
     }
-    if name.is_empty() {
-        let current = std.sys.Env.var("SHELL") ?? ""
-        name = std.path.file_name(current) ?? ""
+    if opts.name.is_empty() {
+        // The activated shell can differ from the user's login shell.
+        let current = std.sys.Env.var_non_empty("__MISEBLOOD_SHELL") ??
+            std.sys.Env.var_non_empty("MISEBLOOD_SHELL") ?? std.sys.Env.var_non_empty("MISE_SHELL") ??
+            std.sys.Env.var("SHELL") ?? ""
+        opts.name = std.path.file_name(current) ?? ""
     }
-    if name != "bash" && name != "zsh" { fail invalid("expected a Bash or Zsh shell") }
-    name
+    if opts.name != "bash" && opts.name != "zsh" { fail invalid("expected a Bash or Zsh shell") }
+    opts
 }
 
 priv fn shell_key(key: str) -> bool {
@@ -120,7 +136,8 @@ priv fn shell_path() -> str needs { std.sys.Env } fails { Problem } {
 }
 
 priv fn dynamic_shell(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Problem, std.sys.IoError } {
-    let shell = shell_choice(cli)?
+    let opts = shell_options(cli)?
+    let shell = opts.name
     let path = shell_path()?
     let exe = std.sys.Fs.read_link("/proc/self/exe")?
     if !mbl.shell.safe_path(exe) || exe.ends_with(" (deleted)") { fail invalid("invalid shell hook binary") }
@@ -135,7 +152,7 @@ priv fn dynamic_shell(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.S
         if cli.dir != "." || cli.no_config || cli.no_env || cli.global_only || cli.local_only {
             fail invalid("shell activation requires the current directory and ordinary discovery")
         }
-        output(prompt_script(shell, absolute))?
+        output(prompt_script(shell, absolute, opts.manual, opts.quiet))?
     } else {
         let delta = shell_delta(cli, path, shell_project(cli)?)?
         if cli.rest.contains("--_snapshot") {

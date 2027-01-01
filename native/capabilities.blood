@@ -31,7 +31,7 @@ priv fn command_name(word: str) -> str {
     match word {
         "backend" | "backend-list" | "b" => "backends"
         "cfg" | "toml" => "config"
-        "completions" => "completion"
+        "complete" | "completions" => "completion"
         "dr" => "doctor"
         "e" => "env"
         "i" => "install"

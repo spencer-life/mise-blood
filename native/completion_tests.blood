@@ -2,7 +2,7 @@ namespace mbl
 
 test "shell completion parses flags and contexts without reading config for static requests" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.os.Libc } {
-        assert candidates("miseblood comp", true, false) == ["completion", "completions"]
+        assert candidates("miseblood comp", true, false) == ["complete", "completion", "completions"]
         assert candidates("miseblood --no-config task v", false, false) == ["validate"]
         assert candidates("miseblood r --dry", false, false) == ["--dry-run"]
         assert candidates("miseblood -C '/a b' run --output ", false, false) == ["interleave", "silent"]

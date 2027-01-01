@@ -69,10 +69,10 @@ priv const PROMPT: str = r#"if ! { @GUARD@; }; then
     builtin printf '%s\n' 'miseblood: expected Bash 5.1+ or Zsh' >&2
     builtin false
 elif [[ "${__MBL_ACTIVE-}" == 'v1-@SHELL@' ]] && builtin typeset -f __miseblood_hook >/dev/null 2>&1; then
-    if builtin test "${__MBL_BINDING-}" = "$(builtin printf '%q ' @EXE@)"; then
-        \__miseblood_hook
+    if builtin test "${__MBL_BINDING-}" = "$(builtin printf '%q ' @EXE@)@MODE@"; then
+        @REFRESH@
     else
-        builtin printf '%s\n' 'miseblood: deactivate before changing the shell binary or profile' >&2
+        builtin printf '%s\n' 'miseblood: deactivate before changing the shell binary, profile or activation mode' >&2
         builtin false
     fi
 elif [[ -n "${__MISEBLOOD_SHIMS_BEFORE+x}${__MISEBLOOD_SHIMS_AFTER+x}" ]] ||
@@ -93,7 +93,7 @@ function __miseblood_init {
     done
 @REGISTER@
     builtin typeset -g __MBL_ACTIVE=v1-@SHELL@ __MBL_BINDING
-    __MBL_BINDING="$(builtin printf '%q ' @EXE@)"
+    __MBL_BINDING="$(builtin printf '%q ' @EXE@)@MODE@"
     if ! builtin typeset -p -- __MISEBLOOD_SHELL >/dev/null 2>&1; then
         builtin typeset -gx __MISEBLOOD_SHELL=@SHELL@
         builtin typeset -g __MBL_MARKER_OWNED=1
@@ -137,7 +137,7 @@ function __miseblood_init {
         builtin unset -v __MBL_ACTIVE __MBL_BINDING
         builtin unset -f __miseblood_hook __miseblood_remove
     }
-    \__miseblood_hook
+    @REFRESH@
 }
 if [[ -n "${BASH_VERSION-}" ]]; then builtin export -nf __miseblood_init; fi
 if \__miseblood_init; then
@@ -149,15 +149,20 @@ fi
 fi
 "#
 
-priv fn prompt_script(shell: str, executable: str) -> str {
+priv fn prompt_script(shell: str, executable: str, manual: bool = false, quiet: bool = false) -> str {
     let bash = shell == "bash"
+    let mode = if manual { "manual" } else { "auto" }
+    if quiet { mode.push("-quiet") }
     PROMPT.replace("@SESSION@", session_script(SESSION_REGISTER, bash))
         .replace("@SESSION_REMOVE@", session_script(SESSION_REMOVE, bash))
         .replace("@GUARD@", shell_guard(shell)).replace("@SHELL@", shell)
         .replace("@RESTORE@", if bash { "builtin declare -F __miseblood_restore >/dev/null" }
             else { r"(( $+functions[__miseblood_restore] ))" })
-        .replace("@REGISTER@", if bash { BASH_REGISTER } else { ZSH_REGISTER })
-        .replace("@REMOVE@", if bash { BASH_REMOVE } else { ZSH_REMOVE })
+        .replace("@REGISTER@", if manual { "" } else if bash { BASH_REGISTER } else { ZSH_REGISTER })
+        .replace("@REMOVE@", if manual { "" } else if bash { BASH_REMOVE } else { ZSH_REMOVE })
+        .replace("@REFRESH@", if manual { ":" } else { r"\__miseblood_hook" })
+        .replace("@MODE@", mode)
+        .replace("hook-env -s", if quiet { "hook-env --quiet -s" } else { "hook-env -s" })
         .replace("@LOCAL@", shell_local(shell))
         .replace("@STATUS@", if bash { r"$__mb_previous" } else { "0" })
         .replace("@EXE@", executable)

@@ -196,6 +196,7 @@ class ShellCompletion(unittest.TestCase):
         for shell in SHELLS:
             code = self.call("completion", shell)
             self.assertEqual(self.call("completions", shell), code)
+            self.assertEqual(self.call("complete", shell), code)
             self.assertIn(str(self.blood), code)
             self.assertNotIn("source ", code)
             self.assertNotIn("eval ", code)
@@ -314,6 +315,10 @@ class ShellCompletion(unittest.TestCase):
             ("run -o si", "silent"),
             ("hook-env --shell z", "zsh"),
             ("completion ba", "bash"),
+            ("complete --no-config z", "zsh"),
+            ("activate --no-", "--no-hook-env"),
+            ("activate --shell b", "bash"),
+            ("hook-env --reason ch", "chpwd"),
             ("activate --s", "--shims"),
             ("shell --u", "--unset"),
             ("sh --a", "--all"),

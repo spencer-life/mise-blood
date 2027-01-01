@@ -224,13 +224,15 @@ replaced or pruned. Run activate bash --shims or activate zsh --shims
 to print the PATH setup.
 """
         "activate" => """
-activate bash|zsh [--shims]
+activate [bash|zsh] [--shims | --no-hook-env] [--quiet]
 Print prompt integration for a shell. Inspect the output before evaluating
 it. --shims adds an existing shims directory without a prompt hook.
+--no-hook-env loads the command wrapper but leaves refreshes to you.
+Call hook-env to print one refresh, then evaluate its output.
 """
         "deactivate" => "deactivate [bash|zsh]\nPrint shell commands to restore the prior environment.\n"
         "hook-env" => "hook-env --shell bash|zsh\nPrint one environment refresh for the active shell.\n"
-        "completion" | "completions" => """
+        "complete" | "completion" | "completions" => """
 completion bash|zsh [--no-config]
 Print completion code for miseblood. --no-config disables task discovery.
 Initialize Zsh completion with compinit before loading the Zsh version.

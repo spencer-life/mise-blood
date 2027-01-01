@@ -60,14 +60,15 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
     }
     if cli.plan_json { return show_task_plan(mut cli)? }
     if cli.verb == "trust" || cli.verb == "untrust" { return grant_command(cli)? }
-    if cli.verb == "completion" || cli.verb == "completions" { return completion_script(cli)? }
+    if cli.verb == "completion" || cli.verb == "complete" || cli.verb == "completions" { return completion_script(cli)? }
     if cli.verb == "deactivate" {
         if cli.rest.is_empty() { return mbl.shell.deactivation()? }
         return mbl.shell.run(args_for(cli))?
     }
     if cli.verb == "activate" && cli.rest.contains("--shims") {
         check_policy(Project { cwd: "", config_dir: "" })?
-        return mbl.shell.run(args_for(cli))?
+        let opts = shell_options(cli)?
+        return mbl.shell.run(["activate", opts.name.clone(), "--shims"])?
     }
     if cli.verb == "activate" || cli.verb == "hook-env" { return dynamic_shell(cli)? }
     if cli.verb == "shell" || cli.verb == "sh" { return select_shell_tools(cli)? }
