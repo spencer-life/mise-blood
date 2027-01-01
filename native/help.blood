@@ -424,6 +424,8 @@ Call hook-env to print one refresh, then evaluate its output.
         "deactivate" => "deactivate [bash|fish|zsh]\nPrint shell commands to restore the prior environment.\n"
         "hook-env" => "hook-env --shell bash|fish|zsh [--status] [--quiet]\nPrint one environment refresh for the active shell.\n"
         "bootstrap" | "bs" => """
+bootstrap [--only PARTS | --skip PARTS] [--dry-run | --yes]
+bootstrap status [--json] [--missing | --last-applied]
 bootstrap plan [--json] [--detailed-exitcode] [--unprivileged]
 bootstrap files status [--json] [--missing]
 bootstrap files apply [--dry-run | --yes]

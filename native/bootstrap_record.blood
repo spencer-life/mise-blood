@@ -1,0 +1,101 @@
+namespace mbl
+
+@derive(std.Json, Copy)
+priv struct BootstrapCounts {
+    changed: u64 = 0,
+    unchanged: u64 = 0,
+    unknown: u64 = 0,
+}
+
+// Preserve the status API's field names. The fingerprint has an explicit
+// algorithm prefix and is local to miseblood. It grants no trust.
+@derive(std.Json)
+priv struct BootstrapRecord {
+    schema: u64 = 1,
+    mise_version: str = CLI_VERSION,
+    applied_at: str,
+    user: str,
+    mise_env: Vec<str> = [],
+    config_hash: str,
+    @std.Json(omit_empty)
+    only: Vec<str> = [],
+    @std.Json(omit_empty)
+    skip: Vec<str> = [],
+    steps: Map<str, BootstrapCounts> = Map.new(),
+}
+
+priv const BOOTSTRAP_RECORD: str = "last-applied.json"
+
+priv fn bootstrap_read_record() -> Option<BootstrapRecord>
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    let dir = state_dir(["miseblood", "bootstrap"], true, false) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return .None,
+        _ => fail invalid("unsafe bootstrap state directory"),
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let bytes = state_bytes(dir, BOOTSTRAP_RECORD, true, 65536) ?? fail invalid("unsafe bootstrap record")
+    let .Some(data) = bytes else { return .None }
+    let record: BootstrapRecord = std.json.decode_bytes(data) ?? fail invalid("invalid bootstrap record")
+    if record.schema != 1 || (try std.time.parse_rfc3339(record.applied_at)).is_err() ||
+        !record.config_hash.starts_with("sha256:") || record.config_hash.len() != 71 ||
+        !release_label(record.mise_version) || !release_label(record.user) {
+        fail invalid("unsupported bootstrap record")
+    }
+    .Some(record)
+}
+
+priv fn bootstrap_write_record(record: BootstrapRecord)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    let dir = state_dir(["miseblood", "bootstrap"], true, true)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let lock = lock_state(dir, false)?
+    defer std.os.close_quiet(move lock)
+    let _ = state_bytes(dir, BOOTSTRAP_RECORD, true, 65536)?
+    publish_state(dir, BOOTSTRAP_RECORD, std.json.encode(record), 65536, true)?
+}
+
+priv fn bootstrap_record(p: Project, cli: Cli, request: BootstrapRequest, files: Vec<BootstrapFile>) -> BootstrapRecord
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let input = ""
+    for layer in p.files {
+        let data = std.sys.Fs.read_regular_bounded(layer.source, 16 * 1024 * 1024)?
+        input.push("${layer.source}\0${std.enc.hex_str(std.crypto.sha256(data))}\0")
+    }
+    let digest = std.enc.hex_str(std.crypto.sha256(input))
+    let uid = std.os.current_euid() ?? fail invalid("cannot determine bootstrap user")
+    let account = std.sys.Env.var_non_empty("USER") ?? std.sys.Env.var_non_empty("LOGNAME") ?? "$uid"
+    let when = std.time.Timestamp { ns: std.sys.Clock.wall().ns / 1_000_000 * 1_000_000 }
+    let record = BootstrapRecord {
+        applied_at: std.time.format_rfc3339(when), config_hash: "sha256:$digest",
+        user: if release_label(account) { account.clone() } else { "$uid" },
+        only: request.only.clone(), skip: request.skip.clone(),
+    }
+    for name in cli.profile.split(",") { if !name.is_empty() { record.mise_env.push(name.clone()) } }
+    for file in files {
+        let kind = file.resource.id.kind
+        let counts = record.steps.lookup(kind) ?? BootstrapCounts {}
+        match file.resource.action {
+            "noop" => counts.unchanged += 1
+            "unknown" => counts.unknown += 1
+            _ => counts.changed += 1
+        }
+        record.steps.insert(kind.clone(), counts)
+    }
+    record
+}
+
+priv fn bootstrap_last_text(last: Option<BootstrapRecord>) -> str {
+    let .Some(record) = last else { return "Last applied: never\n" }
+    "Last applied: ${std.text.escape_term_hazards(record.applied_at)} by ${record.user} (miseblood ${record.mise_version})\n"
+}
+
+priv fn bootstrap_last(request: BootstrapRequest) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let last = bootstrap_read_record()?
+    if request.json { output("${std.json.encode(last)}\n")? }
+    else if !request.quiet {
+        if last.is_none() { std.sys.Stdio.eprintln("miseblood bootstrap has not been applied on this machine") }
+        else { output(bootstrap_last_text(last))? }
+    }
+    0
+}

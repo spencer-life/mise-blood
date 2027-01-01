@@ -19,6 +19,34 @@ miseblood bootstrap files apply --dry-run
 miseblood bootstrap --dry-run --only files
 ```
 
+## Inspecting a complete local run
+
+```sh
+miseblood bootstrap status --json --missing
+miseblood bootstrap --dry-run
+miseblood bootstrap --dry-run --only files,mise-shell-activate
+miseblood bootstrap status --last-applied --json
+```
+
+`status` combines file state, shell activation and requested tool versions.
+`--missing` exits 1 if any selection needs attention. The preview lists
+planned file and activation edits, missing tools and the presence of a
+`bootstrap` task without running project code. Use `--only` or `--skip`
+with comma-separated parts to narrow a run.
+
+Apply with `--yes` after review. If the selected parts include a missing
+tool, install it separately before applying. If a `bootstrap` task exists,
+use `--skip task` and review the task before invoking `miseblood run bootstrap`.
+These checks happen before file changes. Unsupported parts stop the run.
+
+A successful top-level apply records the time, user, selected environments,
+scope, configuration fingerprint and per-kind file counts. It keeps this
+record under the private state root at `miseblood/bootstrap/last-applied.json`.
+The fingerprint uses SHA-256 with an explicit `sha256:` prefix. Only the
+local private record is consulted. `status --last-applied` also works when
+a project has become unreadable or invalid. Inspection commands and
+dry runs never update the record.
+
 ## Plans and state
 
 The plan groups files and directories by phase and dependency order.

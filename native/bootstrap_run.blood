@@ -1,0 +1,85 @@
+namespace mbl
+
+priv fn bootstrap_section(key: str) -> str fails { Problem } {
+    match key {
+        "files" | "directories" => "files"
+        "mise_shell_activate" => "mise-shell-activate"
+        "users" | "groups" => "accounts"
+        "apt" | "dnf" | "brew" => "packages"
+        "dotfile_groups" => "dotfiles"
+        "linux" => "linux-systemd-units"
+        "plugins" | "packages" | "accounts" | "ssh" | "services" | "firewall" | "compose" | "repos" |
+        "user" | "tools" | "settings" => key.clone()
+        _ => fail unsupported("bootstrap section $key")
+    }
+}
+
+priv fn bootstrap_sections(p: Project, request: BootstrapRequest) fails { Problem } {
+    for part in request.only {
+        if part != "files" && part != "mise-shell-activate" && part != "tools" && part != "task" {
+            fail unsupported("bootstrap part $part")
+        }
+    }
+    for layer in p.files {
+        if layer.doc.get("dotfiles").is_some() && bootstrap_wants(request, "dotfiles") {
+            fail unsupported("bootstrap dotfiles")
+        }
+        let .Some(.Table(entries)) = layer.doc.get("bootstrap") else { continue }
+        for field in entries {
+            let part = bootstrap_section(field.key)?
+            if part != "files" && part != "mise-shell-activate" && bootstrap_wants(request, part) {
+                fail unsupported("bootstrap section ${field.key}")
+            }
+        }
+    }
+}
+
+// A full local run first checks every requested part, including tools and
+// the optional task. Missing tools and executable steps need an explicit
+// standalone command. A preview cannot execute a command from a project.
+priv fn bootstrap_run(p: Project, request: BootstrapRequest, cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.os.Libc, std.sys.Stdio, std.sys.Clock, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    bootstrap_sections(p, request)?
+    let include_files = bootstrap_wants(request, "files")
+    let include_shell = bootstrap_wants(request, "mise-shell-activate")
+    let include_tools = bootstrap_wants(request, "tools")
+    let files: Vec<BootstrapFile> = if include_files { bootstrap_files(p)? } else { [] }
+    let tools: Vec<BootstrapTool> = if include_tools { bootstrap_tools(p)? } else { [] }
+    let task = if bootstrap_wants(request, "task") {
+        let book = task_book(p, cli)?
+        book.tasks.contains(canonical_name(book, "bootstrap"))
+    } else { false }
+    if !request.preview {
+        if !request.yes { fail invalid("preview bootstrap --dry-run, then explicitly approve the selected parts with --yes") }
+        require_trust(p, p.cwd)?
+        if task { fail invalid("review and run the bootstrap task separately with miseblood run bootstrap. Use --skip task here") }
+        if (tools.any { tool => !tool.installed }) {
+            fail invalid("bootstrap requires installed tools. Preview miseblood install --dry-run before installing")
+        }
+        if include_shell {
+            let check = request.clone()
+            check.preview = true
+            check.quiet = true
+            let _ = bootstrap_shell_command(p, check)?
+        }
+    }
+    let record: Option<BootstrapRecord> = if request.preview { .None } else { .Some(bootstrap_record(p, cli, request, files)?) }
+    if include_files { bootstrap_apply_files(p, files, request)? }
+    if include_shell { let _ = bootstrap_shell_command(p, request)? }
+    if request.preview && !request.quiet {
+        if include_tools {
+            std.sys.Stdio.eprintln("miseblood bootstrap: tools")
+            for tool in tools {
+                if tool.installed { continue }
+                let label = std.text.escape_term_hazards("${tool.tool}@${tool.requested_version}")
+                std.sys.Stdio.eprintln("miseblood $label would install")
+            }
+        }
+        if task { std.sys.Stdio.eprintln("miseblood bootstrap: would run the bootstrap task separately") }
+    }
+    if record is .Some(applied) && (try bootstrap_write_record(applied)).is_err() {
+        std.sys.Stdio.eprintln("miseblood: bootstrap succeeded but the private last-applied record could not be written")
+    }
+    0
+}

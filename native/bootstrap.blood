@@ -12,6 +12,7 @@ priv struct BootstrapRequest {
     yes: bool = false,
     quiet: bool = false,
     missing: bool = false,
+    last: bool = false,
     detailed: bool = false,
     unprivileged: bool = false,
 }
@@ -50,6 +51,7 @@ priv fn bootstrap_options(cli: Cli) -> BootstrapRequest fails { Problem } {
             "--yes" | "-y" => request.yes = true
             "--quiet" | "-q" | "--silent" => request.quiet = true
             "--missing" => request.missing = true
+            "--last-applied" => request.last = true
             "--unprivileged" => request.unprivileged = true
             "--detailed-exitcode" => request.detailed = true
             _ if word == "--only" || word == "--skip" || word.starts_with("--only=") || word.starts_with("--skip=") => {
@@ -74,6 +76,9 @@ priv fn bootstrap_options(cli: Cli) -> BootstrapRequest fails { Problem } {
     if (!request.only.is_empty() && !request.skip.is_empty()) ||
         (!words.is_empty() && (!request.only.is_empty() || !request.skip.is_empty())) {
         fail invalid("use --only or --skip with the top-level bootstrap run")
+    }
+    if request.last && (request.action != "status" || !request.part.is_empty() || request.missing) {
+        fail invalid("--last-applied is only available for bootstrap status")
     }
     let applying = request.action == "apply" || request.action == "remove"
     if (request.json && applying) || (request.missing && request.action != "status") ||
@@ -106,10 +111,16 @@ priv fn bootstrap_table(rows: Vec<Vec<str>>) -> str {
 }
 
 priv fn bootstrap_command(cli: Cli) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Clock, mbl.tools.Publish }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.os.Libc, std.sys.Stdio, std.sys.Clock, mbl.tools.Publish }
     fails { Problem, std.sys.IoError } {
     let request = bootstrap_options(cli)?
+    if request.last { return bootstrap_last(request)? }
     let p = bootstrap_project(cli)?
+    if request.part.is_empty() && request.action == "status" {
+        bootstrap_sections(p, request)?
+        return bootstrap_status(p, request)?
+    }
+    if request.part.is_empty() && request.action == "apply" { return bootstrap_run(p, request, cli)? }
     if request.action == "plan" {
         for layer in p.files {
             let .Some(.Table(fields)) = layer.doc.get("bootstrap") else { continue }
@@ -123,12 +134,11 @@ priv fn bootstrap_command(cli: Cli) -> u8
         let files = bootstrap_files(p)?
         return bootstrap_plan_output(bootstrap_plan(files)?, request)?
     }
-    if bootstrap_wants(request, "mise-shell-activate") &&
-        (request.part == "mise-shell-activate" || request.only.len() == 1) {
+    if request.part == "mise-shell-activate" {
         return bootstrap_shell_command(p, request)?
     }
     if request.action == "remove" { fail invalid("remove is only available for managed shell activation blocks") }
-    if bootstrap_wants(request, "files") && (request.part == "files" || request.only.len() == 1) {
+    if request.part == "files" {
         let files = bootstrap_files(p)?
         if request.action == "status" { return bootstrap_files_status(files, request)? }
         bootstrap_apply_files(p, files, request)?
