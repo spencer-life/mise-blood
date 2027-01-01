@@ -1,0 +1,121 @@
+namespace mbl
+
+priv struct Template {
+    source: str,
+    spec: toml.Value,
+}
+
+// Both tables are ordered. Keep template entries first, giving local values
+// priority without turning an environment assignment into duplicate entries.
+priv fn overlay(base: toml.Value, local: toml.Value) -> toml.Value fails { Problem } {
+    let .Table(first) = base else { fail unsupported("non-table task template field") }
+    let .Table(second) = local else { fail unsupported("non-table template override") }
+    let entries: Vec<toml.Entry> = []
+    for field in first {
+        if local.get(field.key).is_none() { entries.push(field.clone()) }
+    }
+    for field in second { entries.push(field.clone()) }
+    .Table(entries)
+}
+
+priv fn inherit_field(field: toml.Entry, child: toml.Value, file: bool) -> Option<toml.Value> fails { Problem } {
+    let key = field.key
+    if key == "extends" { fail unsupported("a task template extending another template") }
+    if key == "run" && file { return .None }
+    // These flags don't propagate from a template in the reference release.
+    match key {
+        "quiet" | "hide" | "raw" | "interactive" | "raw_args" => return .None
+        _ => {}
+    }
+    let .Some(own) = child.get(key) else { return .Some(field.value.clone()) }
+    match key {
+        "tools" | "env" | "vars" => return .Some(overlay(field.value, own)?)
+        "tags" => {
+            let tags = as_list(field.value, "tags")?
+            for tag in as_list(own, "tags")? {
+                if !tags.contains(tag) { tags.push(tag.clone()) }
+            }
+            let result: Vec<toml.Value> = []
+            for tag in tags { result.push(.Str(tag.clone())) }
+            return .Some(.Array(result))
+        }
+        "usage" => {
+            let .Str(prefix) = field.value else { fail unsupported("template usage") }
+            let .Str(usage) = own else { fail unsupported("task usage") }
+            return .Some(.Str("$prefix\n$usage"))
+        }
+        "description" => {
+            if own is .Str(s) && s.is_empty() { return .Some(field.value.clone()) }
+        }
+        "run" | "alias" | "depends" | "depends_post" | "wait_for" | "outputs" | "sources" => {
+            if own is .Array(a) && a.is_empty() { return .Some(field.value.clone()) }
+        }
+        _ => {}
+    }
+    .None
+}
+
+priv fn extended(child: toml.Value, template: toml.Value, script: bool) -> toml.Value fails { Problem } {
+    let .Table(defaults) = template else { fail invalid("expected a task template table") }
+    let .Table(own) = child else { fail invalid("expected a task table") }
+    let file = script || child.get("file").is_some() || template.get("file").is_some()
+    let result: Vec<toml.Entry> = []
+    let used: Set<str> = Set.new()
+    for field in defaults {
+        if inherit_field(field, child, file)? is .Some(value) {
+            result.push(toml.Entry { key: field.key.clone(), value })
+            let _ = used.insert(field.key.clone())
+        }
+    }
+    for field in own {
+        if field.key != "extends" && !used.contains(field.key) { result.push(field.clone()) }
+    }
+    .Table(result)
+}
+
+priv fn apply_templates(mut b: Book, p: Project) fails { Problem } {
+    let names: Vec<str> = []
+    for task in b.tasks.values_view() {
+        if task.spec.get("extends").is_some() { names.push(task.name.clone()) }
+    }
+    if names.is_empty() { return }
+    let templates: Map<str, Template> = Map.new()
+    for layer in p.files {
+        let .Some(table) = layer.doc.get("task_templates") else { continue }
+        let .Table(entries) = table else { fail invalid("expected [task_templates] in ${layer.source}") }
+        for e in entries {
+            templates.insert(e.key.clone(), Template { source: layer.source.clone(), spec: e.value.clone() })
+        }
+    }
+    for name in names {
+        let .Some(task) = b.tasks.get_cloned(name) else { continue }
+        let .Some(base) = task.spec.get_str("extends") else { fail invalid("expected a template name for $name") }
+        let .Some(template) = templates.get_view(base) else { fail invalid("unknown task template $base for $name") }
+        let script = task.file == task.source
+        let doc = extended(task.spec, template.spec, script)?
+        let t = task_spec(name, doc, task.root, task.source, task.global)?
+        t.template_source = template.source.clone()
+        if script {
+            t.file = task.file.clone()
+            t.hidden = task.hidden
+            if !task.usage.is_empty() { t.usage.push(task.usage) }
+        }
+        b.tasks.insert(name.clone(), t)
+    }
+}
+
+test "named task template fills defaults and merges scoped settings" {
+    let parent = parsed("hide=true\nrun='template'\ndepends=['first']\ntags=['a','b']\nenv={A='t',B='t'}", "base")?
+    let own = parsed("extends='base'\ntags=['b','c']\nenv={B='own'}\nrun='local'", "task")?
+    let merged = extended(own, parent, false)?
+    let t = task_spec("test", merged, "/", "/mise.toml", false)?
+    assert t.run == ["local"] && t.depends == ["first"] && !t.hidden
+    assert t.tags == ["a", "b", "c"] && t.blocked.is_empty()
+    let .Some(env) = merged.get_table("env") else {
+        assert false
+        return
+    }
+    assert (env.get_str("A") ?? "") == "t" && (env.get_str("B") ?? "") == "own"
+    let script = extended(parsed("extends='base'", "script")?, parent, true)?
+    assert script.get("run").is_none()
+}

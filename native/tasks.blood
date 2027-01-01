@@ -19,11 +19,14 @@ priv struct Task {
     hidden: bool = false,
     usage: str = "",
     blocked: str = "",
+    template_source: str = "",
 }
 
 priv struct Book {
     tasks: std.SecureMap<str, Task>,
     aliases: std.SecureMap<str, str>,
+    excluded: Vec<str> = [],
+    visited: u64 = 0,
 }
 
 priv fn as_list(value: toml.Value, label: str) -> Vec<str> fails { Problem } {
@@ -65,7 +68,7 @@ priv fn task_spec(name: str, raw: toml.Value, root: str, source: str, global: bo
                 "description" | "hide" | "alias" | "tags" | "depends" | "depends_post" |
                 "wait_for" | "sources" | "outputs" | "run" | "dir" | "env" | "file" |
                 "quiet" | "silent" | "raw" | "interactive" | "shell" | "tools" |
-                "usage" | "raw_args" | "timeout" => {}
+                "usage" | "raw_args" | "timeout" | "vars" => {}
                 _ => t.blocked = "task $name uses ${e.key}"
             }
         }
@@ -122,8 +125,11 @@ priv fn script_task(name: str, path: str, root: str, global: bool) -> Task needs
 priv fn files_at(mut b: Book, path: str, prefix: str, root: str, global: bool, depth: u64) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     if depth > 64 { fail invalid("task directories nested too deeply under $root") }
     for entry in std.sys.Fs.list(path)? {
+        b.visited += 1
+        if b.visited > 100000 { fail invalid("task discovery exceeded 100000 directory entries") }
         if entry.hidden || entry.name.starts_with(".") { continue }
         let child = std.path.join(path, entry.name)
+        if excluded(b, child)? { continue }
         let leaf = entry.name.replace(":", "_")
         if entry.kind is .Dir {
             files_at(mut b, child, "$prefix$leaf:", root, global, depth + 1)?
@@ -141,7 +147,7 @@ priv fn files_at(mut b: Book, path: str, prefix: str, root: str, global: bool, d
 priv fn include_tasks(mut b: Book, root: str, entry: str, global: bool) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     if entry.contains("://") || entry.contains("*") { fail unsupported("task include $entry") }
     let path = std.path.join(root, entry)
-    if !std.sys.Fs.exists(path)? { return }
+    if !std.sys.Fs.exists(path)? || excluded(b, path)? { return }
     let stat = std.sys.Fs.stat(path)?
     if stat.kind is .Dir {
         files_at(mut b, path, "", root, global, 0)?
@@ -152,7 +158,8 @@ priv fn include_tasks(mut b: Book, root: str, entry: str, global: bool) needs { 
     } else { fail unsupported("include file $path") }
 }
 
-priv fn tasks_at(mut b: Book, p: Project, root: str, global: bool) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+priv fn tasks_at(mut b: Book, p: Project, root: str, global: bool) needs { std.sys.Fs, std.sys.Env } fails { Problem, std.sys.IoError } {
+    let boundary = b.excluded.len()
     let includes: Vec<str> = if global { [std.path.join(p.config_dir, "tasks")] } else {
         ["mise-tasks", ".mise-tasks", ".mise/tasks", ".config/mise/tasks", "mise/tasks"]
     }
@@ -163,10 +170,11 @@ priv fn tasks_at(mut b: Book, p: Project, root: str, global: bool) needs { std.s
                 require_trust(p, f.source)?
                 includes = field_list(cfg, "includes")?
             }
-            if cfg.get("excludes").is_some() { fail unsupported("task_config.excludes") }
+            for value in field_list(cfg, "excludes")? { exclude(mut b, f.root, value)? }
         }
     }
     for path in includes { include_tasks(mut b, root, path, global)? }
+    while b.excluded.len() > boundary { let _ = b.excluded.pop() ?? break }
     for f in p.files {
         if f.global != global || (!global && f.root != root) { continue }
         if f.doc.get("tasks") is .Some(tasks) {
@@ -176,12 +184,14 @@ priv fn tasks_at(mut b: Book, p: Project, root: str, global: bool) needs { std.s
     }
 }
 
-priv fn task_book(p: Project, cli: Cli) -> Book needs { std.sys.Fs, std.sys.Random } fails { Problem, std.sys.IoError } {
+priv fn task_book(p: Project, cli: Cli) -> Book needs { std.sys.Fs, std.sys.Random, std.sys.Env } fails { Problem, std.sys.IoError } {
     let b = Book { tasks: std.SecureMap.new()?, aliases: std.SecureMap.new()? }
+    load_exclusions(mut b, p)?
     if !cli.local_only && !(cli.verb == "tasks" && (cli.rest.contains("-l") || cli.rest.contains("--local") || cli.rest.contains("--no-global"))) {
         tasks_at(mut b, p, p.config_dir, true)?
     }
     for root in p.roots { tasks_at(mut b, p, root, false)? }
+    apply_templates(mut b, p)?
     for t in b.tasks.values_view() {
         for alias in t.aliases { b.aliases.insert(alias.clone(), t.name.clone()) }
         if !t.file.is_empty() {

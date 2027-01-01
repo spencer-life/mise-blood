@@ -6,7 +6,7 @@ namespace mbl
 priv fn check_policy(p: Project) needs { std.sys.Env } fails { Problem } {
     let off: Vec<str> = ["0", "false", "off", "no"]
     let controls: Vec<str> = [
-        "MISE_SANDBOX", "MISE_IGNORED_CONFIG_PATHS", "MISE_TASK_DISABLE_PATHS",
+        "MISE_SANDBOX", "MISE_IGNORED_CONFIG_PATHS",
         "MISE_ENABLE_TOOLS", "MISE_DISABLE_BACKENDS", "MISE_ENABLE_BACKENDS",
         "MISE_OVERRIDE_CONFIG_FILE", "MISE_TASK_LOCK_POOLS", "MISE_REDACTIONS",
         "MISE_UNIX_DEFAULT_INLINE_SHELL_ARGS"
@@ -29,7 +29,7 @@ priv fn check_policy(p: Project) needs { std.sys.Env } fails { Problem } {
                 "unix_default_inline_shell_args" | "redactions" =>
                     fail invalid("cannot honor settings.${e.key} natively. Use upstream mise")
                 "task" => {
-                    for name in ["disable_paths", "lock_pools"] {
+                    for name in ["lock_pools"] {
                         if e.value.get(name).is_some() {
                             fail invalid("cannot honor settings.task.$name natively. Use upstream mise")
                         }

@@ -142,7 +142,6 @@ later = { depends = ["explicit"], run = "touch marker" }
             "MISE_SANDBOX_DENY_ENV": "1",
             "MISE_SANDBOX_DENY_NET": "1",
             "MISE_IGNORED_CONFIG_PATHS": str(self.p),
-            "MISE_TASK_DISABLE_PATHS": str(self.p),
             "MISE_ENABLE_TOOLS": "",
             "MISE_ENABLE_BACKENDS": "core",
             "MISE_DISABLE_BACKENDS": "core",
@@ -162,11 +161,62 @@ later = { depends = ["explicit"], run = "touch marker" }
                 )
         for options in (
             "[settings.sandbox]\ndeny_env = true\n",
-            '[settings.task]\ndisable_paths = ["mise-tasks"]\n',
+            "[settings.sandbox]\ndeny_net = true\n",
         ):
             self.config.write_text(options + PROBE)
             self.call("run", "--skip-tools", "probe", status=None)
         self.assertFalse(self.marker.exists())
+
+    def test_exclusions_prevent_file_task_discovery(self):
+        tasks = self.p / "mise-tasks"
+        tasks.mkdir()
+        f = tasks / "hidden"
+        f.write_text("#!/bin/sh\ntouch marker\n")
+        f.chmod(0o700)
+        self.compare("tasks", "--name-only")
+        for path in (tasks, f):
+            output = self.compare(
+                "tasks", "--name-only", MISE_TASK_DISABLE_PATHS=str(path)
+            )
+            self.assertNotIn("hidden", output)
+            self.call("run", "hidden", status=None, MISE_TASK_DISABLE_PATHS=str(path))
+        for rules in (
+            '[settings.task]\ndisable_paths = ["mise-tasks"]\n',
+            '[task_config]\nexcludes = ["mise-tasks/hidden"]\n',
+        ):
+            self.config.write_text(rules + PROBE)
+            self.assertNotIn("hidden", self.compare("tasks", "--name-only"))
+            self.call("run", "hidden", status=None)
+        self.assertFalse(self.marker.exists())
+
+    def test_named_template_merge_and_trust(self):
+        self.config.write_text("""[task_templates.build]
+description = "default"
+tags = ["basic"]
+depends = ["setup"]
+env.A = "template"
+env.B = "template"
+run = 'echo "$A:$B"'
+[tasks]
+setup = "echo setup"
+[tasks.test]
+extends = "build"
+tags = ["custom"]
+env.B = "child"
+""")
+        self.compare("tasks", "validate")
+        self.compare("tasks", "--tag", "basic", "--name-only")
+        self.assertEqual(self.compare("run", "-q", "test"), "setup\ntemplate:child\n")
+        sub = self.p / "sub"
+        sub.mkdir()
+        self.config.write_text('[task_templates.test]\nrun = "touch marker"\n')
+        (sub / "mise.toml").write_text('[tasks.child]\nextends = "test"\n')
+        self.call(
+            "-C", "sub", "run", "child", status=None, MISE_TRUSTED_CONFIG_PATHS=str(sub)
+        )
+        self.assertFalse((sub / "marker").exists())
+        self.config.write_text("")
+        self.call("-C", "sub", "tasks", "validate", status=None)
 
     def test_unsupported_work_is_delegated_once_before_start_only(self):
         self.env["MISE_BLOOD_FALLBACK"] = "/bin/echo"

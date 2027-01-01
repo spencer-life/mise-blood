@@ -47,7 +47,8 @@ priv fn local_install(c: Catalog, args: Vec<str>) -> Option<u8>
         // tool coexist. Unrelated missing tools must not block a named check.
         for spec in specs {
             let (name, _) = split_spec(spec)
-            let requested = Catalog { disabled: c.disabled.clone(), trusted_lock_roots: c.trusted_lock_roots.clone() }
+            let requested = c.clone()
+            requested.requests = Map.new()
             if c.requests.lookup(name) is .Some(req) {
                 if req.versions.is_empty() { return .Some(reject("tool excluded on this platform")) }
                 requested.requests.insert(name.clone(), req)

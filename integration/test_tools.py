@@ -197,6 +197,35 @@ class ToolCompatibility(unittest.TestCase):
         self.env["MISE_TRUSTED_CONFIG_PATHS"] += os.pathsep + str(other)
         self.assertEqual(self.compare("current", "node"), "24.9.0\n")
 
+    def test_locked_tool_override_cannot_execute_an_unbound_version(self):
+        for executable in self.installs.glob("node/*/bin/node"):
+            shutil.copy("/usr/bin/echo", executable.with_name("bench-node"))
+        (self.project / "mise.lock").write_text(
+            'lockfile_version = 3\n[[tools.node]]\nversion = "26.15.0"\n'
+            'backend = "core:node"\nspecifiers = ["26"]\n'
+        )
+        for policy in ("tool_config", "settings", "environment"):
+            with self.subTest(policy=policy):
+                self.env.pop("MISE_LOCKED", None)
+                header = ""
+                if policy == "environment":
+                    self.env["MISE_LOCKED"] = "1"
+                else:
+                    header = f"[{policy}]\nlocked = true\n"
+                self.config.write_text(header + '[tools]\nnode = "26"\n')
+                self.assertEqual(
+                    self.compare("which", "bench-node", "--version"), "26.15.0\n"
+                )
+                self.compare("which", "bench-node", "--tool=node@26.18.1", status=1)
+                self.compare("bin-paths", "node@26.18.1")
+                for version in ("26.18.1", "26.15.0"):
+                    args = ("exec", f"node@{version}", "--", "bench-node", "version")
+                    for binary in (self.rust, self.blood):
+                        result = self.invoke(binary, *args)
+                        self.assertEqual(result.returncode, 1, (binary, args))
+                        self.assertEqual(result.stdout, "", (binary, args))
+                        self.assertIn("lockfile", result.stderr.lower(), (binary, args))
+
     def test_local_install_and_checked_dry_runs(self):
         self.config.write_text('[tools]\nnode = "26.15.0"\n')
         before = set(self.installs.rglob("*"))

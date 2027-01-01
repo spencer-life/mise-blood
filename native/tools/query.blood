@@ -33,9 +33,18 @@ priv fn current(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Stdio } fails
 
 // Prefer the active version. With no active request, query the local
 // installation tree for the newest installed version.
-priv fn named(r: Resolved, spec: str) -> Option<Version> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn named(r: Resolved, spec: str, runtime: bool = false) -> Option<Version> needs { std.sys.Fs } fails { std.sys.IoError } {
     let (name, version) = split_spec(spec)
     if !valid_name(name) || spec.ends_with("@") { return .None }
+    if runtime && !version.is_empty() && version != "system" && !version.starts_with("path:") {
+        if r.strict.lookup(name) is .Some(table) {
+            let .Some(pin) = select_pin(table, version, name)? else { return .None }
+            for v in r.selected {
+                if v.name == name && v.version == pin.version { return .Some(v.clone()) }
+            }
+            return resolve_version(r.roots, name, version, "", .Some(pin))?
+        }
+    }
     for v in r.selected {
         if v.name == name && (version.is_empty() || version == v.requested || version == v.version) {
             return .Some(v.clone())
@@ -84,7 +93,7 @@ priv fn which(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs
     }
     let list: Vec<Version> = []
     if !selector.is_empty() {
-        let .Some(v) = named(r, selector)? else { return reject("invalid tool selection") }
+        let .Some(v) = named(r, selector, true)? else { return reject("tool selection is invalid or not in the lockfile") }
         list.push(v)
     } else {
         list = r.selected.clone()
@@ -137,7 +146,10 @@ priv fn bin_paths(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Env, std.sy
                 }
                 continue
             }
-            let .Some(tool) = named(r, arg)? else { return reject("invalid tool request") }
+            let .Some(tool) = named(r, arg, true)? else {
+                if r.strict.contains(name) { continue }
+                return reject("invalid tool request")
+            }
             for dir in tool.bins {
                 if !paths.contains(dir) { paths.push(dir.clone()) }
             }

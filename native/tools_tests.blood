@@ -254,3 +254,47 @@ test "lock revisions reject incompatible metadata and escaping graph pointers" {
         }
     }
 }
+
+
+test "explicit tool overrides never dispatch an unbound installed version under a lock" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
+        for version in ["26.15.0", "26.18.1"] {
+            std.sys.Fs.make_dir_all("/tools/node/$version/bin")?
+        }
+        std.sys.Fs.make_dir_all("/project")?
+        let lock = "lockfile_version = 3\n[[tools.node]]\nversion = \"26.15.0\"\nbackend = \"core:node\"\nspecifiers = [\"26\"]\n"
+        std.sys.write_text("/project/mise.lock", lock)?
+        for policy in ["[tool_config]\nlocked = true\n", "[settings]\nlocked = true\n", ""] {
+            let c = Catalog {}
+            std.sys.Env.Test.unset("MISE_LOCKED")
+            if policy.is_empty() { std.sys.Env.Test.set("MISE_LOCKED", "1") }
+            load(mut c, toml.parse("${policy}[tools]\nnode = \"26\"")?, "/project/mise.toml")
+            assert resolve(c)?.paths == ["/tools/node/26.15.0/bin"]
+            assert set_request(mut c, "node@26")
+            let r = resolve(c)?
+            assert r.paths == ["/tools/node/26.15.0/bin"]
+            assert named(r, "node@26.18.1", true)?.is_none()
+            assert named(r, "node@26.18.1")?.is_some()
+            assert set_request(mut c, "node@26.18.1")
+            assert (try resolve(c)).is_err()
+            assert set_request(mut c, "node@26.15.0")
+            assert (try resolve(c)).is_err()
+        }
+    }
+}
+
+test "locked scopes do not leak into an unrelated configuration directory" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
+        std.sys.Fs.make_dir_all("/tools/node/26.18.1/bin")?
+        let c = Catalog {}
+        load(mut c, toml.parse("[tool_config]\nlocked = true")?, "/project/mise.toml")
+        asdf(mut c, "node 26.18.1", "/elsewhere/.tool-versions")
+        assert resolve(c)?.paths == ["/tools/node/26.18.1/bin"]
+        asdf(mut c, "node 26.18.1", "/project/.tool-versions")
+        assert (try resolve(c)).is_err()
+        std.sys.Env.Test.set("MISE_NODE_VERSION", "26.18.1")
+        assert resolve(c)?.paths == ["/tools/node/26.18.1/bin"]
+    }
+}

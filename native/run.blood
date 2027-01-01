@@ -40,12 +40,20 @@ priv fn command_line(text: str, shell: str, args: Vec<str>, env: Changes, cwd: s
 priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catalog: mbl.tools.Catalog, resolved: mbl.tools.Resolved) -> mbl.runner.Job
     needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, Problem } {
     require_trust(p, t.source)?
+    if !t.template_source.is_empty() { require_trust(p, t.template_source)? }
     if !t.blocked.is_empty() { fail unsupported(t.blocked) }
     if !t.usage.is_empty() { fail unsupported("task usage specification") }
     if (t.spec.get_bool("interactive") ?? false) || (t.spec.get_bool("raw") ?? false) {
         fail unsupported("interactive terminal task")
     }
     let env = base.clone()
+    if t.spec.get("vars") is .Some(items) {
+        let .Table(entries) = items else { fail invalid("expected task variables") }
+        for e in entries {
+            let value = render(scalar(e.value)?, t.root, p.cwd, env)?
+            env.vars.insert(e.key.clone(), value)
+        }
+    }
     if t.spec.get("env") is .Some(values) { apply_env(mut env, values, p, t.root)? }
     if t.spec.get("tools").is_some() {
         let scoped = catalog.clone()
@@ -72,6 +80,9 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
         name: t.name.clone(), cwd: cwd.clone(),
         quiet: t.spec.get_bool("quiet") ?? false, silent: t.spec.get_bool("silent") ?? false,
         definitions: [t.source.clone()],
+    }
+    if !t.template_source.is_empty() && t.template_source != t.source {
+        job.definitions.push(t.template_source.clone())
     }
     for path in t.sources { job.sources.push(render(path, t.root, p.cwd, env)?) }
     for path in t.outputs { job.outputs.push(render(path, t.root, p.cwd, env)?) }

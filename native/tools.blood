@@ -17,6 +17,8 @@ pub struct Catalog {
     pub identity: bool = false,
     pub management_unsupported: bool = false,
     pub trusted_lock_roots: Vec<str> = [],
+    pub locked_roots: Vec<str> = [],
+    pub locked: bool = false,
 }
 
 pub struct Version {
@@ -44,6 +46,7 @@ pub struct Resolved {
     pub selected: Vec<Version> = [],
     pub roots: Roots = Roots {},
     pub inactive: Map<str, Request> = Map.new(),
+    pub strict: Map<str, Vec<Pin>> = Map.new(),
 }
 
 priv fn unalias(name: str) -> str {
@@ -122,7 +125,11 @@ priv fn include_version(v: toml.Value) -> bool {
 
 pub fn load(mut c: Catalog, doc: toml.Value, source: str) {
     if !local_config(doc) { c.management_unsupported = true }
+    if doc.get_table("tool_config") is .Some(config) {
+        if config.get_bool("locked") ?? false { c.locked_roots.push(lock_scope(source)) }
+    }
     if doc.get_table("settings") is .Some(settings) {
+        if settings.get_bool("locked") is .Some(locked) { c.locked = locked }
         if settings.get_str("install_layout") is .Some(layout) { c.identity = layout == "identity" }
         if settings.get_array("disable_tools") is .Some(disabled) {
             c.disabled.clear()
@@ -197,7 +204,9 @@ pub fn set_request(mut c: Catalog, spec: str) -> bool {
     if !valid_name(name) || spec.ends_with("@") { return false }
     if version.is_empty() && c.requests.contains(name) { return true }
     let requested = if version.is_empty() { "latest" } else { version }
-    let source = if c.requests.get_view(name) is .Some(prior) { prior.source.clone() } else { "" }
+    let source = if c.requests.get_view(name) is .Some(prior) {
+        if prior.lock_owner.is_empty() { prior.source.clone() } else { prior.lock_owner.clone() }
+    } else { "" }
     c.requests.insert(name, Request { source: "", lock_owner: source, versions: [requested], cli: true })
     true
 }

@@ -71,9 +71,13 @@ priv fn info(t: Task, cwd: str) -> TaskInfo {
         }
     }
     let dir = root_tokens(doc.get_str("dir") ?? t.root.clone(), t.root, cwd)
+    let sources: Vec<str> = [t.source.clone()]
+    if !t.template_source.is_empty() && t.template_source != t.source {
+        sources.push(t.template_source.clone())
+    }
     TaskInfo {
         name: t.name.clone(), aliases: t.aliases.clone(), tags: t.tags.clone(),
-        description: t.description.clone(), source: t.source.clone(), config_sources: [t.source.clone()],
+        description: t.description.clone(), source: t.source.clone(), config_sources: sources,
         depends: t.depends.clone(), depends_post: t.post.clone(), wait_for: t.wait_for.clone(),
         env: entries, dir: std.path.normalize(std.path.join(t.root, dir)),
         hide: t.hidden, global: t.global, raw: doc.get_bool("raw") ?? false,
