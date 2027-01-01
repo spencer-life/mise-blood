@@ -1,5 +1,6 @@
 """Native plugin lifecycle under a disposable root, without an upstream fallback."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -467,3 +468,184 @@ class Plugins(unittest.TestCase):
             result = self.active("ls-remote", "moonbeam", code=1)
             self.assertEqual(result.stdout, "")
             self.assertNotIn("hidden", result.stderr)
+
+    def installer(self):
+        scripts = self.source / "bin"
+        script(scripts / "list-all", "#!/bin/sh\necho 1.0.0 1.2.3 2.0.0 2.1.0-rc.1\n")
+        script(
+            scripts / "download",
+            "#!/bin/sh\nset -eu\n"
+            'test "$ASDF_DOWNLOAD_PATH" = "$MISE_DOWNLOAD_PATH"\n'
+            'mkdir -p "$ASDF_DOWNLOAD_PATH"\n'
+            'echo "$ASDF_INSTALL_VERSION" > "$ASDF_DOWNLOAD_PATH/version"\n',
+        )
+        script(
+            scripts / "install",
+            "#!/bin/sh\nset -eu\n"
+            'test "$ASDF_INSTALL_TYPE" = version\n'
+            'test "$ASDF_INSTALL_PATH" = "$MISE_INSTALL_PATH"\n'
+            'test "$(cat "$ASDF_DOWNLOAD_PATH/version")" = "$ASDF_INSTALL_VERSION"\n'
+            'mkdir -p "$ASDF_INSTALL_PATH/bin"\n'
+            'program="$ASDF_INSTALL_PATH/bin/mbcolor"\n'
+            """printf '#!/bin/sh\\necho moonbeam-%s\\n' """
+            '"$ASDF_INSTALL_VERSION" > "$program"\n'
+            'chmod +x "$program"\n',
+        )
+        script(scripts / "list-bin-paths", "#!/bin/sh\necho bin\n")
+        return scripts
+
+    def test_real_plugin_installs_and_activates_like_mise(self):
+        self.installer()
+        self.config.write_text(
+            '[tools]\nmoonbeam="1.2.3"\n[tasks.color]\nrun="mbcolor"\n'
+        )
+        for binary in (UPSTREAM, BINARY):
+            self.call("plugins", "link", str(self.source), binary=binary)
+        preview = json.loads(self.active("install", "--dry-run", "--json").stdout)
+        self.assertEqual(preview["missing_count"], 1)
+        self.assertFalse((self.data / "installs").exists())
+        for binary in (UPSTREAM, BINARY):
+            self.active("install", binary=binary)
+        peer = Path(self.env["MISE_DATA_DIR"])
+        for args in [
+            ("current",),
+            ("where", "moonbeam"),
+            ("latest", "-i", "moonbeam"),
+            ("which", "mbcolor", "--plugin"),
+            ("ls", "--current", "--json"),
+            ("ls", "--installed", "--json"),
+            ("exec", "--", "mbcolor"),
+            ("run", "color"),
+        ]:
+            with self.subTest(args=args):
+                native = self.call(*args).stdout
+                rust = self.call(*args, binary=UPSTREAM).stdout
+                self.assertEqual(native.replace(str(self.data), str(peer)), rust)
+        self.call("reshim")
+        shim = self.data / "shims/mbcolor"
+        self.assertEqual(self.call(binary=shim).stdout, "moonbeam-1.2.3\n")
+        self.call("plugins", "rm", "moonbeam")
+        self.assertEqual(self.call("exec", "--", "mbcolor").stdout, "moonbeam-1.2.3\n")
+
+    def test_named_plugin_selector_refreshes_and_a_bare_install_reuses(self):
+        self.installer()
+        self.config.write_text('[tools]\nmoonbeam="1"\n')
+        for binary in (UPSTREAM, BINARY):
+            self.call("plugins", "link", str(self.source), binary=binary)
+        for spec, expected in [
+            (("moonbeam@1.0.0",), "1.0.0"),
+            ((), "1.0.0"),
+            (("moonbeam",), "1.2.3"),
+            (("moonbeam@2.1.0-rc.1",), "1.2.3"),
+            (("moonbeam@latest",), "2.0.0"),
+            (("moonbeam@latest",), "2.0.0"),
+        ]:
+            for binary in (UPSTREAM, BINARY):
+                self.active("install", *spec, binary=binary)
+                self.assertEqual(
+                    self.call("latest", "-i", "moonbeam", binary=binary).stdout,
+                    f"{expected}\n",
+                )
+        self.assertEqual(self.call("current").stdout, "moonbeam 1.2.3\n")
+
+    def test_configured_git_plugin_runs_only_after_checkout_review(self):
+        repo, _ = self.git_source()
+        self.installer()
+        sha = self.git_revision("ready")
+        self.config.write_text(
+            f'[plugins]\nmoonbeam="{repo}#{sha}"\n[tools]\nmoonbeam="1"\n'
+        )
+        self.active("install", code=1)
+        self.assertFalse(self.store.exists())
+        self.call("plugins", "install", "--all")
+        self.active("install", code=1)
+        checkout = (self.store / "moonbeam").resolve()
+        approved = {"MISEBLOOD_TRUSTED_CONFIG_PATHS": f"{self.project}:{checkout}"}
+        self.active("install", **approved)
+        self.assertEqual(self.call("exec", "--", "mbcolor").stdout, "moonbeam-1.2.3\n")
+        self.config.write_text(f'[plugins]\nmoonbeam="{repo}#v1.0.0"\n')
+        self.active("install", "moonbeam@2.0.0", code=1, **approved)
+
+    def test_preview_lock_offline_and_conflict_preflight_execute_no_scripts(self):
+        self.inert_plugin()
+        target = self.source / "bin/list-all"
+        script(target, f"#!/bin/sh\ntouch '{self.marker}'\necho 1.2.3\n")
+        self.call("p", "ln", str(self.source))
+        self.active("install", "--dry-run", "--json", "moonbeam@latest")
+        self.active("install", "--dry-run-code", "moonbeam@latest", code=1)
+        self.call("install", "moonbeam@1.2.3", code=1)
+        self.active("install", "moonbeam@1.2.3", "--offline", code=1)
+        self.active("install", "moonbeam@1.2.3", "--locked", code=1)
+        self.active("install", "moonbeam@1.2.3", "--archive", "absent", code=1)
+        self.active("install", "moonbeam@1.2.3", "missing@2.0.0", code=1)
+        self.active("install", "moonbeam@latest", "moonbeam@latest", code=1)
+        self.active("install", "moonbeam@1.2.3", MISE_MINIMUM_RELEASE_AGE="1d", code=1)
+        self.active("install", "moonbeam@1.2.3", MISE_VERIFY_INSTALLS="1", code=1)
+        self.active(
+            "install", "moonbeam@1.2.3", MISEBLOOD_TRUSTED_CONFIG_PATHS="", code=1
+        )
+        self.active(
+            "install",
+            "moonbeam@1.2.3",
+            MISEBLOOD_CACHE_DIR=self.env["MISE_CACHE_DIR"],
+            code=1,
+        )
+        self.assertFalse((self.data / "installs").exists())
+        occupied = self.data / "installs/moonbeam"
+        occupied.mkdir(parents=True)
+        (occupied / "unrelated").write_text("previous")
+        self.active("install", "moonbeam@latest", code=1)
+        self.assertEqual((occupied / "unrelated").read_text(), "previous")
+
+    def test_malformed_tools_are_never_published_and_scripts_cannot_mask_errors(self):
+        binary = self.installer()
+        self.call("plugins", "link", str(self.source))
+        self.active("install", "moonbeam@1.0.0")
+        store = self.data / "installs/moonbeam"
+        script(
+            binary / "install",
+            '#!/bin/sh\nset -eu\ncd "$ASDF_INSTALL_PATH"\n'
+            "mkdir -p bin\ncp /usr/bin/true bin/working\n"
+            'if test "$ASDF_INSTALL_VERSION" = "2.0.0"; then exit 36; fi\n',
+        )
+        self.active("install", "moonbeam@1.2.3", "moonbeam@2.0.0", code=1)
+        self.assertFalse((store / "1.2.3").exists())
+        for body in [
+            "exit 0",
+            "mkdir bin; ln -s /usr/bin/true bin/link",
+            "mkdir bin; cp /usr/bin/true bin/tool; touch .miseblood.toml",
+            "mkdir bin; cp /usr/bin/true bin/tool; chmod 777 bin",
+            "mkdir bin; cp /usr/bin/true bin/tool; ln bin/tool second",
+            "mkdir bin; cp /usr/bin/true bin/tool; mkfifo pipe",
+            "mkdir bin; echo bad > bin/program; chmod +x bin/program",
+            "mkdir bin; cp /usr/bin/true bin/miseblood",
+            "mkdir bin; cp /usr/bin/true bin/tool; echo hidden >&2; exit 1",
+        ]:
+            with self.subTest(body=body):
+                script(
+                    binary / "install",
+                    f'#!/bin/sh\nset -eu\ncd "$ASDF_INSTALL_PATH"\n{body}\n',
+                )
+                result = self.active("install", "moonbeam@2.0.0", code=1)
+                self.assertNotIn("hidden", result.stderr)
+                self.assertFalse((store / "2.0.0").exists())
+        self.assertFalse(any(self.data.glob(".asdf-install*")))
+        self.assertTrue((store / "1.0.0/bin/mbcolor").is_file())
+        self.installer()
+        script(binary / "list-bin-paths", "#!/bin/sh\necho ../external\n")
+        self.active("install", "moonbeam@2.0.0", code=1)
+        script(binary / "exec-env", f"#!/bin/sh\ntouch '{self.marker}'\n")
+        self.active("install", "moonbeam@2.0.0", code=1)
+        self.assertFalse((store / "2.0.0").exists())
+
+    def test_selection_refuses_mismatched_native_plugin_receipts(self):
+        self.installer()
+        self.call("plugins", "link", str(self.source))
+        self.config.write_text('[tools]\nmoonbeam="1.0.0"\n')
+        self.active("install")
+        slot = self.data / "installs/moonbeam/1.0.0"
+        receipt = slot / ".miseblood-asdf.toml"
+        self.assertNotIn("sha256", receipt.read_text())
+        receipt.write_text(receipt.read_text().replace("1.0.0", "2.0.0"))
+        self.call("exec", "--", "mbcolor", code=1)
+        self.assertTrue((slot / "bin/mbcolor").is_file())

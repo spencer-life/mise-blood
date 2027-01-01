@@ -112,8 +112,8 @@ Show installed plugins or the built-in tools. --all includes registry names.
         "install" | "i" => """
 install [OPTIONS] [TOOL@VERSION ...]
 Install missing tools. Direct releases include Node, Go, Bun, Deno and
-selected CPython builds.
-Other supported tools require a trusted Linux x64 lock entry with SHA-256.
+selected CPython builds. Approved asdf plugins run install scripts in a
+separate batch. Other tools require a trusted Linux x64 lock entry with SHA-256.
 
   --locked          Require a matching lock for missing installations
   --archive FILE    Verify one local archive against its lock

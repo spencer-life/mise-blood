@@ -9,7 +9,7 @@ priv struct PluginRelease {
 
 // asdf also uses calendar versions and git snapshots. A dash alone does
 // not make a prerelease. Match the channels recognized by mise 2026.12.19.
-priv fn plugin_prerelease(label: str) -> bool {
+pub fn plugin_prerelease(label: str) -> bool {
     let value = std.text.ascii_lower_str(label)
     for token in ["-src", "-dev", ".dev", "-latest", "-stm", "-rc", ".rc", "-milestone", "-alpha",
         "-beta", "-pre", ".pre", "-next", "-test", "-nightly", "-canary", "-experimental", "-insider",

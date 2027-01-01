@@ -110,3 +110,50 @@ potentially access the network. The CLI starts each script with an isolated
 working directory, temporary home, system PATH and the plugin variables.
 It omits inherited credentials, project environment overrides and raw plugin
 diagnostics. This setup does not sandbox filesystem or network access.
+
+## Installing tools with asdf plugins
+
+Once a plugin is approved, use its short name like any other project tool.
+For example, a trusted `mise.toml` might contain the following.
+
+```toml
+[tools]
+demo = "1.2.3"
+```
+
+```sh
+miseblood install --dry-run --json
+miseblood install
+miseblood current
+miseblood exec -- demo --version
+```
+
+A preview shows local selections only and runs no plugin. A plain
+`install` reuses an installed version matching the configured request.
+An explicit `install demo@1` or `install demo@latest` consults the approved
+plugin for the newest matching release. The plugin must already be linked
+or installed. A configured `[plugins]` URL and ref must match the active
+Git checkout. Changing project configuration never installs a plugin.
+
+Installation runs optional `bin/download` and then `bin/install`. The plugin
+receives matching `ASDF_` and `MISE_` variables for `INSTALL_TYPE`,
+`INSTALL_VERSION`, `INSTALL_PATH` and `DOWNLOAD_PATH`. Programs must work
+after their directory moves from staging into the private install store.
+At least one executable in `bin` must be a Linux x64 ELF program or a script
+with an absolute interpreter. Optional `bin/list-bin-paths` must return
+`bin`. Trees containing links, special files, reserved metadata or shared
+write permissions are rejected. Plugins requiring `bin/exec-env`, custom
+binary directories or a fixed installation prefix are unsupported.
+
+Plugin installs require online mode because trusted scripts may perform
+their own downloads. Install missing plugin tools separately from missing
+archive tools. Locked installs and local archive verification use the
+archive path and never run plugin scripts. The CLI stages and checks all
+plugin tools before publishing any. Each version then moves atomically.
+If another writer wins a later slot, earlier publications remain.
+
+The per-tool `.mise.backend.toml` file identifies the asdf backend.
+A separate `.miseblood-asdf.toml` receipt records the tool and version.
+Plugin downloads carry no CLI-verified archive digest. Installed tools work
+in tasks, `exec` and `reshim` without running the plugin again. Removing
+the plugin preserves those tools and their receipts.

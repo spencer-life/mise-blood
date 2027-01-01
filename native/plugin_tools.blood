@@ -1,0 +1,147 @@
+namespace mbl
+
+// Only this command understands declarations. Validate them separately
+// and retain every other management guard in the standard tool catalog.
+priv fn plugin_install_catalog(p: Project, c: mbl.tools.Catalog) -> mbl.tools.Catalog
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if !c.management_unsupported || !(p.files.any { f => f.doc.get("plugins").is_some() }) { return c.clone() }
+    let sources = plugin_declarations(p)?
+    for (name, url) in sources.entries() {
+        let _ = plugin_label(name)?
+        let _ = plugin_source(url)?
+    }
+    let subset = p.clone()
+    for i in 0..subset.files.len() {
+        if subset.files[i].doc is .Table(items) {
+            subset.files[i].doc = .Table(items.filter { item => item.key != "plugins" })
+        }
+    }
+    tool_catalog(subset)?
+}
+
+priv struct PluginTool {
+    slot: PluginSlot,
+    target: mbl.tools.Version,
+    prerelease: bool,
+    download: bool,
+    bins: bool,
+}
+
+priv fn plugin_script(root: str, script: str) -> bool
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let program = "$root/bin/$script"
+    if status_stat(program)?.is_none() { return false }
+    let _ = shim_executable(program) ?? fail invalid("expected an executable asdf bin/$script")
+    true
+}
+
+priv fn plugin_selector(spec: str) -> bool {
+    spec == "latest" || spec == "*" || spec.starts_with("prefix:") ||
+        (mbl.tools.stable_selector(spec) && !mbl.tools.stable_triple(spec))
+}
+
+// Bare install reuses configured selections. An explicit name or selector
+// checks upstream even if a matching older version is already installed.
+priv fn refresh_plugin_tool(p: Project, cli: Cli, opts: Installation, v: mbl.tools.Version) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    v.installed && v.may_fetch && !v.linked && !v.graph_pin && v.release.is_none() &&
+        !opts.dry && !opts.status && !opts.locked && !opts.offline && opts.local.is_empty() &&
+        !opts.specs.is_empty() && v.backend == "asdf:${v.name}" && plugin_selector(v.requested) &&
+        plugin_present(v.name)? && !plugin_offline(p, cli)?
+}
+
+priv fn plugin_tool(p: Project, cli: Cli, v: mbl.tools.Version) -> PluginTool
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let slot = approved_plugin(p, cli, v.name)?
+    let policy = plugin_version_policy(p, cli, v.name, "")?
+    if policy.offline { fail invalid("offline: cannot run asdf installation scripts") }
+    let target = if v.installed { v.clone() } else { mbl.tools.asdf_request(v, v.version)? }
+    let root = slot.record.identity.path
+    if !plugin_script(root, "install")? || !plugin_script(root, "list-all")? {
+        fail invalid("missing required asdf plugin scripts")
+    }
+    if status_stat("$root/bin/exec-env")?.is_some() {
+        fail invalid("asdf bin/exec-env is unsupported")
+    }
+    PluginTool { slot, target, prerelease: policy.prerelease,
+        download: plugin_script(root, "download")?, bins: plugin_script(root, "list-bin-paths")? }
+}
+
+priv fn resolve_plugin_tool(p: Project, cli: Cli, item: PluginTool) -> mbl.tools.Version
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let v = item.target.clone()
+    if !plugin_selector(v.requested) { return v }
+    let spec = std.text.strip_prefix(v.requested, "prefix:") ?? v.requested.clone()
+    let versions = list_plugin_versions(p, cli, item.slot, item.prerelease)?
+    let selected = plugin_newest(versions, spec) ?? fail invalid("no asdf release for ${v.name}@$spec")
+    if selected == "latest" { fail invalid("expected a concrete version from bin/list-all") }
+    if v.installed && v.version == selected { return v }
+    v.installed = false
+    mbl.tools.asdf_request(v, selected)?
+}
+
+priv fn stage_plugin_tool(p: Project, cli: Cli, item: PluginTool, target: mbl.tools.Version, work: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Problem, std.sys.IoError } {
+    std.sys.Fs.create_dir_mode(work, 0o700)?
+    for sub in ["payload", "downloads"] { std.sys.Fs.create_dir_mode("$work/$sub", 0o700)? }
+    let version = target.version
+    if item.download {
+        let _ = run_plugin(p, cli, item.slot, "download", work, version)?
+        for sub in ["payload", "downloads"] {
+            let root = store_directory("$work/$sub", false) ?? fail invalid("plugin replaced its working directory")
+            defer std.os.DirFd.close_quiet(move root)
+        }
+    }
+    let _ = run_plugin(p, cli, item.slot, "install", work, version)?
+    if item.bins {
+        let raw = run_plugin(p, cli, item.slot, "list-bin-paths", work, version)?
+        if std.text.split_whitespace(raw) != ["bin"] { fail invalid("expected bin as the asdf executable directory") }
+    }
+}
+
+// Complete selection, approval and destination checks before invoking any
+// plugin. Stage the entire batch before publishing its first installation.
+priv fn install_plugin_tools(p: Project, cli: Cli, opts: Installation, missing: Vec<mbl.tools.Version>) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let plugins: u64 = 0
+    for v in missing { if plugin_present(v.name)? { plugins += 1 } }
+    if plugins == 0 { return false }
+    if opts.locked || opts.offline || !opts.local.is_empty() || plugins != missing.len() {
+        fail invalid("install missing asdf tools separately without --locked, --offline or --archive")
+    }
+    check_download_policy(p)?
+    let data = plugin_store(p, cli)?
+    if !separate_stores(data, true, p.files.map { layer => layer.source.clone() }) {
+        fail invalid("asdf installation requires separate miseblood data, cache and state directories")
+    }
+    let tools: Vec<PluginTool> = []
+    for v in missing { tools.push(plugin_tool(p, cli, v)?) }
+    let fresh = tools.filter { item => !item.target.installed }
+    mbl.tools.check_asdf_destinations(fresh.map { item => item.target.clone() })?
+    let pending: Vec<PluginTool> = []
+    let versions: Vec<mbl.tools.Version> = []
+    for item in tools {
+        let selected = resolve_plugin_tool(p, cli, item)?
+        if selected.installed {
+            if !opts.quiet { std.sys.Stdio.eprintln("miseblood ${selected.name}@${selected.version}  ⇢ already installed") }
+            continue
+        }
+        pending.push(item.clone())
+        versions.push(selected)
+    }
+    if pending.is_empty() { return true }
+    mbl.tools.check_asdf_destinations(versions)?
+    let stage = std.r#test.TempDir.new_in(data, "asdf-install")?
+    defer std.r#test.TempDir.close_quiet(move stage)
+    for i in 0..pending.len() {
+        stage_plugin_tool(p, cli, pending[i], versions[i], "${stage.path()}/$i")?
+    }
+    for i in 0..pending.len() {
+        let item = pending[i]
+        if approved_plugin(p, cli, item.target.name)? != item.slot { fail invalid("plugin changed during installation") }
+        mbl.tools.stage_asdf("${stage.path()}/$i", versions[i])?
+    }
+    mbl.tools.publish_asdf(stage.path(), versions, opts.quiet)?
+    true
+}

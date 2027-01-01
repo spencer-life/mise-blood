@@ -108,7 +108,7 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
     fails { Problem, std.sys.IoError } {
     let opts = install_options(p, cli)?
-    let catalog = c.clone()
+    let catalog = plugin_install_catalog(p, c)?
     catalog.require_lock = opts.locked
     catalog.installing = true
     // A task-only tool has no [tools] entry. Bind an explicit locked
@@ -139,8 +139,9 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
     if opts.json { return show_install_plan(versions, opts.status)? }
     let missing: Vec<mbl.tools.Version> = []
     for v in versions {
-        if !v.installed { missing.push(v.clone()) }
-        if opts.quiet { continue }
+        let refresh = refresh_plugin_tool(p, cli, opts, v)?
+        if !v.installed || refresh { missing.push(v.clone()) }
+        if opts.quiet || refresh { continue }
         if !v.installed && (opts.dry || opts.status) {
             std.sys.Stdio.eprintln("miseblood ${v.name}@${v.version}  ⇢ would install")
         } else if v.installed && !opts.specs.is_empty() {
@@ -153,6 +154,7 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
     }
     if opts.status { return 1 }
     if opts.dry { return 0 }
+    if install_plugin_tools(p, cli, opts, missing)? { return 0 }
     if (missing.any { v => v.release is .Some(src) && src.aube.is_some() }) &&
         std.sys.Env.var_non_empty("MISEBLOOD_AUBE_BIN").is_none() && catalog.requests.lookup("aube").is_some() {
         for manager in mbl.tools.install_selection(catalog, ["aube"])? {
