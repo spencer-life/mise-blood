@@ -111,6 +111,25 @@ class ComparisonTests(unittest.TestCase):
             ):
                 compare.measure("mise", case, fixtures)
 
+    def test_guard_and_dry_run_require_the_exact_side_effects(self):
+        guard = Fixture(self.root / "guard", "skip-if")
+        for content in ("", "checked\nchecked\n"):
+            (guard.project / "probes").write_text(content)
+            with self.assertRaises(ValueError):
+                validate("skip-if", guard, "done\n", "")
+        (guard.project / "probes").write_text("checked\n")
+        validate("skip-if", guard, "done\n", "")
+        dry = Fixture(self.root / "dry", "dry-run")
+        text = "[prepare] $ echo first >> marker\n[build] $ echo second >> marker\n"
+        validate("dry-run", dry, "", text)
+        for name, fixture, out, err in (
+            ("skip-if", guard, "done\n", ""),
+            ("dry-run", dry, "", text),
+        ):
+            (fixture.project / "marker").touch()
+            with self.assertRaises(ValueError):
+                validate(name, fixture, out, err)
+
     def test_paired_interval_preserves_correlated_latency(self):
         samples = [
             {"before": reading(2 * i), "after": reading(i)} for i in range(1, 21)

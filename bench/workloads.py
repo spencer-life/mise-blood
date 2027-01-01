@@ -193,6 +193,18 @@ CASES = [
         ("run", "-q", "greet", "--", "Ada Lovelace", "--language", "es"),
         "quoted positional and validated choice flag",
     ),
+    Case(
+        "dry-run",
+        "dry-run",
+        ("run", "--dry-run", "--no-timings", "-j", "1", "build"),
+        "ordered plan, neither command writes",
+    ),
+    Case(
+        "skip-if",
+        "skip-if",
+        ("run", "-q", "finish"),
+        "condition runs once, task skipped, dependent runs",
+    ),
     Case("diamond", "small", ("run", "-q", "-j", "1", "finish"), "shared dep once"),
     Case(
         "parallel",
@@ -390,6 +402,17 @@ class Fixture:
             (p / "output.dat").write_text("ready\n")
             (p / "summarize.py").write_text(PAYLOAD)
             (p / "records.jsonl").write_text(records())
+        elif kind == "dry-run":
+            config.write_text(
+                '[tasks.prepare]\nrun = "echo first >> marker"\n'
+                '[tasks.build]\ndepends = ["prepare"]\nrun = "echo second >> marker"\n'
+            )
+        elif kind == "skip-if":
+            config.write_text(
+                '[tasks.check]\nskip_if = "echo checked >> probes"\n'
+                'run = "echo unexpected >> marker"\n'
+                '[tasks.finish]\ndepends = ["check"]\nrun = "echo done"\n'
+            )
         elif kind == "usage":
             sample = Path(__file__).resolve().parents[1] / "examples/usage/mise.toml"
             shutil.copyfile(sample, config)
@@ -514,6 +537,20 @@ def validate(name: str, fixture: Fixture, stdout: str, stderr: str):
     if name == "version":
         if len(stdout.splitlines()) != 1 or not re.search(r"\d+\.\d+", stdout):
             raise ValueError("expected one line with a version number")
+    elif name == "dry-run":
+        expect(stdout, "")
+        expect(
+            stderr.splitlines(),
+            [
+                "[prepare] $ echo first >> marker",
+                "[build] $ echo second >> marker",
+            ],
+        )
+        expect((p / "marker").exists(), False)
+    elif name == "skip-if":
+        expect((stdout, stderr), ("done\n", ""))
+        expect((p / "probes").read_text(), "checked\n")
+        expect((p / "marker").exists(), False)
     elif name == "usage":
         expect(stdout, "Hola, Ada Lovelace\n")
         expect(stderr, "")

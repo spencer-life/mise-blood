@@ -123,6 +123,8 @@ def measure(binary, case, fixtures, *, rss=False, preflight=False):
     with project_for(case, fixtures) as fixture:
         if case.fixture == "repository" and preflight:
             repository.verify_tools(fixture, binary, run)
+        if case.name == "skip-if":
+            (fixture.project / "probes").write_text("")
         if case.name == "parallel":
             (fixture.project / "overlap").write_text("")
         if case.name == "fresh" and preflight:
