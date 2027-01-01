@@ -1,0 +1,83 @@
+namespace mbl
+
+priv struct PruneScan {
+    catalog: mbl.tools.Catalog,
+    sources: Vec<str> = [],
+    keep: Set<str> = Set.new(),
+    paths: Vec<str> = [],
+}
+
+priv fn protect_versions(mut scan: PruneScan, catalog: mbl.tools.Catalog)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let resolved = mbl.tools.resolve(catalog, false)?
+    if !resolved.unsupported.is_empty() { fail invalid("cannot resolve every selection before pruning") }
+    for v in resolved.selected {
+        let _ = scan.keep.insert("${v.name}@${v.version}")
+        if !v.install_path.is_empty() { scan.paths.push(std.path.resolve(v.install_path)?) }
+    }
+    for name in mbl.tools.disabled_names(catalog.disabled) { let _ = scan.keep.insert(name.clone()) }
+}
+
+// Resolve each source independently so that a local override cannot make an
+// inherited, still-used global version appear available for retirement.
+priv fn protect_project(mut scan: PruneScan, p: Project)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    check_policy(p)?
+    check_tree_policy(p)?
+    let catalog = tool_catalog(p)?
+    if catalog.management_unsupported || catalog.identity || !catalog.unsupported.is_empty() {
+        fail invalid("cannot determine every required version for this configuration")
+    }
+    let settings = UpdateOptions {}
+    preview_settings(mut settings, p)?
+    for key in settings.keep { let _ = scan.keep.insert(key.clone()) }
+    protect_versions(mut scan, catalog)?
+    for layer in p.files {
+        if scan.sources.contains(layer.source) { continue }
+        require_trust(p, layer.source)?
+        scan.sources.push(layer.source.clone())
+        if p.files.len() < 2 { continue }
+        let single = catalog.clone()
+        single.requests = Map.new()
+        if !layer.asdf.is_empty() { mbl.tools.asdf(mut single, layer.asdf, layer.source) }
+        else { mbl.tools.load(mut single, layer.doc, layer.source, layer.root) }
+        protect_versions(mut scan, single)?
+    }
+}
+
+priv fn prune_scan(p: Project, schedule: Schedule) -> PruneScan
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let scan = PruneScan { catalog: tool_catalog(p)? }
+    protect_project(mut scan, p)?
+    let roots = p.trusted.clone()
+    for grant in p.other_grants {
+        if (try grant_identity(grant.path)).ok() == .Some(grant.clone()) { roots.push(grant.path.clone()) }
+    }
+    for item in schedule.pending {
+        if item.source.is_empty() || scan.sources.contains(item.source) { continue }
+        let owner = std.path.parent(item.source) ?? fail invalid("invalid pruning source")
+        if !authorized(p, item.source)? {
+            let _ = scan.keep.insert(retirement_spec(item.slot))
+            continue
+        }
+        if !roots.contains(owner) { roots.push(owner) }
+    }
+    let checked: Set<str> = Set.new()
+    for root in roots {
+        if root == p.cwd || root == p.config_dir || !checked.insert(root.clone()) { continue }
+        if !std.sys.Fs.exists(root)? { continue }
+        if !(std.sys.Fs.stat(root)?.kind is .Dir) { fail invalid("expected a trusted project directory") }
+        let other = discover(Cli { verb: "prune", dir: root.clone() })?
+        protect_project(mut scan, other)?
+    }
+    if !separate_stores(mbl.layout.data_dir(), true, scan.sources) {
+        fail invalid("prune requires separate miseblood data, state and cache directories")
+    }
+    scan
+}
+
+priv fn needed(scan: PruneScan, slot: mbl.tools.Retirement) -> bool needs { std.sys.Env } {
+    let path = mbl.tools.retirement_path(slot)
+    scan.keep.contains(slot.name) || scan.keep.contains(slot.backend) || scan.keep.contains(retirement_spec(slot)) ||
+        (scan.paths.any { existing => below(existing, path) })
+}

@@ -1,0 +1,73 @@
+namespace mbl.tools
+
+// A delayed request can only apply to the exact directory inspected during
+// the upgrade. A version reinstalled under the same name is a different slot.
+@derive(std.Json, std.Eq)
+pub struct Retirement {
+    pub name: str,
+    pub version: str,
+    pub backend: str,
+    device: u64,
+    inode: u64,
+    seconds: i64,
+    nanos: u32,
+}
+
+priv fn retirement_identity(slot: std.os.DirFd, request: Removal) -> Retirement
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let info = std.sys.stat_meta(slot.borrow().fstat()?)
+    let stx = std.os.zero_statx()
+    slot.statx_self(std.os.STATX_BTIME | std.os.STATX_INO, mut stx)?
+    if info.file_id().is_none() || (stx.mask & std.os.STATX_BTIME) == 0 || stx.ino != info.inode {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    Retirement {
+        name: request.name.clone(), version: request.version.clone(), backend: request.backend.clone(),
+        device: info.dev, inode: info.inode, seconds: stx.btime_sec, nanos: stx.btime_nsec,
+    }
+}
+
+// Do not move an install out from under a running executable or a shell.
+// No command lines, environments or file contents are read from /proc.
+priv fn running_in(path: str) -> bool needs { std.sys.Fs } {
+    let processes = std.sys.Fs.list("/proc") ?? return true
+    for pid in processes {
+        let _ = std.num.parse_u64(pid.name) ?? continue
+        for link in ["exe", "cwd"] {
+            let target = std.sys.Fs.read_link("/proc/${pid.name}/$link") ?? continue
+            if nested(path, target) { return true }
+        }
+    }
+    false
+}
+
+pub fn retirement_name(spec: str) -> bool { removal_request([spec.clone()]).is_some() }
+
+pub fn retirement_path(slot: Retirement) -> str needs { std.sys.Env } {
+    "${roots().installs}/${folder(slot.name)}/${slot.version}"
+}
+
+// Build both the dry run and the final move from the same canonical identity.
+// An unrecognized receipt or unsupported layout never authorizes pruning.
+pub fn retirement(c: Catalog, spec: str, sources: Vec<str>, apply: Option<Retirement> = .None) -> Option<Retirement>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, Publish } {
+    let request = removal_request([spec.clone()]) ?? return .None
+    if !removal_allowed(c, request) { return .None }
+    let dirs = roots()
+    let data = store_data(dirs) ?? return .None
+    if !removal_roots(dirs, data, sources) { return .None }
+    let path = "${dirs.installs}/${request.folder}/${request.version}"
+    let cwd = std.path.resolve(".") ?? return .None
+    let binary = std.sys.Fs.read_link("/proc/self/exe") ?? return .None
+    if nested(path, c.cwd) || nested(path, cwd) || nested(path, binary) { return .None }
+    let slot = pinned_root(path) ?? return .None
+    defer std.os.DirFd.close_quiet(move slot)
+    let identity = retirement_identity(slot, request) ?? return .None
+    if apply is .Some(expected) && expected != identity { return .None }
+    request.expected = .Some(identity.clone())
+    request.dry = apply.is_none()
+    let destination = "$data/$RECOVERY/${request.folder}/${request.version}"
+    if (try retire(dirs, request, data, destination, sources)).is_err() { return .None }
+    if request.dry && running_in(path) { return .None }
+    .Some(identity)
+}

@@ -1,0 +1,63 @@
+namespace mbl
+
+// Capture the old slot before any installation or config edit. An immediate
+// prune must be possible before making any other change. A default grace
+// period may leave unsupported installations in place indefinitely.
+priv fn upgrade_pruning(p: Project, o: UpdateOptions, input: UpgradeInput, report: Report) -> Vec<Scheduled>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let planned: Vec<Scheduled> = []
+    if o.prune.is_empty() { return planned }
+    let catalog = tool_catalog(p)?
+    let due = prune_due(o.prune, std.sys.Clock.wall().ns)?
+    for row in report.rows {
+        if !row.install || o.keep.contains(row.info.name) || o.keep.contains(row.backend) { continue }
+        let .Some(old) = row.info.current else { continue }
+        let spec = "${row.info.name}@$old"
+        if o.prune == "immediate" && o.global {
+            fail invalid("use --no-prune for global upgrades and review project selections with prune --dry-run")
+        }
+        let .Some(slot) = mbl.tools.retirement(catalog, spec, input.sources) else {
+            if o.prune == "immediate" { fail invalid("cannot safely retire $spec. Retry with --no-prune") }
+            continue
+        }
+        let source = if std.path.is_abs(row.source) { row.source.clone() } else { "" }
+        planned.push(Scheduled { slot, source, due })
+    }
+    if !planned.is_empty() {
+        let current = pending_retirements()?
+        if o.prune == "immediate" { let _ = prune_scan(p, current)? }
+    }
+    planned
+}
+
+priv fn finish_pruning(cli: Cli, o: UpdateOptions, planned: Vec<Scheduled>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    if planned.is_empty() { return }
+    if o.prune != "immediate" {
+        save_schedule(planned, []) ?? fail invalid("upgrade succeeded. Old versions were kept because scheduling failed")
+        if !o.quiet {
+            for item in planned {
+                std.sys.Stdio.eprintln("miseblood scheduled ${retirement_spec(item.slot)} for pruning after ${o.prune}")
+            }
+        }
+        return
+    }
+    let current = pending_retirements()?
+    let scan = prune_scan(discover(cli)?, current)?
+    let completed: Vec<Scheduled> = []
+    for item in planned {
+        let spec = retirement_spec(item.slot)
+        if needed(scan, item.slot) {
+            if !o.quiet { std.sys.Stdio.eprintln("miseblood kept $spec because it is still required") }
+            continue
+        }
+        if mbl.tools.retirement(scan.catalog, spec, scan.sources, .Some(item.slot.clone())).is_none() {
+            fail invalid("upgrade succeeded. Kept $spec because its slot changed or is in use")
+        }
+        for entry in current.pending { if entry.slot == item.slot { completed.push(entry.clone()) } }
+        if !o.quiet { std.sys.Stdio.eprintln("miseblood moved $spec to recovery") }
+    }
+    save_schedule([], completed) ?? fail invalid("tools are in recovery but their schedule could not be refreshed")
+}

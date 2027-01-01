@@ -9,6 +9,7 @@ priv struct Removal {
     folder: str,
     version: str,
     dry: bool,
+    expected: Option<Retirement> = .None,
 }
 
 // Never route removal through fuzzy version lookup or environment selection.
@@ -123,6 +124,9 @@ priv fn check_removal(dirs: Roots, request: Removal, parent: std.os.DirFd, slot:
     }
     owned_dir(parent)?
     owned_dir(slot)?
+    if request.expected is .Some(identity) && retirement_identity(slot, request)? != identity {
+        fail std.os.Errno { code: std.os.EAGAIN }
+    }
     if !writable_directory(parent) { fail std.os.Errno { code: std.os.EACCES } }
     // Use a fresh cursor on each check. Reject aliases, sidecars, graph
     // versions and non-UTF-8 names instead of leaving an ambiguous store.
@@ -189,6 +193,9 @@ priv fn retire(dirs: Roots, request: Removal, data: str, destination: str, sourc
     let visible = std.sys.Fs.lstat("$data/$RECOVERY/${request.folder}") ?? fail bad_archive()
     if visible.file_id().is_none() || visible.file_id() != std.sys.stat_meta(dest.borrow().fstat()?).file_id() {
         fail std.os.Errno { code: std.os.EAGAIN }
+    }
+    if request.expected.is_some() && running_in("${dirs.installs}/${request.folder}/${request.version}") {
+        fail std.os.Errno { code: std.os.EBUSY }
     }
     move_slot(parent, request.version, dest, request.version)?
 }

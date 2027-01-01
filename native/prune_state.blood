@@ -1,0 +1,83 @@
+namespace mbl
+
+// Explicit upgrades record only native, recoverable slots. State is private,
+// independent of project files and never a source of trust or tool names to
+// download. Times are absolute nanoseconds, matching the release age clock.
+@derive(std.Json, std.Eq)
+priv struct Scheduled {
+    slot: mbl.tools.Retirement,
+    source: str,
+    due: i64,
+}
+
+@derive(std.Json)
+priv struct Schedule {
+    schema_version: u64 = 1,
+    pending: Vec<Scheduled> = [],
+}
+
+priv const SCHEDULE_FILE: str = "prune.json"
+priv const SCHEDULE_LIMIT: u64 = 1024 * 1024
+
+priv fn retirement_spec(slot: mbl.tools.Retirement) -> str { "${slot.name}@${slot.version}" }
+
+priv fn read_schedule(dir: std.os.DirFd) -> Schedule
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let bytes = state_bytes(dir, SCHEDULE_FILE, true, SCHEDULE_LIMIT)? ?? return Schedule {}
+    let schedule: Schedule = std.json.decode_bytes(bytes) ?? fail std.os.Errno { code: std.os.EINVAL }
+    if schedule.schema_version != 1 { fail std.os.Errno { code: std.os.EINVAL } }
+    let seen: Set<str> = Set.new()
+    for entry in schedule.pending {
+        let spec = retirement_spec(entry.slot)
+        let path = entry.source
+        if entry.due < 0 || !mbl.tools.retirement_name(spec) || !seen.insert(spec) ||
+            (!path.is_empty() && (!std.path.is_abs(path) || !std.path.is_normalized(path) ||
+            std.text.escape_term_hazards(path) != path)) {
+            fail std.os.Errno { code: std.os.EINVAL }
+        }
+    }
+    schedule
+}
+
+priv fn pending_retirements() -> Schedule needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    let dir = state_dir(["miseblood"], true, false) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return Schedule {}
+        _ => fail invalid("cannot open the private pruning schedule")
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    read_schedule(dir) ?? fail invalid("cannot safely read the private pruning schedule")
+}
+
+// Apply a delta while holding the directory lock. Never discard a concurrent
+// reschedule or silently replace a malformed file.
+priv fn save_schedule(added: Vec<Scheduled>, completed: Vec<Scheduled>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.os.Errno } {
+    if added.is_empty() && completed.is_empty() { return }
+    let dir = state_dir(["miseblood"], true, !added.is_empty())?
+    defer std.os.DirFd.close_quiet(move dir)
+    let lock = lock_state(dir, false)?
+    defer std.os.close_quiet(move lock)
+    let schedule = read_schedule(dir)?
+    let replacing: Set<str> = Set.new()
+    for item in added { let _ = replacing.insert(retirement_spec(item.slot)) }
+    schedule.pending = schedule.pending.filter { item =>
+        !completed.contains(item) && !replacing.contains(retirement_spec(item.slot))
+    }
+    for item in added { schedule.pending.push(item.clone()) }
+    publish_state(dir, SCHEDULE_FILE, std.json.encode(schedule), SCHEDULE_LIMIT, true)?
+}
+
+priv fn prune_due(age: str, now: i64) -> i64 fails { Problem } {
+    if age == "immediate" { return now }
+    let before = release_cutoff(age, 0)?
+    if before == std.i64.MAX { return now }
+    if before > 0 || now < 0 || now > std.i64.MAX + before { fail invalid("invalid pruning interval") }
+    now - before
+}
+
+test "the retention interval uses wall time and checks overflow" {
+    assert prune_due("24h", 100)? == 86400000000100
+    assert prune_due("0s", 100)? == 100
+    assert prune_due("immediate", 100)? == 100
+    assert (try prune_due("3d", std.i64.MAX)).is_err()
+}

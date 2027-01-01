@@ -16,7 +16,7 @@ Tools
   uninstall                       Move one native release to recovery
   current, ls, tool               Inspect configured and installed versions
   which, where, bin-paths         Locate executables and installation paths
-  outdated, upgrade --dry-run     Compare versions and preview updates
+  outdated, upgrade, prune        Compare releases, upgrade and retire unused tools
 
 Projects and shells
   trust, untrust                  Review or change directory approvals
@@ -193,13 +193,23 @@ List releases. Approved asdf plugins can run bin/list-all.
 Use --offline to avoid remote access and plugin execution.
 """
         "outdated" => """
-outdated [TOOL ...] [--json] [--bump] [--installed]
-Compare current tools to available versions. --installed limits the choice
-to versions already on disk.
+outdated [TOOL ...] [--json] [--bump] [--installed] [--inactive]
+Compare requests to eligible releases. --installed uses only versions on disk.
+--bump checks newer ranges. --global ignores the project.
 """
         "upgrade" | "up" => """
-upgrade --dry-run [TOOL ...] [--bump] [--pin] [--no-prune]
-Preview updates only. Use --dry-run-code to report pending changes by exit code.
+upgrade [TOOL ...] [--dry-run] [--bump] [--pin] [--no-prune | --prune]
+Install eligible releases. --bump updates version selectors in mise.toml.
+Use --global for the independently approved user configuration.
+Preview with --dry-run --json. --dry-run-code exits 1 for pending installs.
+--installed uses only local versions. --no-prune keeps the old installation.
+"""
+        "prune" => """
+prune [--tools] [TOOL ...] [--scheduled] [--dry-run | --dry-run-code] [--json]
+Move unused native versions into the private .miseblood-removed directory.
+--scheduled limits the move to upgrades whose grace period has elapsed.
+--dry-run-code exits 1 for pending moves. --json requires a dry run.
+prune --configs [--dry-run] forgets grants for missing directories only.
 """
         "trust" | "untrust" => """
 trust [--show [--json] | --untrust] [DIRECTORY]

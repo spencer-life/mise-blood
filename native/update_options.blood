@@ -37,10 +37,12 @@ priv fn preview_settings(mut o: UpdateOptions, p: Project)
                 o.prune = upgrade.get_str("prune_after") ?? fail invalid("invalid upgrade.prune_after")
             }
         }
-        if settings.get_table("prune") is .Some(options) {
-            for item in options.get_array("exclude") ?? [] {
+        if settings.get("prune").is_some() {
+            let options = settings.get_table("prune") ?? fail invalid("expected [settings.prune]")
+            if options.get("exclude").is_none() { continue }
+            for item in options.get_array("exclude") ?? fail invalid("invalid prune.exclude") {
                 let .Str(name) = item else { fail invalid("invalid prune.exclude") }
-                o.keep.push(name.clone())
+                o.keep.push(name.trim())
             }
         }
     }
@@ -48,7 +50,7 @@ priv fn preview_settings(mut o: UpdateOptions, p: Project)
     if std.sys.Env.var("MISE_UPGRADE_AUTO_PRUNE").is_some() { prune = flag_env("MISE_UPGRADE_AUTO_PRUNE")? }
     if std.sys.Env.var("MISE_UPGRADE_PRUNE_AFTER") is .Some(age) { o.prune = age }
     if std.sys.Env.var("MISE_PRUNE_EXCLUDE") is .Some(keep) {
-        for name in keep.split(",") { o.keep.push(name.clone()) }
+        for name in keep.split(",") { o.keep.push(name.trim()) }
     }
     if !prune { o.prune = "" }
     else {

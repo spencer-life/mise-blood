@@ -121,17 +121,15 @@ priv fn apply_upgrade(p: Project, cli: Cli, o: UpdateOptions, input: UpgradeInpu
     let lock_text = updated_lock(original_lock, updates)?
     // Validate the complete batch before downloading. A failed publication
     // can leave a verified new slot for reuse but cannot change selections.
-    if o.prune == "immediate" { fail unsupported("immediate upgrade pruning") }
+    let planned = upgrade_pruning(p, o, input, report)?
     if !missing.is_empty() { let _ = install_missing(p, input.install, missing, project)? }
     recheck_upgrade(p, cli, o, input, report.rows)?
     if input.pair is .Some(pair) { mbl.editor.write_lock_pair(pair, lock_text, config_text)? }
     if !o.quiet {
         for row in report.rows {
             std.sys.Stdio.eprintln("miseblood upgraded ${row.info.name}@${row.info.latest}")
-            if !o.prune.is_empty() && row.install && row.info.current is .Some(old) {
-                std.sys.Stdio.eprintln("miseblood kept ${row.info.name}@$old for recovery")
-            }
         }
     }
+    finish_pruning(cli, o, planned)?
     0
 }

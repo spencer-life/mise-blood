@@ -6,7 +6,7 @@ priv const COMPLETE_COMMANDS: str = """
 activate backends backend backend-list b bin-paths capabilities complete completion completions config cfg toml
 current deactivate dirs doctor dr en env e exec x fmt help hook-env install i latest link ln
 list ls list-all list-remote ls-remote outdated registry reshim run r search set ev env-vars settings shell sh status tasks task t
-tool trust untrust uninstall upgrade up unuse rm remove unset use u vars version v where which plugins p plugin plugin-list shell-alias lock
+tool trust untrust uninstall upgrade up unuse rm remove unset use u vars version v where which plugins p plugin plugin-list shell-alias lock prune
 """
 
 priv const COMPLETE_GLOBALS: str = """
@@ -71,8 +71,9 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         "search" => "--all -a --match-type -m --no-header --complete --complete-ids"
         "latest" => "--installed -i --offline --minimum-release-age --before"
         "ls-remote" | "list-remote" | "list-all" => "--json -J --prerelease --offline --minimum-release-age --before --no-versions-host"
-        "outdated" => "--json -J --bump -b --inactive --installed --offline --global -g --no-global --local"
-        "upgrade" | "up" => "--dry-run -n --dry-run-code --json -J --bump --pin --prune --no-prune --exclude -x --installed --global --local --no-global --offline"
+        "outdated" => "--json -J --bump -b --installed --inactive --offline --global -g --no-global --local"
+        "upgrade" | "up" => "--dry-run -n --dry-run-code --json -J --bump -b --pin --prune --no-prune --exclude -x --installed --inactive --global --local --no-global --offline --minimum-release-age --before"
+        "prune" => "--dry-run -n --dry-run-code --json -J --tools --configs --scheduled --quiet -q"
         "fmt" => "--check -c --stdin -s"
         "version" => "--json -J"
         "capabilities" | "dirs" => "--json"

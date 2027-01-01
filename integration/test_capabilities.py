@@ -20,6 +20,10 @@ class Capabilities(unittest.TestCase):
         self.root = Path(scratch.name).resolve()
         fixture = Fixture(self.root, "empty")
         self.env, self.project = paired_env(fixture.env), fixture.project
+        # Even a recovery preview validates that it is targeting a native
+        # store. Keep all three roots distinct from the Rust fixture.
+        for key in ("DATA", "CACHE", "STATE"):
+            self.env[f"MISEBLOOD_{key}_DIR"] = str(self.root / f"native-{key.lower()}")
         self.config = self.project / "mise.toml"
         self.config.write_text(
             '[env]\nITEM = "local"\n\n[tasks]\nwork = "touch marker"\n'
@@ -165,6 +169,12 @@ class Capabilities(unittest.TestCase):
             ["network", "write_store", "write_project"],
         )
         self.assertEqual(effects["upgrade --dry-run"], ["network"])
+        self.assertEqual(effects["upgrade --dry-run --json"], ["network"])
+        self.assertIn("write_project", effects["upgrade --bump TOOL"])
+        self.assertIn("write_user_config", effects["upgrade --global --bump TOOL"])
+        self.assertEqual(effects["prune --dry-run --json"], [])
+        self.assertEqual(effects["prune --configs"], ["write_trust"])
+        self.assertEqual(effects["prune --scheduled"], ["write_store", "write_state"])
 
     def test_every_json_inspection_example_produces_json_without_writes(self):
         info = json.loads(self.call("capabilities", "--json").stdout)
