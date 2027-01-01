@@ -378,3 +378,71 @@ skip = ["z", "a", "z"]""",
             self.config.write_text(source)
             self.call("settings", "set", "-l", "task.timeout=2s", status=1)
             self.assertEqual(self.config.read_text(), source)
+
+    def test_full_catalog_prefixes_and_completion(self):
+        for args in (
+            ("ls", "-a", "-J"),
+            ("--all", "--json-extended"),
+            ("ls", "python", "--all", "-T"),
+            ("ls", "task", "-a"),
+            ("ls", "--complete"),
+            ("ls", "unknown", "--json"),
+            ("get", "python"),
+            ("get", "task"),
+            ("get", "pypi.registry_url"),
+            ("get", "pipx.registry_url"),
+            ("get", "node.corepack"),
+            ("get", "env_shell_expand"),
+            ("get", "http_timeout"),
+        ):
+            with self.subTest(args=args):
+                self.compare("settings", *args)
+        self.assertFalse(self.config.exists())
+        self.assertFalse(self.user.exists())
+
+    def test_nondefault_catalog_values_and_sources(self):
+        self.user.write_text(
+            "[settings]\njobs=7\nidiomatic_version_file_enable_tools=['go','node']\n"
+            "minimum_release_age_excludes=['node','go']\n[settings.task]\nquiet=true\n"
+        )
+        self.env["MISE_TRUSTED_CONFIG_PATHS"] += f":{self.user.parent}"
+        self.config.write_text(
+            "[settings]\nenv_file=['.env.dev', '.env.local']\n"
+            "experimental=true\njobs=4\ndisable_hints=['z','a','z']\n"
+            "minimum_release_age_excludes=['go','python']\n"
+            "idiomatic_version_file_enable_tools=['python','node']\n"
+            "[settings.task]\nhistory=false\n[settings.python]\nvenv_stdlib=true\n"
+        )
+        self.env.update(MISE_JOBS="12", MISE_TASK_HISTORY="true")
+        for args in (
+            ("ls", "-a", "--json-extended"),
+            ("ls", "task", "--json-extended"),
+            ("ls", "--all", "-T"),
+            ("-l", "--json-extended"),
+            ("ls", "--toml"),
+            ("ls", "task", "--all"),
+            ("ls", "jobs", "--all"),
+            ("ls", "env_file"),
+            ("get", "env_file"),
+            ("get", "task"),
+            ("get", "--local", "task"),
+            ("get", "minimum_release_age_excludes"),
+            ("get", "idiomatic_version_file_enable_tools"),
+        ):
+            with self.subTest(args=args):
+                self.compare("settings", *args)
+
+    def test_settings_schema_does_not_expose_secrets_or_supply_write_access(self):
+        self.config.write_text("[settings.task.cache]\nremote_token = 'private-file'\n")
+        self.env.update(
+            MISE_SOPS_AGE_KEY="private-value", MISE_UNKNOWN="private-unknown"
+        )
+        for args in (("-a", "-J"), ("--json-extended",), ("ls", "-l", "-T")):
+            text = self.call("settings", *args)
+            self.assertNotIn("private-", text)
+        for key in ("task.cache.remote_token", "sops.age_key", "unknown"):
+            self.call("settings", "get", key, status=1)
+        before = self.config.read_bytes()
+        self.call("settings", "set", "-l", "sops.age_key=private", status=1)
+        self.call("settings", "ls", "--json", "--toml", status=None)
+        self.assertEqual(self.config.read_bytes(), before)

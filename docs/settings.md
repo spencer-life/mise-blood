@@ -5,6 +5,8 @@ Run these commands from a reviewed, trusted project directory.
 ```sh
 miseblood settings get jobs
 miseblood settings ls --local --json
+miseblood settings ls task --all --json-extended
+miseblood settings ls python --toml
 miseblood settings set --local jobs 4
 miseblood settings set --local pin true
 miseblood settings set --local idiomatic_version_file_enable_tools node,python
@@ -13,16 +15,24 @@ miseblood settings get --local task.history
 miseblood settings unset --local task.history
 ```
 
-`settings get KEY` and `settings KEY` show the effective value. For the keys
-below, the CLI combines defaults from mise 2026.12.19, trusted configuration
-layers and matching environment variables such as `MISE_TASK_HISTORY`.
-`get --local` reads only explicit values in the nearest project file.
-It returns an error if the key is absent.
+`settings get KEY` and `settings KEY` show the effective value, including
+the defaults from mise 2026.12.19, trusted configuration layers and matching
+environment variables such as `MISE_TASK_HISTORY`. A group name such as
+`task` or `python` prints its effective table. `get --local` reads only
+explicit values in the nearest project file. An absent key returns an error.
 
-`settings ls` lists declarations with their source files. Add `--json` for
-merged values or `--local` to select the nearest project file. A listing
-across files requires recognized settings. For other keys, inspect explicit
-local values or use upstream mise for the full settings catalog.
+`settings ls [KEY]` lists declarations with their source files. A key selects
+a single setting or a whole group. Add `--local` to limit the report to the
+nearest project file. Use `--all` to include effective values before explicit
+declarations. A declaration can differ from the effective value when an
+environment variable overrides it. Use `get` to check which value wins.
+
+The `--json` and `--toml` formats merge declarations by key. `--json-extended`
+also reports the description, type and source file when available. The
+bundled catalog describes 389 settings. Its presence does not imply runtime
+support for every feature. The CLI omits secret-bearing entries such as
+`sops.age_key`, task cache tokens, HTTP credentials and URL replacements.
+Inspect configuration containing sensitive data only in a trusted terminal.
 
 ## Writable keys
 
@@ -41,12 +51,10 @@ local values or use upstream mise for the full settings catalog.
 | `task.timeout` | Unset | Positive whole seconds or a whole number followed by `ms`, `s`, `m`, `h` or `d` |
 | `task.output` | Unset | `interleave` or `silent` |
 
-The CLI also reads defaults for `locked`, `lockfile_idiomatic_version_files`,
-`experimental`, `raw`, `verbose`, `task.logs`,
-`task.ls_global`, `task.monorepo_depth`, `task.monorepo_respect_gitignore`,
-`task.show_full_cmd`, `task.skip` and `task.source_freshness_hash_contents`.
-These read-only entries describe the reference settings. See the
-[compatibility guide](port.md) for native feature coverage.
+The [compatibility guide](port.md) describes native feature coverage.
+To check the metadata against the pinned source, run
+`python3 scripts/settings_snapshot.py /path/to/upstream --check`.
+The binary loads its catalog offline.
 
 ## Write scope
 

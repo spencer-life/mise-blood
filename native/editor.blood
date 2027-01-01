@@ -180,7 +180,7 @@ pub fn scalar(v: toml.Value, quoted: bool) -> str {
 }
 
 // config get renders a whole table as a TOML document relative to that table.
-priv fn render_table(mut out: str, node: toml.Value, prefix: Vec<str>) {
+pub fn render_table(mut out: str, node: toml.Value, prefix: Vec<str>) {
     let .Table(entries) = node else { return }
     let fields: str = ""
     for entry in entries {

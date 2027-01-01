@@ -342,8 +342,10 @@ an existing user-owned file. Initialize Zsh completion with compinit.
 """
         "settings" => """
 settings get [--local] KEY
-Read an effective or local value. Use 'settings ls --local --json' to list
-local declarations. Writes require --local and a trusted project.
+settings ls [KEY] [--local | --all] [--json | --json-extended | --toml]
+Read an effective value or list declarations with their source files.
+Use --all for defaults, or --local for the nearest project file.
+Writes require --local and a trusted project.
 
   settings set --local KEY VALUE
   settings unset --local KEY

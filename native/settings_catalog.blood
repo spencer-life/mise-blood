@@ -1,0 +1,165 @@
+namespace mbl
+
+// Only the read path consumes the bundled upstream schema. A new metadata row
+// never authorizes mutation or a change to configuration policy.
+priv struct SettingMeta {
+    key: str,
+    kind: str,
+    env: str,
+    separator: str,
+    literal: str,
+    description: str,
+}
+
+priv fn setting_catalog() -> Map<str, SettingMeta> fails { Problem } {
+    let catalog: Map<str, SettingMeta> = Map.new()
+    for row in SETTINGS_CATALOG.split("\n") {
+        if row.is_empty() { continue }
+        let fields = row.split("|")
+        if fields.len() != 6 { fail invalid("invalid bundled setting metadata") }
+        let meta = SettingMeta {
+            key: fields[0].clone(), kind: fields[1].clone(), env: fields[2].clone(),
+            separator: fields[3].clone(), literal: fields[4].clone(), description: fields[5].clone(),
+        }
+        catalog.insert(fields[0].clone(), meta)
+    }
+    catalog
+}
+
+priv fn setting_type_label(kind: str) -> str {
+    match kind {
+        "Bool" => "boolean"
+        "BoolOrList" => "boolean | array"
+        "BoolOrString" => "boolean | string"
+        "Duration" | "Integer" => "number"
+        "ListString" | "ListPath" | "SetPath" | "SetString" => "array"
+        "IndexMap" => "object"
+        _ => "string"
+    }
+}
+
+priv fn hidden_setting(key: str) -> bool {
+    match key {
+        "ci" | "cd" | "debug" | "env_file" | "install_before" | "trace" | "log_level" => true
+        _ => false
+    }
+}
+
+priv fn sensitive_setting(key: str) -> bool {
+    match key {
+        "sops.age_key" | "task.cache.remote_token" | "task.cache_remote_token" | "http.credentials" |
+        "url_replacements" => true
+        _ => false
+    }
+}
+
+priv fn setting_default(meta: SettingMeta) -> Option<toml.Value>
+    needs { std.sys.Env } fails { Problem } {
+    if meta.literal.is_empty() {
+        match meta.key {
+            "pypi.registry_url" => return .Some(.Str("https://pypi.org/pypi/{}/json"))
+            "python.default_packages_file" => {
+                let .Some(home) = std.sys.Env.var_non_empty("HOME") else { return .None }
+                return .Some(.Str(std.path.join(home, ".default-python-packages")))
+            }
+            "all_compile" => return .Some(.Bool(false))
+            _ => return .None
+        }
+    }
+    if meta.literal == "true" { return .Some(.Bool(true)) }
+    if meta.literal == "false" { return .Some(.Bool(false)) }
+    if meta.literal == "[]" { return .Some(.Array([])) }
+    let doc = toml.parse("v = ${meta.literal}") catch {
+        _ => fail invalid("invalid bundled setting default")
+    }
+    doc.get("v")
+}
+
+priv fn setting_environment(meta: SettingMeta) -> Option<toml.Value>
+    needs { std.sys.Env } fails { Problem } {
+    if meta.env.is_empty() { return .None }
+    let .Some(bytes) = std.sys.Env.var_bytes(meta.env) else { return .None }
+    if bytes.is_empty() { return .None }
+    let raw = bytes.into_str() ?? fail invalid("invalid encoding for ${meta.env}")
+    let value: toml.Value = match meta.kind {
+        "Bool" => setting_input(.Toggle, raw.trim(), false)?
+        "Integer" => setting_input(.Count, raw.trim(), false)?
+        "BoolOrString" => {
+            if (try setting_input(.Toggle, raw.trim(), false)) is .Ok(flag) { flag.clone() }
+            else { .Str(raw) }
+        }
+        "BoolOrList" => setting_input(.Toggle, raw.trim(), false)?
+        "ListString" | "ListPath" | "SetPath" | "SetString" => {
+            let items: Vec<toml.Value> = []
+            for word in raw.split(meta.separator) {
+                let name = word.trim()
+                if !name.is_empty() { items.push(.Str(name)) }
+            }
+            .Array(items)
+        }
+        "IndexMap" => fail unsupported("map setting in the environment")
+        _ => .Str(raw)
+    }
+    .Some(value)
+}
+
+priv fn catalog_value(table: toml.Value, meta: SettingMeta, cli: Cli, local: bool, catalog: Map<str, SettingMeta>)
+    -> Option<toml.Value> needs { std.sys.Env } fails { Problem } {
+    let key = meta.key
+    if sensitive_setting(key) { return .None }
+    let value = toml.Value.select(table.clone(), key.split("."))
+    if !local {
+        if key == "task_output" || key == "task_timeout" || key == "task_skip" { return .None }
+        if setting_environment(meta)? is .Some(from_env) { value = .Some(from_env.clone()) }
+        if value.is_none() { value = setting_default(meta)? }
+        // Upstream migrates legacy task_* fields after applying the environment.
+        let alias = key.replace(".", "_")
+        if legacy_task_setting(alias) && table.get(alias) is .Some(older) {
+            if key == "task.skip" && older is .Array(names) && value is .Some(.Array(active)) {
+                let combined = active.clone()
+                for name in names { combined.push(name.clone()) }
+                value = .Some(.Array(combined))
+            } else { value = .Some(older.clone()) }
+        }
+        if key == "offline" && cli.offline { return .Some(.Bool(true)) }
+        if key == "jobs" && cli.jobs_set {
+            if cli.jobs > std.i64.MAX.to_u64() { fail invalid("jobs out of range") }
+            return .Some(.Int(cli.jobs.to_i64()))
+        }
+        if key == "jobs" && value is .Some(.Int(0)) { return .Some(.Int(1)) }
+        if key == "color" && std.sys.Env.var_non_empty("NO_COLOR").is_some() { return .Some(.Bool(false)) }
+        if key == "quiet" && known_setting(table, "verbose", cli, false, catalog)? is .Bool(true) {
+            return .Some(.Bool(false))
+        }
+        if key == "exec_auto_install" || key == "not_found_auto_install" || key == "task.run_auto_install" {
+            if known_setting(table, "auto_install", cli, false, catalog)? is .Bool(false) { return .Some(.Bool(false)) }
+        }
+        if (key == "quiet" && cli.quiet) || (key == "silent" && cli.silent) || (key == "verbose" && cli.verbose) {
+            return .Some(.Bool(true))
+        }
+    }
+    let .Some(result) = value else { return .None }
+    .Some(checked_setting(meta, result)?)
+}
+
+priv fn checked_setting(meta: SettingMeta, result: toml.Value) -> toml.Value fails { Problem } {
+    if meta.key == "env_file" && result is .Str(path) { return .Array([.Str(path.clone())]) }
+    let valid = match meta.kind {
+        "Bool" => result is .Bool(_)
+        "Integer" => result is .Int(n) && n >= 0
+        "BoolOrString" => result is .Bool(_) || result is .Str(_)
+        "BoolOrList" => result is .Bool(_) || result is .Array(_)
+        "ListString" | "ListPath" | "SetPath" | "SetString" => result is .Array(items) && !(items.any { item => !(item is .Str(_)) })
+        "IndexMap" => result is .Table(_)
+        _ => result is .Str(_)
+    }
+    if !valid { fail invalid("invalid setting type") }
+    if meta.kind == "SetString" || meta.kind == "SetPath" { return sorted_names(result) }
+    result.clone()
+}
+
+priv fn known_setting(table: toml.Value, key: str, cli: Cli, local: bool, catalog: Map<str, SettingMeta>)
+    -> toml.Value needs { std.sys.Env } fails { Problem } {
+    let meta = catalog.lookup(key) ?? fail invalid("unknown setting")
+    catalog_value(table, meta, cli, local, catalog)? ?? fail invalid("setting is not set")
+}

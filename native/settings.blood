@@ -1,36 +1,32 @@
 namespace mbl
 
-// Hand-checked scalar defaults from mise 2026.12.19 settings.toml. Unknown
-// keys never derive environment variable names or gain write access.
+// Keep edit permissions separate from the much broader discovery schema.
 @derive(Copy, std.Eq)
 priv enum SettingKind {
     Toggle, Count, Duration, Output, Names,
 }
 
+@derive(Copy)
 priv struct Setting {
     kind: SettingKind = .Toggle,
-    fallback: Option<toml.Value> = .Some(.Bool(false)),
     writable: bool = false,
 }
 
 priv fn setting(key: str) -> Option<Setting> {
     match key {
-        "jobs" => .Some(Setting { kind: .Count, fallback: .Some(.Int(8)), writable: true })
+        "jobs" | "task.history_limit" => .Some(Setting { kind: .Count, writable: true })
         "pin" | "offline" | "prefer_offline" | "quiet" | "silent" | "task.quiet" | "task.skip_depends" |
-        "task.source_freshness_equal_mtime_is_fresh" | "task.disable_spec_from_run_scripts" =>
-            .Some(Setting { writable: true })
-        "task.history" => .Some(Setting { fallback: .Some(.Bool(true)), writable: true })
-        "task.history_limit" => .Some(Setting { kind: .Count, fallback: .Some(.Int(20)), writable: true })
-        "task.timings" => .Some(Setting { fallback: .None, writable: true })
-        "task.timeout" => .Some(Setting { kind: .Duration, fallback: .None, writable: true })
-        "task.output" => .Some(Setting { kind: .Output, fallback: .None, writable: true })
+        "task.history" | "task.timings" | "task.source_freshness_equal_mtime_is_fresh" |
+        "task.disable_spec_from_run_scripts" => .Some(Setting { writable: true })
+        "task.timeout" => .Some(Setting { kind: .Duration, writable: true })
+        "task.output" => .Some(Setting { kind: .Output, writable: true })
         "locked" | "experimental" | "verbose" | "raw" | "task.logs" | "task.show_full_cmd" |
+        "lockfile_idiomatic_version_files" | "task.ls_global" | "task.monorepo_respect_gitignore" |
         "task.source_freshness_hash_contents" => .Some(Setting {})
-        "lockfile_idiomatic_version_files" | "task.ls_global" | "task.monorepo_respect_gitignore" => .Some(Setting { fallback: .Some(.Bool(true)) })
-        "task.monorepo_depth" => .Some(Setting { kind: .Count, fallback: .Some(.Int(5)) })
+        "task.monorepo_depth" => .Some(Setting { kind: .Count })
         "idiomatic_version_file_enable_tools" | "idiomatic_version_file_disable_files" =>
-            .Some(Setting { kind: .Names, fallback: .Some(.Array([])), writable: true })
-        "task.skip" => .Some(Setting { kind: .Names, fallback: .Some(.Array([])) })
+            .Some(Setting { kind: .Names, writable: true })
+        "task.skip" => .Some(Setting { kind: .Names })
         _ => .None
     }
 }
@@ -132,51 +128,15 @@ priv fn check_settings_target(p: Project, cli: Cli) needs { std.sys.Env } fails 
     }
 }
 
-priv fn effective_setting(table: toml.Value, key: str, cli: Cli, local: bool) -> toml.Value
-    needs { std.sys.Env } fails { Problem } {
-    if !local && (key == "task_output" || key == "task_timeout" || key == "task_skip") {
-        fail invalid("use the corresponding task.* setting or --local")
-    }
-    let value = toml.Value.select(table.clone(), key.split("."))
-    if !local && setting(key) is .Some(spec) {
-        if value.is_none() { value = spec.fallback.clone() }
-        let name = "MISE_${std.text.ascii_upper_str(key.replace(".", "_"))}"
-        if std.sys.Env.var_bytes(name) is .Some(bytes) && !bytes.is_empty() {
-            let raw = bytes.into_str() ?? fail invalid("invalid encoding for $name")
-            value = .Some(setting_input(spec.kind, raw.trim(), false)?)
-        }
-        // Upstream migrates legacy task_* fields after applying the environment.
-        let alias = key.replace(".", "_")
-        if legacy_task_setting(alias) && table.get(alias) is .Some(older) {
-            if key == "task.skip" && older is .Array(names) && value is .Some(.Array(active)) {
-                let combined = active.clone()
-                for name in names { combined.push(name.clone()) }
-                value = .Some(.Array(combined))
-            } else { value = .Some(older.clone()) }
-        }
-        if key == "offline" && cli.offline { return .Bool(true) }
-        if key == "jobs" && cli.jobs_set {
-            if cli.jobs > std.i64.MAX.to_u64() { fail invalid("jobs out of range") }
-            return .Int(cli.jobs.to_i64())
-        }
-        if key == "jobs" && value is .Some(.Int(0)) { return .Int(1) }
-        if key == "quiet" && effective_setting(table, "verbose", cli, false)? is .Bool(true) { return .Bool(false) }
-        if (key == "quiet" && cli.quiet) || (key == "silent" && cli.silent) || (key == "verbose" && cli.verbose) {
-            return .Bool(true)
-        }
-    }
-    let .Some(result) = value else {
-        if !local && setting(key).is_none() { fail unsupported("default for this setting") }
-        fail invalid("setting is not set")
-    }
-    if !valid_setting_type(key, result) { fail invalid("invalid setting type") }
-    normalized_setting(key, result)
-}
-
 // These fields are sorted sets in upstream settings, including local listings.
 priv fn normalized_setting(key: str, result: toml.Value) -> toml.Value {
     if (key == "task.skip" || key == "task_skip" || key == "idiomatic_version_file_enable_tools" ||
-        key == "idiomatic_version_file_disable_files") && result is .Array(items) {
+        key == "idiomatic_version_file_disable_files") { return sorted_names(result) }
+    result.clone()
+}
+
+priv fn sorted_names(result: toml.Value) -> toml.Value {
+    if result is .Array(items) {
         let unique: std.Set<str> = std.Set.new()
         for item in items {
             if item is .Str(name) { let _ = unique.insert(name.clone()) }
