@@ -39,7 +39,10 @@ priv fn completion_flags(verb: str, sub: str) -> str {
             "rm" | "remove" => "--global --path --dry-run --json --yes"
             _ => COMPLETE_LIST
         }
-        "config" if sub == "" || sub == "ls" || sub == "list" => "--json --no-header"
+        "config" if sub == "" || sub == "ls" || sub == "list" => "--json -J --no-header"
+        "config" if sub == "get" => "--file -f --path --global -g --system --override"
+        "config" | "unset" => "--file -f --path --global -g --override"
+        "set" => "--file -f --path --global -g --override --env -E --stdin --prompt --complete --remove --rm --unset"
         "settings" if sub == "get" => "--local -l"
         "settings" if sub == "" || sub == "ls" || sub == "list" => "--local -l --all -a --json -J --json-extended --toml -T"
         "settings" => "--local -l --override"

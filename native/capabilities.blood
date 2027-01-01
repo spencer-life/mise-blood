@@ -91,6 +91,8 @@ priv fn capabilities(command: str = "") -> Capabilities {
             example("tasks --json"),
             example("tasks info TASK --json"),
             example("tasks deps TASK --dot"),
+            example("tasks --usage"),
+            example("tasks plan TASK --json", ["expose_values"]),
             example("tasks history --summary --json"),
             example("tasks validate"),
             example("tasks add TASK -- PROGRAM", ["write_project"]),

@@ -96,6 +96,9 @@ Use tasks NAME -J for JSON details or tasks run for the task runner.
 
   tasks info NAME [--json]       Show a task definition and usage
   tasks deps [NAME] [--dot]      Inspect dependencies
+  tasks --usage                  Export command definitions in KDL
+  tasks plan NAME --json         Inspect declared arguments and environment overrides
+                                 Requires experimental settings. Treat values as private.
   tasks validate                 Check declarations and cycles
   tasks add NAME -- PROGRAM      Save a command in TOML
   tasks add --file NAME -- CMD   Create an executable task
