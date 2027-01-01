@@ -1,0 +1,73 @@
+namespace mbl
+
+// Resolve only trusted declarations, in the same order as the project.
+// Alias bodies are shell source when the user invokes the alias. Keep
+// ordinary dollar references literal until that point.
+priv fn shell_aliases(p: Project) -> Map<str, str> needs { std.sys.Env, std.sys.Fs, std.os.Libc }
+    fails { Problem, std.sys.IoError } {
+    let aliases: Map<str, str> = Map.new()
+    let bytes: u64 = 0
+    for layer in p.files {
+        let .Some(table) = layer.doc.get("shell_alias") else { continue }
+        require_trust(p, layer.source)?
+        let .Table(items) = table else { fail invalid("expected a shell_alias table") }
+        let site = expression_site(layer)
+        for item in items {
+            if !mbl.shell.alias_name(item.key) { fail invalid("invalid or reserved shell alias") }
+            let .Str(command) = item.value else { fail invalid("expected a string shell alias") }
+            let value = project_value(command, Changes { expand: false }, site.root, p.cwd, site.source)?.text
+            if !mbl.shell.alias_command(value) { fail invalid("expected one shell command without control characters") }
+            bytes += value.len()
+            if bytes > 1024 * 1024 { fail invalid("shell aliases exceed 1 MiB") }
+            aliases.insert(item.key.clone(), value)
+            if aliases.len() > 512 { fail invalid("too many shell aliases") }
+        }
+    }
+    aliases
+}
+
+priv fn shell_alias_command(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    fails { Problem, std.sys.IoError } {
+    let sub = cli.rest.get_cloned(0) ?? ""
+    match sub {
+        "set" | "add" | "create" | "unset" | "rm" | "remove" | "del" | "delete" => {
+            if cli.no_config || cli.local_only || cli.global_only || cli.dir != "." || !cli.profile.is_empty() ||
+                flag_env("MISE_AUTO_ENV")? || flag_env("MISE_ENV_CONF_D")? {
+                fail invalid("shell alias edits require global configuration without scope or profile overrides")
+            }
+            check_policy(Project { cwd: "", config_dir: "" })?
+            return mbl.editor.select_global(args_for(cli), .None)?
+        }
+        "get" if cli.rest.len() == 2 => {}
+        _ if cli.rest.is_empty() || cli.rest == ["--no-header"] || cli.rest == ["--json"] => {}
+        "ls" | "list" if cli.rest.len() == 1 ||
+            (cli.rest.len() == 2 && (cli.rest[1] == "--no-header" || cli.rest[1] == "--json")) => {}
+        _ => fail invalid("expected shell-alias ls, get, set or unset")
+    }
+    let p = discover(cli)?
+    check_policy(p)?
+    let aliases = shell_aliases(p)?
+    if sub == "get" {
+        let value = aliases.lookup(cli.rest[1]) ?? fail invalid("unknown shell alias")
+        output("$value\n")?
+    } else if cli.rest.contains("--json") {
+        output("${std.json.encode(aliases)}\n")?
+    } else {
+        let header = std.sys.Stdio.is_tty(1) && !cli.rest.contains("--no-header")
+        let width: u64 = if header { 5 } else { 0 }
+        for name in aliases.keys_view() { width = std.num.max(width, name.len()) }
+        let text = ""
+        if header {
+            std.text.push_pad_end(mut text, "alias", width + 1, std.text.Char(32))
+            text.push("command\n")
+        }
+        for name in aliases.keys_view() {
+            std.text.push_pad_end(mut text, name, width + 1, std.text.Char(32))
+            text.push(aliases.lookup(name) ?? "")
+            text.push("\n")
+        }
+        if text.is_empty() { text.push("\n") }
+        output(text)?
+    }
+    0
+}

@@ -118,7 +118,7 @@ priv fn frame_script(shell: str, executable: str, delta: ShellDelta) -> str {
 elif [[ "${__MBL_FRAME-}" == 'v1-@SHELL@' ]] && builtin typeset -f __miseblood_restore >/dev/null 2>&1; then
     \__miseblood_restore reload @EXE@ hook-env -s @SHELL@
 "#.replace("@SHELL@", shell).replace("@EXE@", executable))
-    if delta.keys.is_empty() && delta.paths.is_empty() {
+    if delta.keys.is_empty() && delta.paths.is_empty() && delta.aliases.is_empty() {
         code.push("fi\n")
         return code
     }
@@ -129,6 +129,7 @@ function __miseblood_apply {
 "#)
     code.push("    ${shell_local(shell)}\n")
     code.push(FRAME_START)
+    if !delta.aliases.is_empty() { code.push(alias_preflight(shell, delta.aliases)) }
     if !delta.paths.is_empty() {
         code.push(r#"    if ! @SCALAR@; then
         builtin printf '%s\n' 'miseblood: protected PATH' >&2
@@ -185,6 +186,9 @@ function __miseblood_apply {
         refresh.push(r#"            builtin export PATH="$__MBL_PRIOR_PATH"
 "#)
         undo.push(FRAME_DROP_PATH.replace("@SCALAR@", shell_scalar(shell, "PATH")))
+    }
+    if !delta.aliases.is_empty() {
+        alias_frame(mut code, mut undo, shell, delta.aliases, delta.keys.len())
     }
     unchanged.push("            return 0\n        fi\n")
     code.push(unchanged)

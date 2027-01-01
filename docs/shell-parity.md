@@ -43,3 +43,43 @@ keeps the original status and project. Zsh uses its native directory hook.
 Both shells also check the project at the prompt, including when you
 bypass a wrapper with `builtin cd`. Deactivation leaves later replacements
 and other prompt hooks intact.
+
+## Shell aliases
+
+A trusted `[shell_alias]` table defines commands for the active shell. A
+child project can override a parent alias. Review these as executable
+commands before trusting a project. An alias can change what a familiar
+command such as `git` does.
+
+```toml
+[shell_alias]
+gs = "git status"
+proj = "cd {{ config_root | quote }}"
+```
+
+```sh
+miseblood shell-alias ls
+miseblood shell-alias get proj
+miseblood shell-alias --json
+```
+
+An automatic Bash or Zsh session refreshes aliases when the project
+changes. Deactivation restores a preexisting alias and preserves changes
+you made manually. Tasks and `exec` receive no aliases. Setting
+`--no-env` on a manual refresh suppresses alias application.
+
+For a user default, first review and approve the exact private configuration
+directory as described under [user defaults](port.md#user-defaults).
+The following commands edit only its `config.toml`.
+
+```sh
+miseblood shell-alias set gs "git status"
+miseblood shell-alias set ll="ls -lh"
+miseblood shell-alias unset ll
+```
+
+Alias names start with an ASCII letter or digit and can include `_`, `-`,
+`+` and `.`. CLI names and shell control words are reserved. Commands must
+fit on one line. Dollar references stay literal until you run the alias.
+Use the `quote` filter for paths in Bash and Zsh. Only declarative templates
+are supported. A malformed or unsupported alias stops the refresh.

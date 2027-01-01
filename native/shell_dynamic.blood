@@ -72,6 +72,7 @@ priv fn shell_key(key: str) -> bool {
 @derive(std.Json)
 priv struct ShellDelta {
     variables: Map<str, str> = Map.new(),
+    aliases: Map<str, str> = Map.new(),
     keys: Vec<str> = [],
     paths: Vec<str> = [],
 }
@@ -105,6 +106,7 @@ priv fn shell_delta(cli: Cli, inherited: str, project: Project, expected: Map<st
     activate(mut changes, resolved, project)?
     let combined = changes.set.remove("PATH") ?? fail invalid("missing hook PATH")
     let delta = ShellDelta { variables: changes.set.clone() }
+    if !settings.no_env { delta.aliases = shell_aliases(project)? }
     if combined != inherited {
         if !combined.ends_with(":$inherited") { fail invalid("unsupported hook PATH replacement") }
         let prefix = combined[0..combined.len() - inherited.len() - 1].clone()

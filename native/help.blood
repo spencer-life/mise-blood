@@ -24,6 +24,7 @@ Projects and shells
   vars, set, unset                Read variables and edit the local environment
   activate, hook-env, deactivate  Refresh a Bash or Zsh environment
   shell, sh                      Select installed tools for this session
+  shell-alias                    Inspect aliases and edit user defaults
   completion                      Print Bash or Zsh completion code
   capabilities                    List CLI operations and possible effects
   dirs                            Show configuration and storage directories
@@ -229,6 +230,17 @@ Examples:
   miseblood exec -c 'printf "%s" "hello"'
 
 Use -c or --command to run a script through the login shell.
+"""
+        "shell-alias" => """
+shell-alias [ls] [--no-header | --json]
+shell-alias get NAME
+shell-alias set NAME COMMAND
+shell-alias set NAME=COMMAND
+shell-alias unset NAME
+
+List aliases from trusted [shell_alias] tables. Set and unset edit only
+your separately approved miseblood config.toml. Aliases are shell commands.
+Review each one before using it.
 """
         "shell" | "sh" => """
 shell TOOL@VERSION [TOOL@VERSION ...]

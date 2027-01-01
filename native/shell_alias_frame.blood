@@ -1,0 +1,57 @@
+namespace mbl
+
+// Only read built-in alias maps. Before applying any project changes, check
+// that these are still ordinary shell maps and no global Zsh alias collides.
+priv fn alias_map_guard(shell: str) -> str {
+    if shell == "bash" {
+        return r#"[[ "$(builtin declare -p BASH_ALIASES 2>/dev/null || :)" == 'declare -A BASH_ALIASES='* ]]"#
+    }
+    r#"[[ "${(t)aliases}" == association-*-special ]]"#
+}
+
+priv fn alias_preflight(shell: str, aliases: Map<str, str>) -> str {
+    let guard = alias_map_guard(shell)
+    let code = "    if ! $guard; then\n        builtin printf '%s\\n' 'miseblood: unsupported shell alias map' >&2\n        return 1\n    fi\n"
+    if shell == "zsh" {
+        for key in aliases.keys_view() {
+            code.push(r#"    if [[ -n "${galiases[@KEY@]+x}" ]]; then
+        builtin printf '%s\n' 'miseblood: protected global alias @KEY@' >&2
+        return 1
+    fi
+"#.replace("@KEY@", key))
+        }
+    }
+    code
+}
+
+priv const ALIAS_SAVE: str = r#"    __MBL_SET[@INDEX@]="${@MAP@[@KEY@]+x}"
+    __MBL_SAVED[@INDEX@]="${@MAP@[@KEY@]-}"
+    builtin alias -- @ASSIGN@
+    __MBL_LAST[@INDEX@]="${@MAP@[@KEY@]}"
+"#
+
+priv const ALIAS_RESTORE: str = r#"            if [[ -n "${@MAP@[@KEY@]+x}" ]] && builtin test "${@MAP@[@KEY@]-}" = "${__MBL_LAST[@INDEX@]-}"; then
+                if [[ "${__MBL_SET[@INDEX@]-}" == x ]]; then
+                    builtin alias -- "@KEY@=${__MBL_SAVED[@INDEX@]-}"
+                else
+                    builtin unalias -- @KEY@
+                fi
+            fi
+"#
+
+// Use private, unexported slots after the environment snapshots. Neither
+// saved aliases nor replacements ever pass through eval as a command.
+priv fn alias_frame(mut code: str, mut undo: str, shell: str, aliases: Map<str, str>, offset: u64) {
+    let name = if shell == "bash" { "BASH_ALIASES" } else { "aliases" }
+    let keys = aliases.keys_view()
+    undo.push("        if ${alias_map_guard(shell)}; then\n")
+    for i in 0..keys.len() {
+        let key = keys[i]
+        let index = offset + i + 1
+        let command = aliases.lookup(key) ?? continue
+        code.push(ALIAS_SAVE.replace("@MAP@", name).replace("@KEY@", key).replace("@INDEX@", "$index")
+            .replace("@ASSIGN@", std.os.shell_quote("$key=$command")))
+        undo.push(ALIAS_RESTORE.replace("@MAP@", name).replace("@KEY@", key).replace("@INDEX@", "$index"))
+    }
+    undo.push("        fi\n")
+}

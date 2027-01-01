@@ -84,6 +84,13 @@ priv fn simple_project(doc: toml.Value, source: str) -> bool needs { std.sys.Env
     for entry in entries {
         match entry.key {
             "tasks" | "task_config" | "vars" | "redactions" | "description" => {},
+            "shell_alias" => {
+                let .Table(aliases) = entry.value else { return false }
+                for item in aliases {
+                    let .Str(command) = item.value else { return false }
+                    if !mbl.shell.alias_name(item.key) || !mbl.shell.alias_command(command) { return false }
+                }
+            },
             "settings" => {
                 let .Table(settings) = entry.value else { return false }
                 for item in settings {

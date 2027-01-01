@@ -85,6 +85,7 @@ priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 nee
         return mbl.shell.run(["activate", opts.name.clone(), "--shims"])?
     }
     if cli.verb == "activate" || cli.verb == "hook-env" { return dynamic_shell(cli)? }
+    if cli.verb == "shell-alias" { return shell_alias_command(cli)? }
     if cli.verb == "shell" || cli.verb == "sh" { return select_shell_tools(cli)? }
     let sub = cli.rest.get_cloned(0) ?? ""
     if cli.verb == "tasks" && (sub == "add" || sub == "set" || sub == "rm" || sub == "remove") {

@@ -138,6 +138,9 @@ priv fn capabilities(command: str = "") -> Capabilities {
             example("hook-env -s bash", ["shell_code"]),
             example("completion bash", ["shell_code"]),
             example("shell TOOL@VERSION", ["shell_code"]),
+            example("shell-alias ls --json"),
+            example("shell-alias set NAME COMMAND", ["write_user_config"]),
+            example("shell-alias unset NAME", ["write_user_config"]),
         ],
     }
     if !name.is_empty() { info.examples = info.examples.filter { item => item.argv[0] == name } }

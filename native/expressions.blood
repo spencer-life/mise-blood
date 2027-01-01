@@ -215,6 +215,7 @@ priv fn expr_filter(mut e: Expression, incoming: Option<str>, cwd: str) -> str f
         fail unsupported("Unicode case conversion")
     }
     match name {
+        "quote" => std.os.shell_quote(value)
         "upper" => std.text.ascii_upper_str(value)
         "lower" => std.text.ascii_lower_str(value)
         "capitalize" => if value.is_empty() { "" } else {

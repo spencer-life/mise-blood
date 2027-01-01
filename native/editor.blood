@@ -243,8 +243,8 @@ priv fn edited(text: str, r: Request) -> str fails { Issue } {
                 if !(previous is .Str(_)) && !(previous is .Bool(_) && change.section == "env") {
                     fail Issue { message: "use upstream mise to edit a structured or non-string value", status: 2 }
                 }
-                if r.mode == .ConfigUnset && entries.len() == 1 {
-                    // config unset prunes the section when it deletes its last key.
+                if entries.len() == 1 && (r.mode == .ConfigUnset || (change.section == "shell_alias" && r.mode == .Unset)) {
+                    // Both removals prune the section when deleting its last key.
                     ops.push(.Del { path: change.section.clone(), if_exists: false })
                     continue
                 }
@@ -330,7 +330,8 @@ priv fn utf8(move bytes: std.bytes.Bytes) -> str fails { Issue } {
 }
 
 priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Issue, std.sys.IoError } {
-    let r = request(args)?
+    let alias_edit = plan.global && (args.get_cloned(0) ?? "") == "shell-alias"
+    let r = if alias_edit { shell_alias_request(args)? } else { request(args)? }
     if r.mode == .Stdin {
         let input = utf8(std.sys.Stdio.read_all_bytes(LIMIT)?)?
         std.sys.Stdio.write_out(formatted(input)?)?
@@ -343,7 +344,7 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection
     let selecting = r.mode == .Use || r.mode == .Unuse
     let file = if plan.global { "config.toml" } else { "mise.toml" }
     if plan.global {
-        if !selecting || plan.prepare { fail usage() }
+        if (!selecting && !alias_edit) || plan.prepare { fail usage() }
         global_location(cwd)?
     } else if writing { authorize(cwd, trusted)? }
 

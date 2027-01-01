@@ -9,11 +9,11 @@ pub fn select_global(args: Vec<str>, pin: Option<bool>) -> u8
 }
 
 // Defaults influence neither the local selection nor installation policy.
-// Permit only an independently approved, ordinary [tools] table or empty file.
+// Allow ordinary tools and shell aliases in the independently approved file.
 pub fn plain_defaults(doc: toml.Value, source: str) -> bool
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
     let .Table(entries) = doc else { return false }
-    if (entries.any { field => field.key != "tools" }) { return false }
+    if (entries.any { field => field.key != "tools" && field.key != "shell_alias" }) { return false }
     let dir = mbl.layout.config_dir()
     if source != std.path.join(dir, "config.toml") || !simple_project(doc, source) { return false }
     global_location(dir) ?? return false
