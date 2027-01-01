@@ -4,6 +4,27 @@ Use `miseblood generate`, `miseblood gen` or `miseblood g` from a reviewed,
 trusted project. Generation reads task metadata without running the tasks.
 It omits hidden and global tasks.
 
+## Configuration
+
+```sh
+miseblood generate config --dry-run
+miseblood generate config
+miseblood generate config --tool-versions .tool-versions --dry-run
+```
+
+Generation creates a commented `mise.toml` starter without opening an
+editor. A different TOML path may be provided inside the current project.
+An existing file is preserved unless `--force` requests replacement.
+
+`--tool-versions` merges simple version lists into the target instead.
+It preserves other sections and comments, maps names such as `nodejs` to
+`node` and can import several versions of one tool. It refuses structured
+tool entries and version expressions. Preview the result before writing.
+
+Use `--global` only for the independently approved, private miseblood
+configuration directory described under [user defaults](port.md#user-defaults).
+A project trust grant alone cannot authorize that write.
+
 ## Task documentation
 
 ```sh

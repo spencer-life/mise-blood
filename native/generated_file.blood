@@ -10,6 +10,7 @@ priv struct GeneratedFile {
     expected: Option<str> = .None,
     executable: bool = false,
     force: bool = false,
+    global_config: bool = false,
 }
 
 priv fn generated_existing(dir: std.os.DirFd, name: str) -> Option<str>
@@ -55,14 +56,14 @@ priv fn generated_publish(dir: std.os.DirFd, name: str, file: GeneratedFile, pre
 }
 
 priv fn generated_store(file: GeneratedFile, preview: bool)
-    needs { std.sys.Fs, std.os.Libc, std.sys.Clock, mbl.tools.Publish } fails { std.os.Errno } {
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, mbl.tools.Publish } fails { std.os.Errno } {
     let parent = std.path.parent(file.path) ?? fail std.os.Errno { code: std.os.EINVAL }
     let name = std.path.file_name(file.path) ?? fail std.os.Errno { code: std.os.EINVAL }
     if !mbl.shell.safe_path(file.path) || !std.path.is_normalized(file.path) ||
         name.is_empty() || parent == "/" || file.body.len() > 16 * 1024 * 1024 {
         fail std.os.Errno { code: std.os.EINVAL }
     }
-    let dir = open_store_directory(parent, if preview { .Read } else { .Create }) catch {
+    let dir = open_store_directory(parent, if preview { .Read } else if file.global_config { .Existing } else { .Create }) catch {
         std.os.Errno { code } if preview && code == std.os.ENOENT && file.expected.is_none() => return,
         e => fail e,
     }
@@ -73,10 +74,15 @@ priv fn generated_store(file: GeneratedFile, preview: bool)
     }
     let lock = lock_state(dir, false)?
     defer std.os.close_quiet(move lock)
+    if file.global_config && !mbl.editor.generated_global_target(file.path, dir) {
+        fail std.os.Errno { code: std.os.EPERM }
+    }
     let prior = generated_existing(dir, name)?
     if file.expected.is_some() && file.expected != prior { fail std.os.Errno { code: std.os.EAGAIN } }
     if prior is .Some(old) {
         if old == file.body && (!file.executable || dir.access_bytes(name, std.os.X_OK)) { return }
+        let existing = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if (std.sys.stat_mode(existing) & 0o200u16) == 0 { fail std.os.Errno { code: std.os.EPERM } }
         if !file.force && file.expected.is_none() && (file.marker.is_empty() || !old.starts_with(file.marker)) {
             fail std.os.Errno { code: std.os.EEXIST }
         }
@@ -85,7 +91,7 @@ priv fn generated_store(file: GeneratedFile, preview: bool)
 }
 
 priv fn generate_file(file: GeneratedFile, preview: bool = false)
-    needs { std.sys.Fs, std.os.Libc, std.sys.Clock, mbl.tools.Publish } fails { Problem } {
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, mbl.tools.Publish } fails { Problem } {
     generated_store(file, preview) catch {
         std.os.Errno { code } if code == std.os.EEXIST => fail invalid("a different file already exists at ${file.path}"),
         _ => fail invalid("generated files require a safe, writable, user-owned destination without links"),

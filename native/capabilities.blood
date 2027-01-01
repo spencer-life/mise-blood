@@ -163,6 +163,8 @@ priv fn capabilities(command: str = "") -> Capabilities {
             example("activate bash", ["shell_code"]),
             example("deactivate", ["shell_code"]),
             example("hook-env -s bash", ["shell_code"]),
+            example("generate config --dry-run"),
+            example("generate config", ["write_project"]),
             example("generate install-script", ["shell_code"]),
             example("generate github-action"),
             example("generate github-action --write", ["write_project"]),

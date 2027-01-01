@@ -321,6 +321,7 @@ Call hook-env to print one refresh, then evaluate its output.
         "deactivate" => "deactivate [bash|fish|zsh]\nPrint shell commands to restore the prior environment.\n"
         "hook-env" => "hook-env --shell bash|fish|zsh\nPrint one environment refresh for the active shell.\n"
         "generate" | "gen" | "g" => """
+generate config [PATH | --global] [--dry-run] [--force] [--tool-versions FILE]
 generate task-docs [--style simple|detailed] [-o FILE [--inject]]
 generate task-docs --multi [--index] -o DIR
 generate task-stubs [--dir DIR] [--mise-bin PATH] [--dry-run]

@@ -4,9 +4,12 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import textwrap
+import tomllib
 from pathlib import Path
 
+from bench.workloads import paired_env
 from integration.test_shell import ShellFixture
 
 
@@ -317,3 +320,91 @@ class GenerateInstaller(GenerationFixture):
         self.generate("github-action", "--write", "--name=../../outside", ok=False)
         self.generate("github-action", "--task", "${{ secrets.TOKEN }}", ok=False)
         self.generate("github-action", "--upgrade-pr", ok=False)
+
+
+class GenerateConfig(GenerationFixture):
+    def test_preview_and_creation_preserve_existing_config_by_default(self):
+        original = self.config.read_bytes()
+        template = self.generate("config", "--dry-run")
+        self.assertEqual(tomllib.loads(template), {})
+        self.generate("config", ok=False)
+        self.assertEqual(self.config.read_bytes(), original)
+        self.generate("config", "other/preview.toml")
+        self.assertEqual((self.project / "other/preview.toml").read_text(), template)
+        self.config.chmod(0o400)
+        self.generate("config", "--force", ok=False)
+        self.assertEqual(self.config.read_bytes(), original)
+        self.config.chmod(0o600)
+        self.generate("config", "--force")
+        self.assertEqual(self.config.read_text(), template)
+        self.generate("config", ok=False)
+
+    def test_versions_import_matches_reference_and_preserves_other_sections(self):
+        source = self.project / ".tool-versions"
+        source.write_text("nodejs 24.9.0\npython 3.13 3.12 # comment\n")
+        self.config.write_text(
+            '# original\n[env]\nX="value"\n[tools]\nnode="20" # retained\n'
+        )
+        original = self.config.read_bytes()
+        cmd = ("config", "--tool-versions", ".tool-versions")
+        rust = self.invoke([self.reference, "generate", *cmd, "-n"], self.env)
+        preview = self.generate(*cmd, "--dry-run")
+        self.assertEqual(tomllib.loads(preview), tomllib.loads(rust.stdout))
+        self.assertIn("# retained", preview)
+        self.assertEqual(self.config.read_bytes(), original)
+        self.generate(*cmd)
+        self.assertEqual(self.config.read_text(), preview)
+        self.assertEqual(
+            tomllib.loads(preview)["tools"],
+            {"node": "24.9.0", "python": ["3.13", "3.12"]},
+        )
+
+    def test_rejects_invalid_or_structured_version_edits_and_untrusted_input(self):
+        source = self.project / ".tool-versions"
+        cmd = ("config", "-t", ".tool-versions")
+        original = self.config.read_bytes()
+        for text in ("node\n", "node {{exec}}\n", "node ../host\n"):
+            source.write_text(text)
+            self.generate(*cmd, ok=False)
+            self.assertEqual(self.config.read_bytes(), original)
+        source.write_text("node 24\n")
+        self.generate(*cmd, ok=False, MISE_TRUSTED_CONFIG_PATHS="")
+        self.config.write_text('[tools]\nnode={version="20", custom=true}\n')
+        original = self.config.read_bytes()
+        self.generate(*cmd, ok=False)
+        self.assertEqual(self.config.read_bytes(), original)
+        self.generate("config", "-f", "../outside.toml", ok=False)
+        self.generate("config", "-f", "not-a-config", ok=False)
+
+    def test_user_defaults_require_separate_private_directory_approval(self):
+        target = self.root / "private"
+        target.mkdir(mode=0o700)
+        env = {
+            "MISEBLOOD_CONFIG_DIR": str(target),
+            "MISEBLOOD_SYSTEM_CONFIG_DIR": str(self.root / "system"),
+        }
+
+        def generate(*flags):
+            # Explicitly separate user directories after the differential
+            # fixture populates equivalent settings for both CLIs.
+            return subprocess.run(
+                [self.blood, "generate", "config", "--global", *flags],
+                env=paired_env(self.env) | env,
+                cwd=self.project,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+
+        self.assertNotEqual(generate().returncode, 0)
+        self.assertEqual(list(target.iterdir()), [])
+        env["MISEBLOOD_TRUSTED_CONFIG_PATHS"] = str(target)
+        result = generate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = target / "config.toml"
+        self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(tomllib.loads(config.read_text()), {})
+        self.assertNotEqual(generate("other.toml").returncode, 0)
+        self.assertEqual(list(target.iterdir()), [config])

@@ -31,7 +31,7 @@ priv fn generation_path(base: str, destination: str) -> str fails { Problem } {
 
 // Detect conflicting destinations before writing any member of a batch.
 priv fn generation_batch(files: Vec<GeneratedFile>, cwd: str, quiet: bool, preview: bool = false)
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, mbl.tools.Publish } fails { Problem, std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, mbl.tools.Publish } fails { Problem, std.sys.IoError } {
     let names: std.BTreeMap<str, bool> = std.BTreeMap.new()
     for file in files {
         if names.contains(file.path) { fail invalid("generated files share a destination") }
@@ -71,6 +71,7 @@ priv fn generate_command(cli: Cli) -> u8
     match sub {
         "task-docs" | "task-stubs" => generate_tasks(cli, sub == "task-docs")?
         "git-pre-commit" => generate_git_hook(cli)?
+        "config" => generate_config(cli)?
         "install-script" | "bootstrap" => generate_installer(cli)?
         "github-action" | "devcontainer" => generate_ci(cli, sub == "github-action")?
         _ => fail invalid("unknown generate subcommand")

@@ -1,0 +1,130 @@
+namespace mbl
+
+priv const STARTER_CONFIG: str = r#"# Shared project configuration for miseblood.
+# Uncomment the tools and environment settings you need.
+
+# [tools]
+# node = "24"
+# python = "3.13"
+
+# [env]
+# NODE_ENV = "development"
+# _.path = "./node_modules/.bin"
+
+# [tasks]
+# check = "npm test"
+"#
+
+priv struct ConfigGenerator {
+    global: bool = false,
+    preview: bool = false,
+    quiet: bool = false,
+    force: bool = false,
+    path: str = "",
+    source: str = "",
+}
+
+priv fn config_generator(cli: Cli) -> ConfigGenerator fails { Problem } {
+    let opts = ConfigGenerator { global: cli.global_only, quiet: cli.quiet || cli.silent }
+    let i: u64 = 1
+    while i < cli.rest.len() {
+        let flag = cli.rest[i]
+        match flag {
+            "-g" | "--global" => opts.global = true
+            "-n" | "--dry-run" => opts.preview = true
+            "-f" | "--force" => opts.force = true
+            "-q" | "--quiet" | "--silent" => opts.quiet = true
+            "-t" | "--tool-versions" => opts.source = option_value(cli.rest, mut i)?
+            _ if flag.starts_with("--tool-versions=") => opts.source = generation_value(cli.rest, mut i)?
+            _ if !flag.starts_with("-") && opts.path.is_empty() => opts.path = flag.clone()
+            _ => fail invalid("invalid generate config option")
+        }
+        i += 1
+    }
+    if opts.global && (!opts.path.is_empty() || cli.local_only || cli.dir != "." || !cli.profile.is_empty()) {
+        fail invalid("global configuration requires an unambiguous user config path")
+    }
+    if !opts.path.is_empty() && !opts.path.ends_with(".toml") { fail invalid("expected a TOML configuration path") }
+    if opts.path.is_empty() { opts.path = "mise.toml" }
+    opts
+}
+
+// Import only literal version lists. Use the same asdf tool aliases as
+// the resolver and the TOML editor to keep other sections and comments.
+priv fn import_versions(before: str, versions: str, source: str) -> str fails { Problem } {
+    let catalog = mbl.tools.Catalog {}
+    mbl.tools.asdf(mut catalog, versions, source)
+    if !catalog.unsupported.is_empty() || catalog.requests.is_empty() {
+        fail invalid("expected tool and version pairs in a .tool-versions file")
+    }
+    let doc = parsed(before, "existing config")?
+    let operations: Vec<toml.EditOp> = []
+    for (name, request) in catalog.requests.entries() {
+        if doc.get("tools") is .Some(table) {
+            if !(table is .Table(_)) { fail invalid("expected a tools table") }
+            if table.get(name) is .Some(previous) {
+                let _ = as_list(previous, "existing tool versions")?
+            }
+        }
+        let parts = std.bytes.Bytes.new()
+        toml.write_toml_key_path(mut parts, ["tools", name.clone()])
+        let values: Vec<str> = []
+        for value in request.versions {
+            if !release_label(value) { fail invalid("expected simple version labels") }
+            values.push(toml.format_toml_string(value))
+        }
+        let raw_value = if values.len() == 1 { values[0].clone() } else { "[${std.text.join(values, ", ")}]" }
+        operations.push(.Set { path: parts.into_str_lossy(), raw_value, as_string: false })
+    }
+    toml.edit(before, operations) catch {
+        _ => fail invalid("cannot safely merge the tool versions into this document")
+    }
+}
+
+priv fn generate_config(cli: Cli)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let opts = config_generator(cli)?
+    check_policy(Project { cwd: "", config_dir: "" })?
+    if cli.no_config { fail invalid("generate config needs configuration access") }
+    let cwd = std.path.resolve(cli.dir)?
+    let path = if opts.global { std.path.join(mbl.layout.config_dir(), "config.toml") }
+        else { generation_path(cwd, opts.path)? }
+    if !opts.global && !mbl.editor.generated_local_target(cwd, path) {
+        fail invalid("use --global for the independently approved miseblood config")
+    }
+    if !opts.source.is_empty() || (!opts.global && !opts.preview) {
+        let request = cli.clone()
+        request.global_only = false
+        let _ = generation_project(request)?
+    }
+    if !opts.preview && !opts.force && opts.source.is_empty() && std.sys.Fs.exists(path)? {
+        fail invalid("a configuration already exists. Review it before using --force")
+    }
+    let file = GeneratedFile { path: path.clone(), body: STARTER_CONFIG.clone(),
+        force: opts.force, global_config: opts.global }
+    if !opts.source.is_empty() {
+        let source = generation_path(cwd, opts.source)?
+        if source == path { fail invalid("the source and destination must differ") }
+        let versions = generation_read(source)?
+        if std.sys.Fs.exists(path)? {
+            if opts.global {
+                let dir = store_directory(mbl.layout.config_dir(), false) ?? fail invalid("expected a private config directory")
+                defer std.os.DirFd.close_quiet(move dir)
+                if !mbl.editor.generated_global_target(path, dir) { fail invalid("user configuration requires separate approval") }
+            }
+            file.expected = .Some(generation_read(path)?)
+        }
+        file.body = import_versions(file.expected ?? "", versions, source)?
+    }
+    if opts.preview {
+        output(file.body)?
+        if !file.body.ends_with("\n") { output("\n")? }
+    } else {
+        generate_file(file)?
+    }
+    if !opts.quiet {
+        let action = if opts.preview { "would write" } else { "wrote" }
+        std.sys.Stdio.eprintln("miseblood $action $path")
+    }
+}
