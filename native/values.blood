@@ -21,39 +21,73 @@ priv fn value_rows(values: Map<str, ValueSource>) needs { std.sys.Stdio } fails 
     }
 }
 
+// With a local mise.toml or .mise.toml the named set query reads the
+// assignment itself. Listing all values instead shows resolved file entries.
+priv fn declared_values(doc: toml.Value, source: str, mut values: Map<str, ValueSource>) fails { Problem } {
+    let .Table(entries) = doc else { fail invalid("expected environment table") }
+    for e in entries {
+        if e.key == "_" || e.key == "mise" { continue }
+        if env_assignment(e.value)? is .Set(value) {
+            values.insert(e.key.clone(), ValueSource { value: value.clone(), source: source.clone() })
+        }
+    }
+}
+
+priv fn local_values(p: Project, mut values: Map<str, ValueSource>) -> bool fails { Problem } {
+    for path in [std.path.join(p.cwd, "mise.toml"), std.path.join(p.cwd, ".mise.toml")] {
+        for layer in p.files {
+            if layer.source != path { continue }
+            if layer.doc.get("env") is .Some(env) {
+                if env is .Array(groups) {
+                    for group in groups { declared_values(group, path, mut values)? }
+                } else { declared_values(env, path, mut values)? }
+            }
+            return true
+        }
+    }
+    false
+}
+
+priv fn sourced_values(entries: Map<str, str>, sources: Map<str, str>, mut values: Map<str, ValueSource>) {
+    for name in entries.keys_view() {
+        let value = entries.lookup(name) ?? continue
+        let source = sources.lookup(name) ?? continue
+        values.insert(name.clone(), ValueSource { value, source })
+    }
+}
+
 priv fn read_values(p: Project, cli: Cli) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Problem, std.sys.IoError } {
     let vars = cli.verb == "vars"
     let field = if vars { "vars" } else { "env" }
     let names: Vec<str> = []
     let json = false
     let extended = false
+    let listing = false
+    let headerless = false
     for i in 0..cli.rest.len() {
         let s = cli.rest[i]
-        if vars && i == 0 && (s == "ls" || s == "list") { continue }
-        if vars && s == "--json" { json = true }
+        if vars && i == 0 && (s == "ls" || s == "list") { listing = true; continue }
+        if vars && (s == "--json" || s == "-J") { json = true }
+        else if vars && s == "--no-header" { headerless = true }
         else if vars && s == "--json-extended" { extended = true }
         else if s.starts_with("-") || s.contains("=") || (vars && (s == "prompt" || s == "unset")) {
             fail unsupported("${cli.verb} option or write operation")
         } else { names.push(s.clone()) }
     }
+    if (json && extended) || (headerless && (json || extended)) { fail invalid("choose one vars output format") }
+    if listing && !names.is_empty() { fail invalid("vars ls lists all variables") }
     if (json || extended) && !names.is_empty() { fail invalid("JSON output lists all variables") }
     if !vars && cli.no_env { fail invalid("environment loading is disabled") }
-    let resolved = project_env(p)?
-    let values: Map<str, ValueSource> = Map.new()
-    for layer in p.files {
-        let .Some(doc) = layer.doc.get_table(field) else { continue }
-        let .Table(entries) = doc else { continue }
-        for e in entries {
-            if !vars && (e.key == "_" || e.key == "mise") { continue }
-            let value = if vars { resolved.vars.lookup(e.key) ?? continue }
-                else if names.is_empty() { resolved.set.lookup(e.key) ?? continue }
-                else if e.value is .Bool(false) {
-                    let _ = values.remove(e.key)
-                    continue
-                }
-                else { scalar(e.value)? }
-            values.insert(e.key.clone(), ValueSource { value, source: layer.source.clone() })
+    let resolved = project_env(p, true, vars)?
+    if !cli.quiet && !cli.silent {
+        for warning in resolved.warnings {
+            std.sys.Stdio.eprintln("miseblood: warning: ${std.text.escape_term_hazards(warning)}")
         }
+    }
+    let values: Map<str, ValueSource> = Map.new()
+    if vars { sourced_values(resolved.vars, resolved.var_sources, mut values) }
+    else if names.is_empty() || !local_values(p, mut values)? {
+        sourced_values(resolved.set, resolved.sources, mut values)
     }
     if !names.is_empty() {
         let text = ""

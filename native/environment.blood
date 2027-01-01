@@ -15,10 +15,13 @@ priv struct Changes {
     remove: Set<str> = Set.new(),
     paths: Vec<str> = [],
     expand: bool = true,
-    // Record origins only for extended reports, never the inherited environment.
-    report_sources: bool = false,
+    // Keep origins through validation. Required values must come from a
+    // different declaration or the caller's environment.
     sources: Map<str, str> = Map.new(),
     vars: Map<str, str> = Map.new(),
+    var_sources: Map<str, str> = Map.new(),
+    required: Vec<EnvRequirement> = [],
+    warnings: Vec<str> = [],
     // New declarative values are data, never task source or dotenv filenames.
     data_only: Set<str> = Set.new(),
 }
@@ -39,7 +42,7 @@ priv fn assign(mut changes: Changes, key: str, value: str) fails { Problem } {
 
 priv fn source_value(mut changes: Changes, key: str, value: str, source: str) fails { Problem } {
     assign(mut changes, key, value)?
-    if changes.report_sources { changes.sources.insert(key.clone(), source.clone()) }
+    changes.sources.insert(key.clone(), source.clone())
 }
 
 priv fn lookup(env: Changes, key: str) -> Option<str> needs { std.sys.Env } {
@@ -137,28 +140,24 @@ priv fn apply_env(mut changes: Changes, value: toml.Value, p: Project, root: str
     for e in pairs {
         if e.key == "_" || e.key == "mise" {
             env_directives(mut changes, e.value, p, root, site)?
+        } else if !site.source.is_empty() {
+            resolve_assignment(mut changes, e.key, env_assignment(e.value)?, false, site, p.cwd)?
         } else if e.value is .Bool(false) {
-            if !variable_name(e.key) { fail invalid("invalid environment key") }
-            let _ = changes.set.remove(e.key)
-            if changes.report_sources { let _ = changes.sources.remove(e.key) }
-            let _ = changes.remove.insert(e.key.clone())
-        } else if site.source.is_empty() {
+            unset_env(mut changes, e.key)?
+        } else {
             let result = render(scalar(e.value)?, root, p.cwd, changes)?
             let expanded = expand_env(result, changes)?
             if !changes.data_only.is_empty() && result.contains("$") {
                 let _ = changes.data_only.insert("env.${e.key}")
             }
             assign(mut changes, e.key, expanded)?
-        } else {
-            let resolved = project_value(scalar(e.value)?, changes, site.root, p.cwd, site.source)?
-            if resolved.data_only { let _ = changes.data_only.insert("env.${e.key}") }
-            source_value(mut changes, e.key, resolved.text, site.source)?
         }
     }
 }
 
-priv fn project_env(p: Project, report_sources: bool = false) -> Changes needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
-    let changes = Changes { report_sources }
+priv fn project_env(p: Project, report_sources: bool = false, inspect_vars: bool = false)
+    -> Changes needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let changes = Changes {}
     for layer in p.files {
         if layer.doc.get_table("settings") is .Some(settings) {
             if settings.get_bool("env_shell_expand") is .Some(value) {
@@ -181,23 +180,17 @@ priv fn project_env(p: Project, report_sources: bool = false) -> Changes needs {
         if (doc.get("hooks").is_some() && !flag_env("MISE_NO_HOOKS")?) || doc.get("secrets").is_some() || doc.get("redactions").is_some() {
             fail unsupported("hooks, secrets or redactions")
         }
-        if doc.get_table("vars") is .Some(vars) {
+        if doc.get("vars") is .Some(vars) {
             require_trust(p, layer.source)?
             let site = expression_site(layer)
-            if vars is .Table(entries) {
-                for e in entries {
-                    if e.value is .Bool(false) {
-                        let _ = changes.vars.remove(e.key)
-                        let _ = changes.remove.insert(e.key.clone())
-                        continue
-                    }
-                    let value = project_value(scalar(e.value)?, changes, site.root, p.cwd, site.source)?
-                    if value.data_only { let _ = changes.data_only.insert("vars.${e.key}") }
-                    changes.vars.insert(e.key.clone(), value.text)
-                }
+            let .Table(entries) = vars else { fail invalid("expected a variables table") }
+            for e in entries {
+                resolve_assignment(mut changes, e.key, env_assignment(e.value)?, true, site, p.cwd)?
             }
         }
     }
+    check_required(mut changes, true, inspect_vars)?
+    if !inspect_vars { changes.var_sources.clear() }
     changes.remove.clear()
     for layer in p.files {
         let doc = layer.doc
@@ -216,6 +209,8 @@ priv fn project_env(p: Project, report_sources: bool = false) -> Changes needs {
             } else { apply_env(mut changes, env, p, layer.root, site)? }
         }
     }
+    check_required(mut changes, false)?
+    if !report_sources { changes.sources.clear() }
     changes
 }
 

@@ -158,3 +158,80 @@ class Environment(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             path = f"{self.project}/one two:{self.project}/three:{self.env['PATH']}"
             self.assertEqual(proc.stdout, f"{value}\n\n{path}\n")
+
+    def test_defaults_are_lazy_and_required_values_can_come_from_later_sources(self):
+        self.config.write_text("""[vars]
+REGION = { default = "fallback" }
+CHANNEL = { required = "Select the channel in a local override" }
+"build-name" = "demo"
+[env]
+HTTP_PORT = { default = 3000 }
+NOTE = { default = "{{env.MISSING}}" }
+LEVEL = { default = "$REGION/{{vars.REGION}}" }
+ENABLED = { value = true }
+REMOVE = { value = false }
+PICK = { required = true }
+SUMMARY = { value = "{{vars['build-name']}}/{{vars.CHANNEL}}:$HTTP_PORT" }
+""")
+        local = self.project / "mise.local.toml"
+        local.write_text(
+            '[vars]\nCHANNEL="edge"\n[env]\nHTTP_PORT={default=2026}\nPICK="done"\n'
+        )
+        defaults = {"NOTE": "set", "HTTP_PORT": "", "REGION": "west", "REMOVE": "old"}
+        result = self.compare("env", "--json", **defaults)
+        self.assertNotIn("NOTE", result)
+        self.assertNotIn("REMOVE", result)
+        self.assertEqual(result["SUMMARY"], "demo/edge:3000")
+        self.assertEqual(result["LEVEL"], "west/west")
+        sources = self.compare("env", "--json-extended", **defaults)
+        self.assertEqual(sources["HTTP_PORT"]["source"], str(self.config))
+        self.assertEqual(sources["PICK"]["source"], str(local))
+        self.compare("vars", "ls", "--no-header", **defaults)
+        self.compare("vars", "-J", **defaults)
+        self.compare("vars", "CHANNEL", "build-name", **defaults)
+        self.compare("vars", "ls", "--json-extended", **defaults)
+        self.compare("set", **defaults)
+        self.compare("set", "SUMMARY", **defaults)
+        self.compare("set", "HTTP_PORT", status=1, **defaults)
+        self.compare("set", "PICK", status=1, **defaults)
+        self.compare("exec", "--", "printenv", "SUMMARY", "PICK", **defaults)
+
+    def test_required_assignments_distinguish_absent_empty_and_inherited_values(self):
+        self.config.write_text(
+            "[vars]\nREGION={required=true}\nRETRIES={default=3}\n"
+            '[env]\nKEY={required="Set KEY"}\n'
+        )
+        self.compare("vars", "-J", KEY="")
+        self.compare("vars", "--json-extended", REGION="", RETRIES="", KEY="")
+        self.compare("env", "--json", REGION="", KEY="")
+        self.compare("env", "--json", REGION="one", status=1)
+        self.compare("env", "--json", KEY="one", status=1)
+        self.call("exec", "--", "touch", "unexpected", status=1)
+        self.call(
+            "env", "-J", REGION="one", KEY="secret", __MISE_SECRET_KEYS="KEY", status=1
+        )
+        self.call("env", "-J", REGION="one", KEY="ok", __MISE_DIFF="foreign", status=1)
+        self.config.write_text('[[env]]\nA={required=true}\n[[env]]\nA="same file"\n')
+        self.compare("env", "--json", status=1)
+        self.compare("env", "--json", A="")
+
+    def test_data_assignments_never_enable_scripts_or_discard_guards(self):
+        self.config.write_text(
+            '[vars]\nNAME={default="local"}\n[env]\nCOPY="{{vars.NAME}}"\n'
+            '[tasks.show]\nrun="echo {{env.COPY}}"\n'
+        )
+        self.call("run", "-q", "show", NAME="$(touch unexpected)", status=1)
+        for value in (
+            '{default="ignored", redact=true}',
+            '{default="ignored", required=false}',
+            '{value="ignored", required="missing"}',
+            '{value="ignored", unknown=true}',
+            '{age="ignored"}',
+            '{prompt="text"}',
+            "{default=true}",
+            "1.5",
+        ):
+            with self.subTest(value=value):
+                self.config.write_text(f"[env]\nKEY={value}\n")
+                self.call("env", "--json", KEY="present", status=1)
+                self.call("exec", "--", "touch", "unexpected", KEY="present", status=1)

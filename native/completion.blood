@@ -40,7 +40,7 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         "config" if sub == "" || sub == "ls" || sub == "list" => "--json --no-header"
         "settings" if sub == "get" || sub == "set" || sub == "unset" => "--local -l"
         "settings" => "--local -l --json -J"
-        "vars" => "--json --json-extended"
+        "vars" => "--json -J --json-extended --no-header"
         "plugins" | "plugin" | "plugin-list" | "p" => match sub {
             "ls-remote" | "list-remote" | "list-all" => "--only-names -u --urls"
             "link" | "ln" => "-f --force"

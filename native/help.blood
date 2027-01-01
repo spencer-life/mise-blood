@@ -307,8 +307,8 @@ List configuration sources. The following commands target the local mise.toml.
 
 Example: miseblood config set env.MODE development
 """
-        "vars" => "vars [NAME ...] [--json | --json-extended]\nShow variables or values and sources.\n"
-        "set" | "ev" | "env-vars" => "set NAME=VALUE ...\nWrite environment entries in the local mise.toml.\n"
+        "vars" => "vars [NAME ...]\nvars [ls] [-J | --json | --json-extended | --no-header]\nShow variables or values and sources.\n"
+        "set" | "ev" | "env-vars" => "set [NAME ...]\nset NAME=VALUE ...\nList resolved environment entries, read local assignments or write to mise.toml.\n"
         "unset" => "unset NAME ...\nRemove environment entries from the local mise.toml.\n"
         "fmt" => "fmt [--check | --stdin]\nFormat local TOML. --check tests formatting without writing.\n"
         "capabilities" => """

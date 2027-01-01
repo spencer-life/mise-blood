@@ -58,9 +58,9 @@ priv fn status_environment(mut env: StatusEnv, value: toml.Value) fails { Proble
                     _ => if !env.modules.contains(field.key) { env.modules.push(field.key.clone()) }
                 }
             }
-        } else if e.value is .Bool(false) {
+        } else if e.value is .Bool(false) || e.value.get_bool("value") == .Some(false) {
             env.names = env.names.filter { key => key != e.key }
-        } else if e.value.get_bool("required") ?? false {
+        } else if e.value.get_bool("required") == .Some(true) || e.value.get_str("required").is_some() {
             if !env.required.contains(e.key) { env.required.push(e.key.clone()) }
         } else if !env.names.contains(e.key) {
             env.names.push(e.key.clone())

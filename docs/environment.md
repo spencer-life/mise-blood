@@ -38,3 +38,32 @@ project or tool sets them, with PATH included for activation.
 Review project files and their paths before approving them. All these outputs
 can contain sensitive data. Keep reports local and inspect shell commands
 before evaluating them.
+
+## Variable defaults and requirements
+
+Use a default when a missing or empty setting has a sensible fallback. Use
+a requirement when someone needs to supply it first.
+
+```toml
+[vars]
+channel = { default = "stable" }
+
+[env]
+PORT = { default = 3000 }
+REGION = { required = "Choose a region in mise.local.toml" }
+LABEL = { value = "{{ vars.channel }}:$PORT" }
+OBSOLETE = false
+```
+
+The default only runs when needed. A required name may come from the process
+that launched miseblood or a different configuration file. An empty caller
+value satisfies a requirement. Requirements never copy an inherited value
+into the environment report. Variables declared in `[vars]` can expose that
+value in `miseblood vars -J` and in project expressions. A missing required
+variable warns during variable inspection and prevents execution.
+
+Run `miseblood vars --json-extended` to find which file supplied a variable.
+Run `miseblood set` to inspect the resolved environment declarations. With a
+local `mise.toml` or `.mise.toml`, `miseblood set LABEL` prints the assignment
+as written, including any template. Protected assignments, encrypted values
+and interactive prompts remain unsupported and stop environment loading.
