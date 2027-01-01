@@ -389,3 +389,95 @@ UNICODE=π'λ'γ
         (self.project / "link.env").symlink_to(outside)
         self.config.write_text('[env]\n_.file="link.env"\n')
         self.call("env", "-J", status=1)
+
+    def test_structured_files_keep_literal_data_and_opt_into_expansion(self):
+        self.config.write_text("""[env]
+FIRST="value"
+_.file = [
+    { path = ["base.env", "later.env"], expand=true },
+    "literal.json",
+    { paths = ["app.toml", "stages.yaml", "more.json"], expand=true },
+]
+""")
+        (self.project / "base.env").write_text("LOCAL=$FIRST/local\n")
+        (self.project / "later.env").write_text("NEXT=$LOCAL/next\n")
+        (self.project / "literal.json").write_text(
+            '{"HASH":"$6$salt$hash", "N":1.10, "T":"{{ env.FIRST }}"}',
+            encoding="utf-8-sig",
+        )
+        (self.project / "app.toml").write_text(
+            'COUNT=3\nENABLED=false\nAPP="$NEXT/app"\n'
+        )
+        (self.project / "stages.yaml").write_text(
+            "VAR: $APP/last\nVERSION: 1.10\nZIP: 02134\nNOTE: yes\n"
+        )
+        (self.project / "more.json").write_text(
+            '{"FINAL":"$VAR","LINK":"$FINAL/stage","NUM":4,"BOOL":true}'
+        )
+        result = self.compare("env", "-J", salt="changed", hash="changed")
+        self.assertEqual(result["LINK"], "value/local/next/app/last/stage")
+        self.assertEqual(result["HASH"], "$6$salt$hash")
+        self.assertEqual(result["VERSION"], "1.10")
+        self.assertEqual(result["ZIP"], "02134")
+        self.assertEqual(result["N"], "1.1")
+        self.assertEqual(result["ENABLED"], "false")
+        self.assertEqual(result["T"], "{{ env.FIRST }}")
+        self.compare("env", "--json-extended")
+        self.assertEqual(
+            json.loads(self.call("status", "--json"))["env"]["files"],
+            [
+                "base.env",
+                "later.env",
+                "literal.json",
+                "app.toml",
+                "stages.yaml",
+                "more.json",
+            ],
+        )
+        self.compare("env", "-J", MISE_ENV_SHELL_EXPAND="false")
+        self.compare("exec", "--", "printenv", "LINK", "HASH", "ENABLED")
+
+    def test_deferred_files_see_backend_variables_in_order(self):
+        go = self.tool("go", "1.26.0")
+        self.config.write_text("""[tools]
+go="1.26.0"
+[env]
+_.file=[{path="go.env",tools=true, expand=true},"ordinary.env"]
+AFTER={value="$FROM_GO",tools=true}
+""")
+        (self.project / "go.env").write_text("FROM_GO=$GOROOT/bin:$DIR\n")
+        (self.project / "ordinary.env").write_text("DIR=ordinary\n")
+        result = self.compare("env", "-J")
+        self.assertEqual(result["AFTER"], f"{go}:ordinary")
+        self.compare("env", "--json-extended")
+        self.compare("env", "-D")
+        self.compare("set")
+
+    def test_structured_and_protected_data_fail_closed_without_value_echo(self):
+        for name, value in [
+            ("x.json", '{"OUTER":{"X":"hidden-test-value"}}'),
+            ("x.json", '{"S":null}'),
+            ("x.json", '{"sops":{"age":"hidden-test-value"}}'),
+            ("x.json", '{"FIRST":1} {"SECOND":"hidden-test-value"}'),
+            ("x.yaml", "A: null\nB: hidden-test-value\n"),
+            ("x.yaml", "A: [hidden-test-value]\n"),
+            ("x.yaml", "sops: hidden-test-value\n"),
+            ("x.toml", '[NESTED]\nKEY="hidden-test-value"\n'),
+            ("x.toml", 'KEY="hidden-test-value"\nFLOAT=1.2\n'),
+            ("x.toml", 'A="hidden-test-value"\nsops=false\n'),
+        ]:
+            with self.subTest(value=value):
+                (self.project / name).write_text(value)
+                self.config.write_text(f'[env]\n_.file="{name}"\n')
+                self.call("env", "-J", status=1)
+                self.call("exec", "--", "touch", "unexpected", status=1)
+        for field in (
+            'value="missing"',
+            'values=["missing"]',
+            'path="missing", redact=true',
+            'path="missing", expand="true"',
+            'path="missing", unsupported=false',
+        ):
+            with self.subTest(field=field):
+                self.config.write_text(f"[env]\n_.file={{{field}}}\n")
+                self.call("env", "--json", status=1)

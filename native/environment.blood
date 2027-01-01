@@ -103,60 +103,23 @@ priv fn scalar(v: toml.Value) -> str fails { Problem } {
     }
 }
 
-priv fn env_file_text(file: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, 16 * EXPR_LIMIT)?
-    let data = bytes.view_of()
-    if data.len >= 2 {
-        let bom = std.bytes.load_u16_le(data, 0)
-        if bom == 65534 || bom == 65279 {
-            if data.len % 2 != 0 { fail invalid("invalid UTF-16 environment file") }
-            let units: Vec<u16> = []
-            let i: u64 = 2
-            while i < data.len {
-                units.push(if bom == 65279 { std.bytes.load_u16_le(data, i) } else { std.bytes.load_u16_be(data, i) })
-                i += 2
-            }
-            return std.utf16.utf16_to_utf8_strict(units) ?? fail invalid("invalid UTF-16 environment file")
-        }
-    }
-    let text = bytes.to_str() ?? fail invalid("invalid UTF-8 environment file")
-    if text.starts_with("\u{feff}") { text[3..].clone() } else { text }
-}
-
-priv fn dotenv(mut changes: Changes, project: Project, file: str, expand: bool = false)
-    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
-    if !std.sys.Fs.exists(file)? { return }
-    let target = std.path.resolve(file)?
-    require_trust(project, file)?
-    if target != file { require_trust(project, target)? }
-    let data = env_file_text(target)?
-    let entries = parse_dotenv(data, changes, expand) catch {
-        _ => fail invalid("invalid dotenv file $file")
-    }
-    for name in entries.keys_view() {
-        let value = entries.lookup(name) ?? continue
-        let _ = changes.data_only.insert("env.$name")
-        source_value(mut changes, name, value, file)?
-    }
-}
-
 priv fn env_directives(mut changes: Changes, value: toml.Value, p: Project, root: str, site: ExpressionSite) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let .Table(fields) = value else { fail unsupported("environment directives") }
     for f in fields {
-        if f.key != "file" && f.key != "path" { fail unsupported("env._.${f.key}") }
+        if f.key == "file" {
+            file_directives(mut changes, f.value, p, root, site.source.is_empty())?
+            continue
+        }
+        if f.key != "path" { fail unsupported("env._.${f.key}") }
         let paths: Vec<str> = []
         for v in as_list(f.value, f.key)? {
-            let path = if f.key == "path" && !site.source.is_empty() { env_path(v, site.root, p.cwd, changes, site.source)? }
+            let path = if !site.source.is_empty() { env_path(v, site.root, p.cwd, changes, site.source)? }
                 else { env_path(v, root, p.cwd, changes)? }
-            if f.key == "file" {
-                dotenv(mut changes, p, path)?
-            } else {
-                if path.contains(":") { fail invalid("a PATH entry contains a colon") }
-                // A project-relative directory may redirect to another tree.
-                // Explicit external PATH entries remain part of the reviewed configuration.
-                if below(path, root) { require_trust(p, path)? }
-                if !paths.contains(path) { paths.push(path) }
-            }
+            if path.contains(":") { fail invalid("a PATH entry contains a colon") }
+            // A project-relative directory may redirect to another tree.
+            // Explicit external PATH entries remain part of the reviewed configuration.
+            if below(path, root) { require_trust(p, path)? }
+            if !paths.contains(path) { paths.push(path) }
         }
         if !paths.is_empty() {
             for path in changes.paths { if !paths.contains(path) { paths.push(path.clone()) } }
@@ -190,9 +153,10 @@ priv fn project_env(p: Project, report_sources: bool = false, inspect_vars: bool
     let changes = Changes {}
     for layer in p.files {
         if layer.doc.get_table("settings") is .Some(settings) {
-            if settings.get_bool("env_shell_expand") is .Some(value) {
+            if settings.get("env_shell_expand") is .Some(value) {
                 require_trust(p, layer.source)?
-                changes.expand = value
+                let .Bool(expand) = value else { fail invalid("expected a boolean for settings.env_shell_expand") }
+                changes.expand = expand
             }
         }
     }
@@ -227,10 +191,8 @@ priv fn project_env(p: Project, report_sources: bool = false, inspect_vars: bool
         let doc = layer.doc
         if doc.get("env_file") is .Some(files) {
             require_trust(p, layer.source)?
-            for file in as_list(files, "env_file")? {
-                let path = env_path(file, layer.root, p.cwd, changes)?
-                dotenv(mut changes, p, path)?
-            }
+            let paths = as_list(files, "env_file")?
+            load_env_files(mut changes, EnvFiles { paths }, p, layer.root)?
         }
         if doc.get("env") is .Some(env) {
             require_trust(p, layer.source)?
@@ -279,7 +241,7 @@ priv fn request_tools(mut catalog: mbl.tools.Catalog, specs: Vec<str>) fails { P
     }
 }
 
-priv fn activate(mut changes: Changes, tools: mbl.tools.Resolved, p: Project) needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+priv fn activate(mut changes: Changes, tools: mbl.tools.Resolved, p: Project) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     if !tools.unsupported.is_empty() { fail unsupported(tools.unsupported[0]) }
     if !tools.missing.is_empty() {
         fail invalid("missing local installation: ${std.text.join(tools.missing, ", ")}. Preview with miseblood install --dry-run --json")

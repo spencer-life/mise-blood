@@ -33,8 +33,12 @@ priv struct StatusReport {
 }
 
 priv fn status_paths(mut list: Vec<str>, value: toml.Value) fails { Problem } {
-    for path in as_list(value, "environment path")? {
-        if !list.contains(path) { list.push(path.clone()) }
+    let items: Vec<toml.Value> = if value is .Array(group) { group.clone() } else { [value.clone()] }
+    for item in items {
+        let raw = item.get("path") ?? item.get("paths") ?? item.clone()
+        for path in as_list(raw, "environment path")? {
+            if !list.contains(path) { list.push(path.clone()) }
+        }
     }
 }
 

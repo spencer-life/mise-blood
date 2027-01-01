@@ -112,3 +112,27 @@ Malformed files stop activation without printing their contents.
 Pass file data to tasks through environment variables. For example,
 `run = 'echo "$LABEL"'` lets the shell read LABEL as data. A file value
 cannot become task source via a template or select another file.
+
+### Combine dotenv and structured files
+
+```toml
+[env]
+STAGE = "test"
+_.file = [
+  "defaults.json",
+  { path = ["overrides.toml", ".env.local"], expand = true },
+  { path = "tools.yaml", tools = true, expand = true },
+]
+```
+
+The supported structured extensions are `.json`, `.toml` and `.yaml`.
+Use a flat mapping. Strings, integers and booleans work in all three
+formats. JSON also supports decimal numbers. YAML preserves scalar spelling,
+so `VERSION: 1.10` keeps its trailing zero. Nulls, nested collections,
+encrypted files and redaction directives stop loading.
+
+Structured values are literal by default. Set `expand = true` for dollar
+references to earlier keys, files and environment entries. For dotenv
+files this makes values from earlier files and directives visible during
+substitution. Set `env_shell_expand = false` in `[settings]` to disable
+cross-file expansion. Use `tools = true` to read a file after activation.

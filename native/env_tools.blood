@@ -6,10 +6,9 @@ priv struct ToolExpression {
     path: str,
 }
 
-priv struct LateEnv {
-    key: str,
-    assignment: EnvAssignment,
-    site: ExpressionSite,
+priv enum LateEnv {
+    Assignment(str, EnvAssignment, ExpressionSite),
+    Files(EnvFiles, str),
 }
 
 // Only the second pass gets this context. No command, package backend or
@@ -56,7 +55,7 @@ priv fn project_assignment(mut changes: Changes, key: str, value: toml.Value, si
     let assignment = env_assignment(value)?
     if value.get_bool("tools") == .Some(true) {
         if !variable_name(key) { fail invalid("invalid environment key") }
-        changes.late.push(LateEnv { key: key.clone(), assignment, site: site.clone() })
+        changes.late.push(.Assignment(key.clone(), assignment, site.clone()))
     } else { resolve_assignment(mut changes, key, assignment, false, site, cwd)? }
 }
 
@@ -71,7 +70,7 @@ priv fn managed_path(changes: Changes, tools: mbl.tools.Resolved, inherited: Opt
 }
 
 priv fn activate_values(mut changes: Changes, tools: mbl.tools.Resolved, p: Project, dotenv: bool = false)
-    needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     backend_env(mut changes, tools, p)?
     if dotenv && changes.late.is_empty() { return }
     let original: Option<str> = if dotenv { changes.set.remove("PATH") } else { .None }
@@ -91,7 +90,10 @@ priv fn activate_values(mut changes: Changes, tools: mbl.tools.Resolved, p: Proj
     }
     let late = std.mem.take(mut changes.late)
     for item in late {
-        resolve_assignment(mut changes, item.key, item.assignment, false, item.site, p.cwd)?
+        match item {
+            .Assignment(key, assignment, site) => resolve_assignment(mut changes, key, assignment, false, site, p.cwd)?
+            .Files(files, root) => load_env_files(mut changes, files, p, root)?
+        }
     }
     check_required(mut changes, false, false, initial)?
     changes.tool_values.clear()
@@ -117,7 +119,7 @@ priv fn activate_values(mut changes: Changes, tools: mbl.tools.Resolved, p: Proj
 // A delayed project assignment can add a name, but an earlier declaration,
 // removal or task-local override retains precedence when running a task.
 priv fn activate_task(mut changes: Changes, tools: mbl.tools.Resolved, p: Project)
-    needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     if changes.late.is_empty() { return activate(mut changes, tools, p)? }
     let values = changes.set.clone()
     let removed = changes.remove.clone()
