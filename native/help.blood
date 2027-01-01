@@ -83,6 +83,9 @@ Use tasks NAME -J for JSON details or tasks run for the task runner.
   tasks info NAME [--json]       Show a task definition and usage
   tasks deps [NAME] [--dot]      Inspect dependencies
   tasks validate                 Check declarations and cycles
+  tasks add NAME -- PROGRAM      Save a command in TOML
+  tasks set NAME --depends STEP  Edit an existing declaration
+  tasks rm NAME --dry-run --json Preview removal. Apply with --yes
   tasks history --summary [--json] [--source native|upstream]
                                  Show run counts and durations
 """

@@ -557,8 +557,8 @@ run offline without reading a project's tool selections. Install missing
 versions separately. Shared stores, profiles, links, writable shared paths,
 ambiguous targets and unsupported configuration layers block these edits.
 
-Project pins take precedence. With an approved, empty or tools-only global
-configuration, local `use` and `unuse` can still edit a simple local
+Project pins take precedence. With an approved global configuration containing
+only tools and [shell aliases](shell-parity.md), local `use` and `unuse` can still edit a simple local
 `mise.toml`. In that case `use` selects installed versions only.
 
 ### Retiring an installation

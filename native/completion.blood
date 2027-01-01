@@ -33,6 +33,8 @@ priv fn completion_flags(verb: str, sub: str) -> str {
             "deps" => "--dot"
             "history" => "--summary -s --json -J --source"
             "validate" => ""
+            "add" | "set" => "--description --depends --env-var --global --path --dry-run --json"
+            "rm" | "remove" => "--global --path --dry-run --json --yes"
             _ => COMPLETE_LIST
         }
         "config" if sub == "" || sub == "ls" || sub == "list" => "--json --no-header"
@@ -66,8 +68,8 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         "search" => "--all -a --match-type -m --no-header --complete --complete-ids"
         "latest" => "--installed -i --offline --minimum-release-age --before"
         "ls-remote" | "list-remote" | "list-all" => "--json -J --prerelease --offline --minimum-release-age --before --no-versions-host"
-        "outdated" => "--json -J --bump -b --installed --offline --global -g --no-global --local"
-        "upgrade" | "up" => "--dry-run -n --dry-run-code --bump --pin --prune --no-prune --exclude -x --installed --global --local --no-global --offline"
+        "outdated" => "--json -J --bump -b --inactive --installed --offline --global -g --no-global --local"
+        "upgrade" | "up" => "--dry-run -n --dry-run-code --json -J --bump --pin --prune --no-prune --exclude -x --installed --global --local --no-global --offline"
         "fmt" => "--check -c --stdin -s"
         "version" => "--json -J"
         "capabilities" | "dirs" => "--json"
@@ -80,7 +82,7 @@ priv fn completion_words(verb: str) -> str {
     match verb {
         "help" | "capabilities" => COMPLETE_COMMANDS
         "shell-alias" => "ls list get set add create unset rm remove del delete"
-        "tasks" => "ls list info deps history validate run"
+        "tasks" => "ls list info deps history validate run add set rm remove"
         "plugins" | "plugin" | "plugin-list" | "p" => "ls list ls-remote list-remote list-all link ln uninstall remove rm"
         "config" => "ls list get set unset"
         "settings" => "ls list get set unset"
