@@ -268,6 +268,12 @@ CASES = [
     ),
     Case("env", "tools", ("env", "--json"), "local env and PATH"),
     Case(
+        "env-template",
+        "template",
+        ("env", "--json"),
+        "defaults, project variables, filters and joined paths",
+    ),
+    Case(
         "env-bash",
         "shell",
         ("env", "--shell", "bash"),
@@ -529,6 +535,17 @@ class Fixture:
             config.write_text(
                 "".join(f'[tasks.{n}]\nrun = "true"\n' for n in NAMES_500)
             )
+        elif kind == "template":
+            config.write_text(
+                """[vars]
+project = "{{ get_env(name='RELEASE_LABEL', default=' local ') | trim | upper }}"
+[env]
+PROFILE = "{{ env.MODE | default(value='dev') }}"
+NAME = "{{ vars.project ~ '-' ~ env.PROFILE }}"
+ROOT = "{{ [config_root, 'build'] | join_path }}"
+"""
+            )
+            self.original = snapshot(self)
         elif kind == "version-file":
             config.write_text(
                 '[settings]\nidiomatic_version_file_enable_tools = ["node"]\n'
@@ -736,6 +753,18 @@ def validate(name: str, fixture: Fixture, stdout: str, stderr: str):
         expect(stderr, "")
     elif name == "registry-node":
         expect((stdout, stderr), ("core:node\n", ""))
+    elif name == "env-template":
+        expect(
+            json.loads(stdout),
+            {
+                "NAME": "LOCAL-dev",
+                "PROFILE": "dev",
+                "ROOT": str(fixture.project / "build"),
+                "PATH": "/usr/bin:/bin",
+            },
+        )
+        expect(stderr, "")
+        expect(snapshot(fixture), fixture.original)
     elif name == "settings-local":
         expect(json.loads(stdout), {"idiomatic_version_file_enable_tools": ["node"]})
         expect(stderr, "")

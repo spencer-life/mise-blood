@@ -1,0 +1,75 @@
+namespace mbl
+
+test "project expressions distinguish inherited, set, empty and removed values" {
+    provide { std.sys.Env.Test } {
+        let env = Changes {}
+        std.sys.Env.Test.set("TOKEN", "host")
+        assign(mut env, "TOKEN", "project")?
+        assign(mut env, "EMPTY", "")?
+        let expression = "{{env.TOKEN}}:{{get_env(name='TOKEN')}}:{{env.EMPTY|default(value='missing')}}"
+        let result = project_value(expression, env, "/p", "/p/sub", "/p/mise.toml")?
+        assert result.text == "project:host:" && result.data_only
+        let _ = env.remove.insert("TOKEN")
+        assert project_expression("env.TOKEN|default(value='missing')", env, "", "", "")? == "missing"
+        assert project_expression("env.EMPTY|default(boolean=true, value='empty')", env, "", "", "")? == "empty"
+        assert project_expression("get_env(name='TOKEN')", env, "", "", "")? == "host"
+        assert (try project_expression("get_env(name='MISSING')", env, "", "", "")).is_err()
+        std.sys.Env.Test.set("__MISE_DIFF", "foreign")
+        assert (try project_expression("get_env(name='TOKEN')", env, "", "", "")).is_err()
+    }
+}
+
+test "project expressions parse named literal arguments without splitting quoted delimiters" {
+    provide { std.sys.Env.Test } {
+        let env = Changes {}
+        let source = "vars.name | default(value='  Hello, | WORLD  ') | trim | lower | replace(to='-', from=', | ')"
+        assert project_expression(source, env, "", "", "")? == "hello-world"
+        assert project_expression("config_source|dirname", env, "/p", "/p/sub", "/p/.mise/config.toml")? == "/p/.mise"
+        assert project_expression("[config_root, 'a', 'b']|join_path", env, "/p", "/p/sub", "")? == "/p/a/b"
+        assert project_expression("'a/./b' | dirname", env, "", "", "")? == "a"
+        assert project_expression("'lib/file.tar.gz' | file_stem", env, "", "", "")? == "file.tar"
+        assert project_expression("'./a/../bin' | absolute", env, "", "/p/sub", "")? == "/p/sub/bin"
+        assert project_expression("'  naïve 🦊  ' | trim", env, "", "", "")? == "naïve 🦊"
+    }
+}
+
+test "project expressions never turn inserted data into a second lookup or shell source" {
+    provide { std.sys.Env.Test } {
+        let env = Changes {}
+        std.sys.Env.Test.set("RAW", "{{ env.OTHER }}")
+        std.sys.Env.Test.set("OTHER", "unrelated")
+        let value = project_value("{{get_env(name='RAW')}}", env, "", "", "")?
+        assert value.text == "{{ env.OTHER }}" && value.data_only
+        std.sys.Env.Test.set("RAW", r"$OTHER")
+        assert (try project_value("{{get_env(name='RAW')}}", env, "", "", "")).is_err()
+        env.expand = false
+        assert project_value("{{get_env(name='RAW')}}", env, "", "", "")?.text == r"$OTHER"
+        assign(mut env, "DATA", "payload")?
+        let _ = env.data_only.insert("env.DATA")
+        assert project_value("{{env.DATA}}", env, "", "", "")?.data_only
+        assert (try render("echo {{env.DATA}}", "", "", env)).is_err()
+        assert (try render("echo {{get_env(name='DATA')}}", "", "", env)).is_err()
+    }
+}
+
+test "project expressions bound expansion and refuse malformed or executable constructs" {
+    provide { std.sys.Env.Test } {
+        let env = Changes {}
+        for expr in [
+            "env", "vars", "env[vars.name]", "env.X | unknown", "env.X | default(value=env.Y)",
+            "get_env(name=vars.name)", "get_env(name='A',name='B')", "get_env(name='X',default='a',)",
+            "env.X | default(value='a',boolean='true')", "env.X | default(value='x') | lower(1)",
+            "env.X | default(value='x') junk", "env.X | default(value='x\\n')", "config_root ~",
+            "exec(command='false')", "load_file(path='x')", "env.X | default(value='x') | file_size",
+            "'a' | replace(from='', to='b')", "'ß' | upper", "'unterminated", "[] | join_path",
+        ] {
+            assert (try project_expression(expr, env, "/p", "/p", "/p/mise.toml")).is_err()
+        }
+        assign(mut env, "BIG", std.text.repeat("x", 32769))?
+        let repeat = "env.BIG | replace(from='x', to='01234567890123456789012345678901')"
+        assert (try project_expression(repeat, env, "", "", "")).is_err()
+        let many = std.text.repeat("{{'x'}}", 129)
+        assert (try project_value(many, env, "", "", "")).is_err()
+        assert (try project_expression(std.text.repeat("x", 4097), env, "", "", "")).is_err()
+    }
+}

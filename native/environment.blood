@@ -16,6 +16,8 @@ priv struct Changes {
     paths: Vec<str> = [],
     expand: bool = true,
     vars: Map<str, str> = Map.new(),
+    // New declarative values are data, never task source or dotenv filenames.
+    data_only: Set<str> = Set.new(),
 }
 
 priv fn variable_name(key: str) -> bool {
@@ -51,6 +53,9 @@ priv fn render(s: str, root: str, cwd: str, env: Changes) -> str needs { std.sys
         if start == s.len() { break }
         let end = s.find_from("}}", start + 2) ?? fail invalid("unterminated template expression")
         let expr = s[start + 2..end].trim()
+        if env.data_only.contains(expr) {
+            fail unsupported("interpolating a computed project value into a script or filename")
+        }
         if expr == "config_root" { result.push(root) }
         else if expr == "cwd" { result.push(cwd) }
         else if expr.starts_with("env.") && variable_name(expr[4..]) {
@@ -65,8 +70,9 @@ priv fn render(s: str, root: str, cwd: str, env: Changes) -> str needs { std.sys
     result
 }
 
-priv fn env_path(v: str, root: str, cwd: str, changes: Changes) -> str needs { std.sys.Env } fails { Problem } {
-    let value = render(v, root, cwd, changes)?
+priv fn env_path(v: str, root: str, cwd: str, changes: Changes, source: str = "") -> str needs { std.sys.Env } fails { Problem } {
+    let value = if source.is_empty() { render(v, root, cwd, changes)? }
+        else { project_value(v, changes, root, cwd, source)?.text }
     let path = if value.starts_with("~/") {
         let home = std.sys.Env.var_non_empty("HOME") ?? fail invalid("HOME is unset")
         std.path.join(home, value[2..].clone())
@@ -93,13 +99,14 @@ priv fn dotenv(mut changes: Changes, project: Project, file: str) needs { std.sy
     for e in entries { assign(mut changes, e.key, e.value)? }
 }
 
-priv fn env_directives(mut changes: Changes, value: toml.Value, p: Project, root: str) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+priv fn env_directives(mut changes: Changes, value: toml.Value, p: Project, root: str, site: ExpressionSite) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let .Table(fields) = value else { fail unsupported("environment directives") }
     for f in fields {
         if f.key != "file" && f.key != "path" { fail unsupported("env._.${f.key}") }
         let paths: Vec<str> = []
         for v in as_list(f.value, f.key)? {
-            let path = env_path(v, root, p.cwd, changes)?
+            let path = if f.key == "path" && !site.source.is_empty() { env_path(v, site.root, p.cwd, changes, site.source)? }
+                else { env_path(v, root, p.cwd, changes)? }
             if f.key == "file" {
                 dotenv(mut changes, p, path)?
             } else {
@@ -114,19 +121,26 @@ priv fn env_directives(mut changes: Changes, value: toml.Value, p: Project, root
     }
 }
 
-priv fn apply_env(mut changes: Changes, value: toml.Value, p: Project, root: str) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+priv fn apply_env(mut changes: Changes, value: toml.Value, p: Project, root: str, site: ExpressionSite = ExpressionSite {}) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let .Table(pairs) = value else { fail unsupported("environment array") }
     for e in pairs {
         if e.key == "_" || e.key == "mise" {
-            env_directives(mut changes, e.value, p, root)?
+            env_directives(mut changes, e.value, p, root, site)?
         } else if e.value is .Bool(false) {
             if !variable_name(e.key) { fail invalid("invalid environment key") }
             let _ = changes.set.remove(e.key)
             let _ = changes.remove.insert(e.key.clone())
-        } else {
+        } else if site.source.is_empty() {
             let result = render(scalar(e.value)?, root, p.cwd, changes)?
             let expanded = expand_env(result, changes)?
+            if !changes.data_only.is_empty() && result.contains("$") {
+                let _ = changes.data_only.insert("env.${e.key}")
+            }
             assign(mut changes, e.key, expanded)?
+        } else {
+            let resolved = project_value(scalar(e.value)?, changes, site.root, p.cwd, site.source)?
+            if resolved.data_only { let _ = changes.data_only.insert("env.${e.key}") }
+            assign(mut changes, e.key, resolved.text)?
         }
     }
 }
@@ -148,6 +162,8 @@ priv fn project_env(p: Project) -> Changes needs { std.sys.Env, std.sys.Fs, std.
             _ => fail invalid("invalid MISE_ENV_SHELL_EXPAND value")
         }
     }
+    // Vars form a separate pass. Even a parent's env can refer to a
+    // child's vars, while vars never see earlier project env assignments.
     for layer in p.files {
         let doc = layer.doc
         if doc.get("hooks").is_some() || doc.get("secrets").is_some() || doc.get("redactions").is_some() {
@@ -155,13 +171,24 @@ priv fn project_env(p: Project) -> Changes needs { std.sys.Env, std.sys.Fs, std.
         }
         if doc.get_table("vars") is .Some(vars) {
             require_trust(p, layer.source)?
+            let site = expression_site(layer)
             if vars is .Table(entries) {
                 for e in entries {
-                    let val = render(scalar(e.value)?, layer.root, p.cwd, changes)?
-                    changes.vars.insert(e.key.clone(), val)
+                    if e.value is .Bool(false) {
+                        let _ = changes.vars.remove(e.key)
+                        let _ = changes.remove.insert(e.key.clone())
+                        continue
+                    }
+                    let value = project_value(scalar(e.value)?, changes, site.root, p.cwd, site.source)?
+                    if value.data_only { let _ = changes.data_only.insert("vars.${e.key}") }
+                    changes.vars.insert(e.key.clone(), value.text)
                 }
             }
         }
+    }
+    changes.remove.clear()
+    for layer in p.files {
+        let doc = layer.doc
         if doc.get("env_file") is .Some(files) {
             require_trust(p, layer.source)?
             for file in as_list(files, "env_file")? {
@@ -171,9 +198,10 @@ priv fn project_env(p: Project) -> Changes needs { std.sys.Env, std.sys.Fs, std.
         }
         if doc.get("env") is .Some(env) {
             require_trust(p, layer.source)?
+            let site = expression_site(layer)
             if env is .Array(items) {
-                for item in items { apply_env(mut changes, item, p, layer.root)? }
-            } else { apply_env(mut changes, env, p, layer.root)? }
+                for item in items { apply_env(mut changes, item, p, layer.root, site)? }
+            } else { apply_env(mut changes, env, p, layer.root, site)? }
         }
     }
     changes

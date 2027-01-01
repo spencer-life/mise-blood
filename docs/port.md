@@ -126,6 +126,34 @@ arbitrary Tera, shell evaluation, redaction and hooks. The port rejects
 recognized restrictions that it cannot enforce. It cannot guarantee that
 every new upstream setting will be recognized.
 
+### Declarative templates
+
+In trusted `[vars]`, `[env]` and `env._.path` entries, `env.NAME` reads earlier
+project assignments. `get_env` reads the inherited environment after filtering
+[secret grants](../SECURITY.md). Project variables resolve before environment
+assignments. For example, the following defaults produce `LOCAL-dev`.
+
+```toml
+[vars]
+project = "{{ get_env(name='RELEASE_LABEL', default=' local ') | trim | upper }}"
+
+[env]
+PROFILE = "{{ env.MODE | default(value='dev') }}"
+NAME = "{{ vars.project ~ '-' ~ env.PROFILE }}"
+ROOT = "{{ [config_root, 'build'] | join_path }}"
+```
+
+`default` distinguishes a missing value from an empty string. Add `boolean=true`
+to replace both. Filters include trimming, ASCII case changes, literal
+replacement and path operations. Expressions can refer to `cwd`,
+`config_source` and `config_root`. For the exact set and size limits, see
+[the evaluator](../native/expressions.blood).
+
+Pass computed values to tasks through quoted shell variables such as `"$NAME"`.
+These expressions cannot run commands, read files, generate shell programs
+or construct dotenv filenames. The port refuses `get_env` when an inherited
+Rust activation diff prevents access to the original environment.
+
 ### Project version files
 
 Enable the readers a project needs. For example, the following setting lets
