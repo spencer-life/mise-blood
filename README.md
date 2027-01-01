@@ -2,15 +2,66 @@
 
 **mise-blood is a standalone rewrite of [mise](https://github.com/jdx/mise) in
 [Blood](https://github.com/anomalyco/blood).** It reads existing mise projects,
-selects and installs tools, builds environments and runs tasks. The goal is to spend
-less time starting the CLI and preparing work, especially on commands you run
-many times a day.
+selects and installs tools, sets up shell environments and runs tasks. It is
+designed for fast startup and low overhead on everyday commands.
 
 The executable is called `mise-blood`. It runs alongside regular mise and
 needs no Rust mise installation for native commands. The compatibility target
 is [mise 2026.12.19](https://github.com/jdx/mise/tree/v2026.12.19). This is an
 experimental Linux x86-64 port. See [coverage and limits](docs/port.md) before
 using it in a project that depends on plugins, hooks or sandboxing.
+
+[Build the CLI](#build) · [Try a project](#try-an-existing-mise-project) · [Supported commands](#what-you-can-do)
+
+## Performance against regular mise
+
+On one Linux x86-64 WSL2 machine, **mise-blood 0.1.0 had a lower median
+runtime than Rust mise 2026.12.19 in all 64 CLI cases**. Short commands,
+tool lookups and large task lists benefited most. Each row shows the median
+elapsed time over 60 pairs of fresh processes. Speedup divides the two
+unrounded medians.
+
+| Operation | mise | mise-blood | Speedup |
+| --- | ---: | ---: | ---: |
+| Start the CLI (`--version`) | 3.83 ms | 0.73 ms | 5.26× |
+| List 1,106 registry entries offline | 7.45 ms | 1.54 ms | 4.85× |
+| Find the active `node` executable | 5.54 ms | 0.98 ms | 5.66× |
+| Prepare `env --json` | 5.88 ms | 1.03 ms | 5.70× |
+| Read the project's `[tools]` table | 4.54 ms | 1.04 ms | 4.35× |
+| Edit an environment value on first use | 7.03 ms | 4.61 ms | 1.53× |
+| Check four installed tools (`install --dry-run`) | 6.04 ms | 1.19 ms | 5.09× |
+| Run a stand-in for Node via `exec` | 6.41 ms | 1.46 ms | 4.40× |
+| List 500 tasks by name | 28.58 ms | 1.60 ms | 17.82× |
+| Run a simple shell task | 11.77 ms | 2.04 ms | 5.78× |
+| Run mise's eight-step benchmark chain | 62.17 ms | 7.67 ms | 8.10× |
+| Check this repo with Ruff and Taplo | 33.01 ms | 18.25 ms | 1.81× |
+| Process 20,000 JSON records as a task | 43.63 ms | 33.69 ms | 1.29× |
+| Process the same records via `exec` | 37.12 ms | 32.23 ms | 1.15× |
+
+- **Interactive use.** In [80 live Bash pairs](bench/results/linux-x86_64-wsl2/shell/summary.md),
+  changing projects and refreshing the prompt fell from 6.42 to 2.55 ms.
+  Staying in the same directory saved just 0.10 ms, from 1.68 to 1.58 ms.
+- **Memory and CPU.** For `env --json`, median peak memory fell from
+  22.24 to 4.76 MiB and median CPU time from 6.81 to 0.97 ms. The
+  stripped executable is 3.50 MiB. The full mise release was 232.28 MiB,
+  or 184.19 MiB [after stripping symbols](bench/results/linux-x86_64-wsl2/stripped/summary.md).
+  The two CLIs have different feature sets.
+- **Local installs.** Verifying and installing a cached 10 KiB test archive
+  took 34.97 ms with mise and 4.98 ms with mise-blood. Rust also created
+  aliases and a shim. Blood read the archive directly and recorded its
+  digest. This test excludes downloads.
+- **Work done by other programs.** Python alone took about 31 ms for the
+  JSON job. When a build or script takes most of the time, speeding up the
+  CLI has a smaller effect on total runtime.
+
+The tests check outputs and side effects in isolated projects. Some operations
+differ in scope, including task validation and install bookkeeping. These
+numbers compare two builds on these inputs. They cannot tell us how much
+of the difference comes from the language.
+
+[All 64 results and resource measurements](bench/results/linux-x86_64-wsl2/summary.md)
+· [Raw samples, controls and reproduction steps](bench/results/README.md)
+· [Run the benchmarks](#reproduce-the-comparison)
 
 ## Build
 
@@ -106,6 +157,11 @@ Use `mise-blood` as the command name in front of each example. The
 aliases, without a network request. A listing identifies a tool and its
 known backends. The installer supports a smaller set of release formats.
 
+mise-blood keeps its own trust approvals and stores
+[task timings and exit status](docs/port.md#tasks) without saving command
+arguments. You can inspect the registry offline and test a locked release
+from a local archive with `--archive`.
+
 For a project you have reviewed, `mise-blood trust DIR` saves approval for
 that directory and its descendants, including future changes. See
 [how to limit or revoke trust](docs/port.md#trust-and-delegation).
@@ -120,7 +176,7 @@ for supported releases and how to choose a separate store.
 For operations outside the [supported set](docs/port.md), use upstream mise
 directly. Blood never retries failed work through Rust.
 
-## Compare with regular mise
+## Reproduce the comparison
 
 The [benchmark suite](bench/README.md) measures startup, version selection,
 project environments, configuration and task execution. It includes a
@@ -137,8 +193,9 @@ python3 scripts/mise_project.py run setup
 python3 scripts/mise_project.py run benchmark
 ```
 
-Results go to a timestamped directory under `build/`. Use the [method and
-controls](bench/README.md) to compare individual workloads.
+Results go to a timestamped directory under `build/`. See the [measured
+builds and reproduction commands](bench/results/README.md) to repeat the
+shell timings, separate controls or individual workloads.
 
 ## Development
 
