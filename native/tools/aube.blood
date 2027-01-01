@@ -85,7 +85,7 @@ priv fn valid_node_bins(tree: str) -> bool needs { std.sys.Fs, std.os.Libc } {
     true
 }
 
-priv fn node_manifest(tree: str, name: str, version: str) -> bool needs { std.sys.Fs } {
+priv fn npm_package_manifest(tree: str, name: str, version: str) -> bool needs { std.sys.Fs } {
     let path = std.sys.Fs.resolve("$tree/node_modules/$name/package.json") ?? return false
     if !nested(tree, path) { return false }
     let raw = std.sys.Fs.read_regular_bounded_nofollow(path, 1048576) ?? return false
@@ -125,7 +125,7 @@ priv fn stage_aube(stage: str, index: u64, pending: Pending, pin: AubePin)
         std.sys.IoError { kind, .. } => fail std.sys.io(kind, "Aube install failed")
     }
     if result.timed_out || checksum(tree, "aube-lock.yaml")? != pending.asset.checksum ||
-        !node_manifest(tree, name, v.version) || !valid_node_bins(tree) {
+        !npm_package_manifest(tree, name, v.version) || !valid_node_bins(tree) {
         fail std.sys.io(.Invalid, "incomplete or changed frozen npm installation")
     }
     write_marker(tree, pending) catch {
