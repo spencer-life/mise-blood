@@ -59,6 +59,7 @@ priv fn config_key(parts: Vec<str>) -> bool {
     match parts[0] {
         "settings" => parts.len() <= 3 && !parts[1].contains(".") && (parts.len() == 2 || !parts[2].contains("."))
         "tools" => parts.len() == 2 && simple_name(parts[1], true)
+        "tool_alias" => alias_key(parts)
         "vars" => parts.len() == 2 && parts[1] != "_" && parts[1] != "mise"
         "env" if parts.len() == 2 => simple_name(parts[1], false)
         "env" => parts.len() == 3 && parts[1] == "_" && (parts[2] == "path" || parts[2] == "file")
@@ -140,6 +141,10 @@ priv fn update_collection(previous: Option<toml.Value>, change: toml.Value, remo
 
 priv fn valid_config_value(parts: Vec<str>, value: toml.Value) -> bool {
     match parts[0] {
+        "tool_alias" => {
+            let .Str(text) = value else { return false }
+            if parts.len() == 4 { mbl.tools.alias_value(text) } else { mbl.tools.alias_backend(text) }
+        }
         "settings" => mbl.valid_setting_type(std.text.join(parts.slice(1, parts.len()), "."), value)
         "tools" => {
             let names = string_values(value) ?? return false
@@ -158,6 +163,11 @@ priv fn valid_config_value(parts: Vec<str>, value: toml.Value) -> bool {
 
 priv fn edited_config(text: str, input: Request) -> str fails { Issue } {
     let doc = parse(text)?
+    if input.alias { return alias_edit(text, doc, input)? }
+    edit_entry(text, doc, input)?
+}
+
+priv fn edit_entry(text: str, doc: toml.Value, input: Request) -> str fails { Issue } {
     let r = input.clone()
     if r.parts[0] == "tasks" && r.parts.len() > 3 {
         let name = std.text.join(r.parts.slice(1, r.parts.len() - 1), ".")

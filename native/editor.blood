@@ -28,6 +28,7 @@ priv struct Change {
 priv struct Request {
     mode: Mode,
     user: bool = false,
+    alias: bool = false,
     override_file: bool = false,
     append: bool = false,
     remove: bool = false,
@@ -72,6 +73,7 @@ priv fn request(args: Vec<str>) -> Request fails { Issue } {
     let verb = args.get_cloned(0) ?? ""
     if verb == "config" { return config_request(args)? }
     if verb == "settings" { return settings_request(args)? }
+    if verb == "tool-alias" || verb == "alias" || verb == "aliases" { return alias_request(args)? }
     if verb == "use" || verb == "unuse" { return selection_request(args)? }
     if verb == "fmt" {
         if args.len() == 1 { return Request { mode: .Format } }
@@ -368,7 +370,7 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection
     let text: str = ""
     if before.is_some() {
         text = utf8(std.sys.Fs.read_regular_bounded_nofollow(path, LIMIT)?)?
-    } else if r.mode == .Unset {
+    } else if r.mode == .Unset || (r.alias && r.mode == .ConfigUnset) {
         return
     } else if r.mode != .Set && !selecting && !(r.mode == .Settings && r.setting.is_some()) && !(plan.global && r.mode == .ConfigSet) {
         fail Issue { message: "no $file in current directory" }

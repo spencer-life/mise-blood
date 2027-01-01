@@ -1,0 +1,75 @@
+namespace mbl.editor
+
+// Alias commands always edit an approved user file. They use the same typed
+// configuration editor and descriptor-pinned replacement as other edits.
+priv fn alias_request(args: Vec<str>) -> Request fails { Issue } {
+    let action = args.get(1) ?? fail usage()
+    let remove = match action {
+        "set" | "add" | "create" => false
+        "unset" | "remove" | "rm" | "del" | "delete" => true
+        _ => fail usage()
+    }
+    let n: u64 = if remove { 3 } else { 4 }
+    if args.len() < n || args.len() > n + 1 { fail usage() }
+    let name = mbl.tools.alias_tool(args[2]) ?? fail usage()
+    let path: Vec<str> = ["tool_alias", name]
+    if args.len() == n + 1 {
+        if !mbl.tools.alias_label(args[3]) { fail usage() }
+        path.push("versions")
+        path.push(args[3].clone())
+    }
+    let r = Request { mode: if remove { .ConfigUnset } else { .ConfigSet }, user: true, parts: path, alias: true }
+    if !remove {
+        let value = toml.Value.Str(args[args.len() - 1].clone())
+        if !valid_config_value(r.parts, value) { fail Issue { message: "invalid backend or version alias" } }
+        r.setting = .Some(value)
+    }
+    r
+}
+
+priv fn alias_key(parts: Vec<str>) -> bool {
+    if parts.len() < 2 || mbl.tools.alias_tool(parts[1]).is_none() { return false }
+    parts.len() == 2 || (parts.len() == 3 && parts[2] == "backend") ||
+        (parts.len() == 4 && parts[2] == "versions" && mbl.tools.alias_label(parts[3]))
+}
+
+priv fn alias_edit(text: str, doc: toml.Value, input: Request) -> str fails { Issue } {
+    let request = input.clone()
+    request.alias = false
+    let name = request.parts[1]
+    let conflict = Issue { message: "cannot safely update an existing alias. Inspect the tool_alias table" }
+    if doc.get("alias") is .Some(legacy) && legacy.get(name).is_some() { fail conflict }
+    let converted = text.clone()
+    let current = doc.clone()
+    if doc.get("tool_alias") is .Some(aliases) && aliases.get(name) is .Some(entry) {
+        if entry is .Table(fields) {
+            // Removing a backend must never erase version mappings, or vice versa.
+            for field in fields {
+                if field.key != "backend" && field.key != "versions" { fail conflict }
+            }
+            if request.parts.len() == 2 { request.parts.push("backend") }
+        } else if entry is .Str(backend) {
+            if request.parts.len() == 4 {
+                if request.mode == .ConfigUnset { return text.clone() }
+                if !mbl.tools.alias_backend(backend) { fail conflict }
+                // Expand shorthand without replacing the existing backend.
+                let raw = "{ backend = ${toml.format_toml_string(backend)} }"
+                let path = dotted(["tool_alias", name.clone()])
+                converted = toml.edit(text, [.Set { path, raw_value: raw, as_string: false }]) ?? fail conflict
+                current = parse(converted)?
+            }
+        } else { fail conflict }
+    }
+    if request.mode == .ConfigUnset && lookup(current, request.parts, 0, false).is_none() { return text.clone() }
+    edit_entry(converted, current, request)?
+}
+
+test "adding and removing an alias leaves unrelated mappings intact" {
+    let source = "[tool_alias]\nfmt='npm:prettier'\n"
+    let add = alias_request(["tool-alias", "set", "fmt", "project", "3"])?
+    let updated = edited_config(source, add)?
+    assert toml.Value.select(parse(updated)?, ["tool_alias", "fmt", "backend"]) is .Some(.Str("npm:prettier"))
+    let remove = alias_request(["tool-alias", "unset", "fmt"])?
+    let final = edited_config(updated, remove)?
+    assert toml.Value.select(parse(final)?, ["tool_alias", "fmt", "versions", "project"]) is .Some(.Str("3"))
+}

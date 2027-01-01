@@ -92,6 +92,61 @@ class UserConfig(unittest.TestCase):
                 )
                 self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
 
+    def test_tool_aliases_write_only_the_approved_user_file(self):
+        self.compare_edits(
+            (
+                ("tool-alias", "set", "nodejs", "project", "24"),
+                ("alias", "create", "node", "future", "26"),
+                ("aliases", "add", "fmt", "npm:prettier"),
+                ("tool-alias", "set", "node", "project", "22"),
+                ("tool-alias", "rm", "node", "future"),
+                ("tool-alias", "delete", "node", "project"),
+                ("tool-alias", "unset", "fmt"),
+            )
+        )
+        self.assertEqual(tomllib.loads(self.user.read_text()), {})
+
+    def test_alias_edits_preserve_version_and_backend_siblings(self):
+        def edit(*args):
+            self.invoke("tool-alias", *args, target=self.user)
+            return tomllib.loads(self.user.read_text()).get("tool_alias", {}).get("fmt")
+
+        self.assertEqual(edit("set", "fmt", "npm:prettier"), "npm:prettier")
+        self.assertEqual(
+            edit("set", "fmt", "project", "3"),
+            {"backend": "npm:prettier", "versions": {"project": "3"}},
+        )
+        self.assertEqual(edit("unset", "fmt"), {"versions": {"project": "3"}})
+        self.assertEqual(
+            edit("set", "fmt", "npm:prettier"),
+            {"backend": "npm:prettier", "versions": {"project": "3"}},
+        )
+        self.assertEqual(edit("unset", "fmt", "project"), {"backend": "npm:prettier"})
+        self.assertIsNone(edit("unset", "fmt"))
+
+    def test_alias_edits_reject_redirects_and_untrusted_or_ambiguous_targets(self):
+        self.user.write_text('[tool_alias.node.versions]\nproject="22"\n')
+        for unsafe in (
+            ("node", "project", "path:/tmp/private"),
+            ("node", "project", "{{exec(command='touch marker')}}"),
+            ("node", "npm:private@example.invalid"),
+            ("node", "https://example.invalid/private"),
+            ("node", "private", "ref:main"),
+            ("node", "private", "2\n"),
+            ("node", "system", "24"),
+        ):
+            self.invoke("alias", "set", *unsafe, expect_ok=False)
+        self.invoke(
+            "alias",
+            "unset",
+            "node",
+            "project",
+            expect_ok=False,
+            MISEBLOOD_TRUSTED_CONFIG_PATHS=str(self.root),
+        )
+        self.user.write_text('[alias.node.versions]\nproject="22"\n')
+        self.invoke("alias", "set", "node", "project", "24", expect_ok=False)
+
     def test_settings_and_override_file_comparison(self):
         self.compare_edits(
             (

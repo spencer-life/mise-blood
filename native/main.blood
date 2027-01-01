@@ -96,6 +96,12 @@ priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 nee
     if cli.verb == "tasks" && (sub == "add" || sub == "set" || sub == "rm" || sub == "remove") {
         return author_tasks(cli)?
     }
+    if cli.verb == "tool-alias" || cli.verb == "alias" || cli.verb == "aliases" {
+        match sub {
+            "set" | "add" | "create" | "unset" | "remove" | "rm" | "del" | "delete" => return edit_user_config(cli)?
+            _ => {}
+        }
+    }
     if cli.verb == "config" && (sub == "get" || sub == "set" || sub == "unset" || sub == "explain") {
         return config_command(cli)?
     }

@@ -105,3 +105,17 @@ specifier, such as `node@project`, and a conflicting backend record blocks
 activation. The local resolver follows one alias at a time. It accepts simple
 backend identifiers and version requests, without running plugins or resolving
 templates. Alias-aware installation and removal are unavailable.
+
+To save an alias for your account, follow the [user file rules](settings.md#write-scope).
+These commands always edit the separate user configuration.
+
+```sh
+miseblood tool-alias set node project 24
+miseblood tool-alias set fmt npm:prettier
+miseblood tool-alias unset node project
+miseblood tool-alias unset fmt
+```
+
+When backend and version aliases share a tool, changing one leaves the other
+intact. To share an alias with a project, use
+`miseblood config set tool_alias.node.versions.project 24`.

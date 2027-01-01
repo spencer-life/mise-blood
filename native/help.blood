@@ -21,7 +21,7 @@ Tools
   use, unuse                      Update project or user tool selections
   uninstall                       Move one native release to recovery
   current, ls, tool               Inspect configured and installed versions
-  tool-alias                      Show backend and version aliases
+  tool-alias                      Manage backend and version aliases
   which, where, bin-paths         Locate executables and installation paths
   skills                          Discover local and tool-provided agent skills
   cache                           Inspect, age and clear private cached files\n  outdated, upgrade, prune        Compare releases, upgrade and retire unused tools
@@ -480,6 +480,11 @@ backends. Run tool TOOL --backend to see a backend alias.
 
   tool-alias ls [TOOL]
   tool-alias get TOOL ALIAS
+  tool-alias set TOOL BACKEND
+  tool-alias set TOOL ALIAS VERSION
+  tool-alias unset TOOL [ALIAS]
+
+Changes use your approved user configuration directory.
 
 Example: miseblood tool-alias get node lts
 """
