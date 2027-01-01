@@ -6,7 +6,7 @@ priv const COMPLETE_COMMANDS: str = """
 activate backends backend backend-list b bin-paths capabilities skills skill complete completion completions config cfg toml
 current deactivate dirs doctor dr en env e exec x fmt help hook-env install i latest link ln
 list ls list-all list-remote ls-remote outdated registry reshim run r search set ev env-vars settings shell sh status tasks task t
-tool trust untrust uninstall upgrade up unuse rm remove unset use u vars version v where which plugins p plugin plugin-list shell-alias lock prune cache generate gen g tool-stub install-into installs watch test-tool sbom bootstrap bs
+tool trust untrust uninstall upgrade up unuse rm remove unset use u vars version v where which plugins p plugin plugin-list shell-alias lock prune cache generate gen g tool-stub install-into installs watch test-tool sbom bootstrap bs packages pkg
 """
 
 priv const COMPLETE_GLOBALS: str = """
@@ -61,6 +61,7 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         "activate" => "--shims --no-hook-env --status --quiet -q --shell -s"
         "sbom" => "--monorepo --no-global --json -J"
         "lock" => "--check --sidecars --json --platform -p --dry-run -n --bump --upgrade --minimum-release-age --before --offline --local --global -g"
+        "packages" | "pkg" => "--task --json -J"
         "reshim" | "uninstall" => "--dry-run -n"
         "shell-alias" if sub == "" || sub == "ls" || sub == "list" => "--no-header --json"
         "generate" | "gen" | "g" => match sub {
@@ -116,6 +117,7 @@ priv fn completion_flags(verb: str, sub: str) -> str {
 priv fn completion_words(verb: str) -> str {
     match verb {
         "help" | "capabilities" => COMPLETE_COMMANDS
+        "packages" | "pkg" => "ls list why"
         "skills" | "skill" => "ls list sync add remove rm upgrade up"
         "cache" => "path dir clear clean c prune p"
         "bootstrap" | "bs" => "plan files"

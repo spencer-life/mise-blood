@@ -1,0 +1,90 @@
+namespace mbl
+
+priv struct PackageOptions {
+    task: str = "",
+    why: str = "",
+    json: bool = false,
+}
+
+@derive(std.Json)
+priv struct PackageRow {
+    name: str,
+    requested: Option<str> = .None,
+    selected: Option<str> = .None,
+    source: str,
+    group: str,
+    lockfile: Option<str> = .None,
+    transitive: bool = false,
+}
+
+priv fn package_options(args: Vec<str>) -> PackageOptions fails { Problem } {
+    let result = PackageOptions {}
+    let sub = args.get(0) ?? "ls"
+    let i: u64 = 0
+    if sub == "ls" || sub == "list" || sub == "why" { i += 1 }
+    else if sub != "--json" && sub != "-J" { fail invalid("expected packages ls or packages why") }
+    while i < args.len() {
+        let arg = args[i]
+        match arg {
+            "--json" | "-J" => result.json = true
+            "--quiet" | "-q" => {}
+            "--task" if result.task.is_empty() => result.task = option_value(args, mut i)?
+            _ if arg.starts_with("--task=") && arg.len() > 7 && result.task.is_empty() => result.task = arg[7..].clone()
+            _ if sub == "why" && result.why.is_empty() && !arg.starts_with("-") && package_label(arg) => {
+                result.why = arg.clone()
+            }
+            _ => fail invalid("unexpected package inspection option")
+        }
+        i += 1
+    }
+    if sub == "why" && result.why.is_empty() { fail invalid("expected a native package name") }
+    result
+}
+
+priv fn package_rows(scope: PackageScope, lock: PackageLock, why: str) -> Vec<PackageRow> fails { Problem } {
+    let path: Option<str> = if lock.current { .Some(scope.path.clone()) } else { .None }
+    let rows: Vec<PackageRow> = []
+    let names = scope.roots.keys_view().to_vec()
+    names.sort()
+    for name in names {
+        let key = package_key(name)
+        if !why.is_empty() && package_key(why) != key { continue }
+        rows.push(PackageRow { name: name.clone(), requested: scope.roots.lookup(name),
+            selected: lock.versions.lookup(key), source: scope.sources.lookup(name) ?? "",
+            group: scope.id.clone(), lockfile: path.clone() })
+    }
+    if !why.is_empty() && rows.is_empty() {
+        let key = package_key(why)
+        let selected = lock.versions.lookup(key) ?? fail invalid("package is not in the selected native group")
+        rows.push(PackageRow { name: key, selected: .Some(selected), source: std.text.join(names, ", "),
+            group: scope.id.clone(), lockfile: path, transitive: true })
+    }
+    rows
+}
+
+priv fn package_report(rows: Vec<PackageRow>, why: bool) -> str {
+    let text = ""
+    for row in rows {
+        let selected = row.selected ?? "unlocked"
+        let source = std.text.escape_term_hazards(row.source)
+        if row.transitive {
+            text.push("$selected is a transitive dependency of ${std.text.escape_term_hazards(row.group)} ($source)\n")
+        } else {
+            text.push("${row.name}@${row.requested ?? ""}  $selected  $source\n")
+        }
+        if why && row.lockfile is .Some(path) { text.push("Locked in ${std.text.escape_term_hazards(path)}\n") }
+    }
+    text
+}
+
+priv fn packages_command(p: Project, cli: Cli) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc, std.sys.Stdio }
+    fails { Problem, std.sys.IoError } {
+    let o = package_options(cli.rest)?
+    inventory_experimental(p, "native package reporting")?
+    let scope = package_scope(p, cli, o.task)?
+    let rows = package_rows(scope, package_lock(p, scope)?, o.why)?
+    if o.json { output("${std.json.encode_pretty(rows)}\n")? }
+    else { output(package_report(rows, !o.why.is_empty()))? }
+    0
+}

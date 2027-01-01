@@ -1,0 +1,139 @@
+namespace mbl
+
+priv fn inventory_experimental(p: Project, feature: str)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let enabled = false
+    for layer in settings_layers(p) {
+        let .Some(settings) = layer.doc.get_table("settings") else { continue }
+        if settings.get("experimental").is_none() { continue }
+        require_trust(p, layer.source)?
+        enabled = settings.get_bool("experimental") ?? fail invalid("invalid experimental setting")
+    }
+    if std.sys.Env.var("MISE_EXPERIMENTAL").is_some() { enabled = flag_env("MISE_EXPERIMENTAL")? }
+    if !enabled { fail invalid("$feature is experimental. Set MISE_EXPERIMENTAL=1 for this invocation") }
+}
+
+priv struct PackageScope {
+    id: str = "project",
+    path: str = "",
+    profile: str = "",
+    local: bool = false,
+    roots: Map<str, str> = Map.new(),
+    sources: Map<str, str> = Map.new(),
+}
+
+priv fn package_name(key: str) -> str {
+    std.text.splitn(key, ":", 2).get(1) ?? key.clone()
+}
+
+priv fn package_key(key: str) -> str {
+    if key.contains(":") && !key.starts_with("conda:") { return key.clone() }
+    "conda:${std.text.ascii_lower_str(package_name(key))}"
+}
+
+priv fn package_same(a: str, b: str) -> bool {
+    if a.starts_with("nix:") && b.starts_with("nix:") { return a == b }
+    std.text.ascii_lower_str(package_name(a)) == std.text.ascii_lower_str(package_name(b))
+}
+
+priv fn package_label(key: str) -> bool {
+    if key.is_empty() || key.len() > 255 || key.contains("..") || key.starts_with(":") || key.ends_with(":") ||
+        key.split(":").len() > 2 { return false }
+    for i in 0..key.len() {
+        let b = key.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' && b != '.' && b != '+' &&
+            b != ':' && !(b == '@' && key.starts_with("brew:")) { return false }
+    }
+    true
+}
+
+priv fn package_requirement(value: str) -> bool {
+    !value.is_empty() && value.len() <= 1024 && std.text.escape_term_hazards(value) == value &&
+        !value.contains("://") && !value.contains("{{")
+}
+
+priv fn package_table(doc: toml.Value) -> Map<str, str> fails { Problem } {
+    let names: Map<str, str> = Map.new()
+    let .Some(data) = doc.get("packages") else { return names }
+    let .Table(entries) = data else { fail invalid("expected a package requirements table") }
+    for entry in entries {
+        let .Str(value) = entry.value else { fail invalid("expected a string package requirement") }
+        if !package_label(entry.key) || !package_requirement(value) { fail invalid("invalid package declaration") }
+        for name in names.keys_view() {
+            if package_same(name, entry.key) { fail invalid("duplicate package declarations in one scope") }
+        }
+        names.insert(entry.key.clone(), value.clone())
+    }
+    names
+}
+
+// The nearest declaration owns the lock location. Local and profile
+// variants survive overlays in a child project or task.
+priv fn package_overlay(mut scope: PackageScope, roots: Map<str, str>, path: str, label: str) {
+    for key in roots.keys_view() {
+        let names = scope.roots.keys_view().to_vec()
+        for old in names {
+            if package_same(old, key) {
+                let _ = scope.roots.remove(old)
+                let _ = scope.sources.remove(old)
+            }
+        }
+        scope.roots.insert(key.clone(), roots.lookup(key) ?? "")
+        scope.sources.insert(key.clone(), label.clone())
+    }
+    let locked = mbl.tools.lock_path(path)
+    let file = std.path.file_name(locked) ?? "mise.lock"
+    let local = file.ends_with(".local.lock")
+    if local { scope.local = true }
+    let stem = std.text.strip_suffix(file, if local { ".local.lock" } else { ".lock" }) ?? "mise"
+    if stem.starts_with("mise.") { scope.profile = stem[4..].clone() }
+    let basename = "mise${scope.profile}${if scope.local { ".local" } else { "" }}.lock"
+    scope.path = std.path.join(std.path.parent(locked) ?? "", basename)
+}
+
+priv fn package_scope(p: Project, cli: Cli, task: str) -> PackageScope
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let work: Option<Task> = .None
+    if !task.is_empty() {
+        let book = task_book(p, cli)?
+        let name = canonical_name(book, task)
+        let t = book.tasks.get_cloned(name) ?? fail invalid("requested package task was not found")
+        require_trust(p, t.source)?
+        for path in t.extra_sources { require_trust(p, path)? }
+        work = .Some(t)
+    }
+    let global = PackageScope {}
+    let project = PackageScope {}
+    for layer in p.files {
+        if layer.doc.get("packages").is_none() { continue }
+        require_trust(p, layer.source)?
+        let roots = package_table(layer.doc)?
+        if roots.is_empty() { continue }
+        if layer.global { package_overlay(mut global, roots, layer.source, "[packages]") }
+        else { package_overlay(mut project, roots, layer.source, "[packages]") }
+    }
+    let scope = if project.roots.is_empty() || (work is .Some(selected) && selected.global) { global } else { project }
+    let .Some(t) = work else { return scope }
+    let roots = package_table(t.spec)?
+    if roots.is_empty() { return scope }
+    let inline = p.files.any { layer => layer.source == t.source }
+    let source = if inline { t.source.clone() } else { std.path.join(t.root, "mise.toml") }
+    let inherited = !inline || t.from_script || !t.extra_sources.is_empty() || t.spec.get("extends").is_some()
+    let label = if inherited { "effective requirements of task ${t.name}" } else { "[tasks.${t.name}.packages]" }
+    scope.id = "task:${t.name}"
+    package_overlay(mut scope, roots, source, label)
+    scope
+}
+
+test "native requirements preserve provider and attribute identity across layers" {
+    assert package_same("OpenSSL", "conda:openssl") && package_same("libz", "nix:libz")
+    assert !package_same("nix:Pkg", "nix:pkg")
+    assert package_key("ZLIB") == "conda:zlib" && package_key("nix:ZLIB") == "nix:ZLIB"
+    let scope = PackageScope {}
+    let first = package_table(parsed("[packages]\nzlib='*'", "config")?)?
+    let last = package_table(parsed("[packages]\n'conda:ZLIB'='>=1'", "config")?)?
+    package_overlay(mut scope, first, "/p/mise.dev.toml", "[packages]")
+    package_overlay(mut scope, last, "/p/sub/mise.local.toml", "[packages]")
+    assert scope.path == "/p/sub/mise.dev.local.lock" && scope.roots.len() == 1
+    assert scope.roots.lookup("conda:ZLIB") == .Some(">=1")
+}

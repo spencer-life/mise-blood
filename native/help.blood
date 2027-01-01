@@ -14,6 +14,7 @@ Tools
   installs                        Inspect, select or migrate installation variants
   lock                            Pin releases or check the project lockfile
   sbom                            Export CycloneDX JSON for project tools
+  packages, pkg                   List or explain native library requirements
   reshim                          Create missing launchers for active tools
   tool-stub                       Run a tool specified in a trusted TOML stub
   test-tool                       Check installed commands and their completions
@@ -367,6 +368,15 @@ select an installed version until deactivation. Use 'miseblood sh -u node'
 to follow project configuration again. --unset --all clears Blood selectors
 such as MISEBLOOD_TOOL_NODE and leaves MISE_NODE_VERSION untouched.
 This command never installs tools or edits files.
+"""
+        "packages" | "pkg" => """
+packages [ls|list] [--task TASK] [--json]
+packages why NAME [--task TASK] [--json]
+
+List the selected project or task's native packages and their Linux x64
+lock records. Explain a direct or transitive package with why. These
+commands read the project without installing libraries or running tasks.
+Enable experimental commands with MISE_EXPERIMENTAL=1.
 """
         "sbom" => """
 sbom [--no-global] [--monorepo] [--json|-J]

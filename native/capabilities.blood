@@ -41,6 +41,7 @@ priv fn command_name(word: str) -> str {
         "list-all" | "list-remote" => "ls-remote"
         "ln" => "link"
         "p" | "plugin" | "plugin-list" => "plugins"
+        "pkg" => "packages"
         "r" => "run"
         "sh" => "shell"
         "task" | "t" => "tasks"
@@ -159,6 +160,8 @@ priv fn capabilities(command: str = "") -> Capabilities {
             example("lock --check --json"),
             example("sbom --json"),
             example("sbom --no-global --json"),
+            example("packages ls"),
+            example("packages why PACKAGE"),
             example("lock --sidecars --json"),
             example("lock --dry-run --json", ["network"]),
             example("lock", ["network", "write_project"]),

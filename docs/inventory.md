@@ -37,3 +37,30 @@ Review a report before sharing it. The CLI removes URL logins, fragments
 and unrecognized query parameters, and replaces home-directory prefixes
 with `~`. The report still names packages, repositories, artifact paths and
 configuration sources, which can identify a private project.
+
+## Inspect native libraries
+
+Enable the experimental package commands just for the current invocation.
+The short form `pkg` and the long form `packages` select the same command.
+
+```sh
+MISE_EXPERIMENTAL=1 miseblood pkg ls
+MISE_EXPERIMENTAL=1 miseblood pkg ls --task test --json
+MISE_EXPERIMENTAL=1 miseblood pkg why zlib
+```
+
+The list combines project `[packages]` requirements with any overrides
+from the selected task. Global packages apply when a project has no
+package requirements. A global task uses its global declarations.
+Unqualified names select Conda. Nix attributes use exact case.
+
+For Linux x64 the report reads a matching `[native-packages]` group from
+lockfile format 7 or 8. The complete set of requirements must match.
+Stale groups and groups for another platform leave the request marked
+`unlocked`. Use `why` to explain a direct requirement or a transitive
+member of the selected group. The optional `--json` output includes the
+source, group, requested and selected versions, lockfile and whether the
+package is transitive.
+
+These inspection commands never invoke Conda, Nix or a task. Adding,
+removing, solving or installing native libraries is outside their scope.
