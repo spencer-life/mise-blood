@@ -1,5 +1,12 @@
 namespace mbl.runner
 
+/// A parent releases its slot and waits for all these jobs immediately
+/// before the given command. Position commands.len() means after the last one.
+pub struct Stage {
+    pub before: u64,
+    pub members: Vec<u64> = [],
+}
+
 /// Commands already hold their working directory, argument vector and environment.
 /// Dependency indices point to earlier jobs in the caller's topological order.
 pub struct Job {
@@ -7,6 +14,7 @@ pub struct Job {
     /// The stable task identity can differ from the displayed label.
     pub history_key: str = "",
     pub deps: Vec<u64> = [],
+    pub stages: Vec<Stage> = [],
     pub commands: Vec<std.sys.Command> = [],
     pub scripts: Map<u64, Script> = Map.new(),
     pub cwd: str = ".",
@@ -43,6 +51,9 @@ priv struct Schedule {
     priv dependents: Vec<Vec<u64>>,
     priv ready: std.BinaryHeap<std.Reverse<u64>>,
     priv step: Vec<u64>,
+    priv owner: Vec<Option<u64>>,
+    priv stage: Vec<u64>,
+    priv waiting: Vec<u64>,
     priv changed: Vec<bool>,
 }
 
@@ -54,20 +65,40 @@ priv fn schedule(jobs: Vec<Job>) -> Option<Schedule> {
         dependents: Vec.filled(n, []),
         ready: std.BinaryHeap.new(),
         step: Vec.filled(n, 0),
+        owner: Vec.filled(n, .None),
+        stage: Vec.filled(n, 0),
+        waiting: Vec.filled(n, 0),
         changed: Vec.filled(n, false),
     }
+    // A stage is an independent subgraph. It may only depend on its own
+    // earlier members, and each member must have exactly one parent.
+    let gate: Vec<u64> = Vec.filled(n, n)
     for i in 0..n {
+        let prior: u64 = if jobs[i].condition { 1 } else { 0 }
+        for stage in jobs[i].stages {
+            if stage.before < prior || stage.before > jobs[i].commands.len() { return .None }
+            prior = stage.before
+            for child in stage.members {
+                if child <= i || child >= n || gate[child] != n { return .None }
+                gate[child] = stage.members[0]
+                plan.owner[child] = .Some(i)
+            }
+        }
         for d in jobs[i].deps {
-            if d >= i { return .None }
+            if d >= i || gate[i] != gate[d] { return .None }
             plan.dependents[d].push(i)
         }
         plan.pending[i] = jobs[i].deps.len()
-        if plan.pending[i] == 0 { plan.ready.push(std.Reverse.new(i)) }
+        if plan.pending[i] == 0 && plan.owner[i].is_none() { plan.ready.push(std.Reverse.new(i)) }
     }
     .Some(plan)
 }
 
 priv fn finish(mut plan: Schedule, id: u64, ran: bool) {
+    if plan.owner[id] is .Some(parent) {
+        plan.waiting[parent] -= 1
+        if plan.waiting[parent] == 0 { plan.ready.push(std.Reverse.new(parent)) }
+    }
     for d in plan.dependents[id] {
         if ran || plan.changed[id] { plan.changed[d] = true }
         plan.pending[d] -= 1
@@ -233,26 +264,45 @@ priv fn execute(
             let id = slot.value
             let step = plan.step[id]
             let verbose = !(opts.quiet || opts.silent || jobs[id].quiet || jobs[id].silent)
-            if step == 0 { observe_start(mut records, id, jobs[id]) }
-            if jobs[id].skip || jobs[id].commands.is_empty() {
+            let first = step == 0 && plan.stage[id] == 0
+            if first { observe_start(mut records, id, jobs[id]) }
+            if jobs[id].skip || (jobs[id].commands.is_empty() && jobs[id].stages.is_empty()) {
                 if jobs[id].skip && verbose { std.sys.Stdio.eprintln("[${jobs[id].name}] skipping task") }
                 observe_end(mut records, id, .Skipped, .None)
                 finish(mut plan, id, false)
                 continue
             }
-            if step == 0 && !opts.force && !plan.changed[id] && fresh(jobs[id], opts) {
+            if first && !opts.force && !plan.changed[id] && fresh(jobs[id], opts) {
                 if verbose { std.sys.Stdio.eprintln("[${jobs[id].name}] sources up-to-date, skipping") }
                 observe_end(mut records, id, .Skipped, .None)
                 finish(mut plan, id, false)
                 continue
             }
-            if opts.timings && step == 0 { starts[id] = std.sys.Clock.now() }
-            if opts.dry_run {
-                if verbose {
-                    for s in 0..jobs[id].commands.len() { report(jobs[id], s) }
+            if opts.timings && first { starts[id] = std.sys.Clock.now() }
+            // A stage never consumes a process slot. This also works with
+            // one job, recursive groups and a condition before the first child.
+            while plan.stage[id] < jobs[id].stages.len() {
+                let stage = jobs[id].stages[plan.stage[id]]
+                if stage.before != step { break }
+                plan.stage[id] += 1
+                if stage.members.is_empty() { continue }
+                plan.waiting[id] = stage.members.len()
+                for child in stage.members {
+                    if plan.pending[child] == 0 { plan.ready.push(std.Reverse.new(child)) }
                 }
+                break
+            }
+            if plan.waiting[id] != 0 { continue }
+            if step == jobs[id].commands.len() {
+                observe_end(mut records, id, .Ok, .Some(0))
                 if opts.timings { std.sys.Stdio.eprintln("[${jobs[id].name}] Finished in ${elapsed(starts[id])}") }
                 finish(mut plan, id, true)
+                continue
+            }
+            if opts.dry_run {
+                if verbose { report(jobs[id], step) }
+                plan.step[id] += 1
+                plan.ready.push(std.Reverse.new(id))
                 continue
             }
             if verbose && !(jobs[id].condition && step == 0) { report(jobs[id], step) }
@@ -313,7 +363,7 @@ priv fn execute(
                     }
                     observe_end(mut records, id, .Skipped, .None)
                     finish(mut plan, id, false)
-                } else if jobs[id].commands.len() > 1 {
+                } else if jobs[id].commands.len() > 1 || !jobs[id].stages.is_empty() {
                     plan.step[id] += 1
                     plan.ready.push(std.Reverse.new(id))
                 } else { finish(mut plan, id, false) }
@@ -329,7 +379,7 @@ priv fn execute(
             if code == 0 { code = rc }
         }
         plan.step[id] += 1
-        if rc == 0 && plan.step[id] < jobs[id].commands.len() {
+        if rc == 0 && (plan.step[id] < jobs[id].commands.len() || plan.stage[id] < jobs[id].stages.len()) {
             plan.ready.push(std.Reverse.new(id))
         } else {
             if rc == 0 { observe_end(mut records, id, .Ok, .Some(0)) }

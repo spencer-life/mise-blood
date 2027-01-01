@@ -23,7 +23,7 @@ pub struct Observation {
 
 priv fn observe_start(mut records: Vec<Observation>, id: u64, job: Job) needs { std.sys.Clock } {
     if records.is_empty() || job.group { return }
-    if !job.skip && (job.commands.is_empty() || (job.condition && job.commands.len() == 1)) { return }
+    if !job.skip && job.stages.is_empty() && (job.commands.is_empty() || (job.condition && job.commands.len() == 1)) { return }
     records[id] = Observation {
         started_at: std.sys.Clock.wall(), start_ns: std.sys.Clock.now(), status: .Running,
     }

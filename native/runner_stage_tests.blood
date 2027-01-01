@@ -1,0 +1,53 @@
+namespace mbl.runner
+
+test "stages yield to nested jobs with one slot and wait for all prerequisites" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.EpollSys, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-stages-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        let parent = Job {
+            name: "parent", commands: [script(root, "printf a >> trace"), script(root, "printf e >> trace")],
+            stages: [Stage { before: 1, members: [2, 3] }, Stage { before: 2, members: [4] }],
+        }
+        let downstream = Job { name: "downstream", deps: [0], commands: [script(root, "printf g >> trace")] }
+        let prerequisite = Job { name: "prerequisite", commands: [script(root, "printf b >> trace")] }
+        let child = Job {
+            name: "child", deps: [2], commands: [script(root, "printf d >> trace")],
+            stages: [Stage { before: 0, members: [5] }],
+        }
+        let last = Job { name: "last", commands: [script(root, "printf f >> trace")] }
+        let nested = Job { name: "nested", commands: [script(root, "printf c >> trace")] }
+        let jobs: Vec<Job> = [parent, downstream, prerequisite, child, last, nested]
+        let (rc, records) = run_recorded(jobs, Options { jobs: 1, quiet: true })
+        assert rc == 0 && records[0].status is .Ok && records[5].status is .Ok
+        assert std.sys.Fs.read_text(dir.join("trace")?)? == "abcdefg"
+    }
+}
+
+test "a skipped parent leaves all stage members dormant" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.EpollSys, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-skipped-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let parent = Job {
+            name: "parent", condition: true, commands: [script(dir.path(), "true")],
+            stages: [Stage { before: 1, members: [1] }],
+        }
+        let child = Job { name: "child", commands: [script(dir.path(), "touch forbidden")] }
+        let (rc, records) = run_recorded([parent, child], Options { quiet: true })
+        assert rc == 0 && records[0].status is .Skipped && records[1].status is .NotStarted
+        assert !std.sys.Fs.exists(dir.join("forbidden")?)?
+    }
+}
+
+test "stage validation rejects cross-stage edges, reused members and backward references" {
+    let root = Job { name: "root", stages: [Stage { before: 0, members: [1] }] }
+    let a = Job { name: "a" }
+    let b = Job { name: "b", deps: [1] }
+    assert schedule([root.clone(), a.clone(), b.clone()]).is_none()
+    root.stages.push(Stage { before: 0, members: [2] })
+    assert schedule([root.clone(), a.clone(), b]).is_none()
+    root.stages[1].members = [1]
+    assert schedule([root.clone(), a.clone()]).is_none()
+    root.stages[1].members = [0]
+    assert schedule([root, a]).is_none()
+}
