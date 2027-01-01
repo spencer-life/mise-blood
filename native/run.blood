@@ -38,8 +38,6 @@ priv fn command_line(text: str, shell: str, args: Vec<str>, env: Changes, cwd: s
 
 priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catalog: mbl.tools.Catalog, resolved: mbl.tools.Resolved) -> mbl.runner.Job
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, Problem } {
-    require_trust(p, t.source)?
-    if !t.template_source.is_empty() { require_trust(p, t.template_source)? }
     if !t.blocked.is_empty() { fail unsupported(t.blocked) }
     if (t.spec.get_bool("interactive") ?? false) || (t.spec.get_bool("raw") ?? false) {
         fail unsupported("interactive terminal task")
@@ -197,10 +195,13 @@ priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
     for index in plan.order {
         let call = plan.calls[index]
         let .Some(t) = b.tasks.get_view(call.name) else { fail invalid("unknown task: ${call.name}") }
+        // Skipped definitions can still introduce dependencies and ordering.
+        require_trust(p, t.source)?
+        if !t.template_source.is_empty() { require_trust(p, t.template_source)? }
         let job = if cfg.skip.contains(t.name) {
             // Keep the vertex to order its dependencies. The skipped task
             // must never prepare arguments, resolve tools or run skip_if.
-            require_trust(p, t.source)?
+            if !t.file.is_empty() && t.file != t.source { require_trust(p, t.file)? }
             mbl.runner.Job { name: t.name.clone(), skip: true, group: t.run.is_empty() && t.file.is_empty() }
         } else {
             if cfg.hash_sources && !t.sources.is_empty() && !cli.force {

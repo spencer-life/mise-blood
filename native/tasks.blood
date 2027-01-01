@@ -198,10 +198,14 @@ priv fn files_at(mut b: Book, path: str, prefix: str, root: str, global: bool, d
     }
 }
 
-priv fn include_tasks(mut b: Book, root: str, entry: str, global: bool) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+priv fn include_tasks(mut b: Book, p: Project, root: str, entry: str, global: bool, custom: bool)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
     if entry.contains("://") || entry.contains("*") { fail unsupported("task include $entry") }
     let path = std.path.join(root, entry)
     if !std.sys.Fs.exists(path)? || excluded(b, path)? { return }
+    // Listing reads script headers, so validate linked built-in directories
+    // before walking them, even if no task body will be run.
+    if custom || std.path.resolve(path)? != std.path.normalize(path) { require_trust(p, path)? }
     let stat = std.sys.Fs.stat(path)?
     if stat.kind is .Dir {
         files_at(mut b, path, "", root, global, 0)?
@@ -224,8 +228,8 @@ priv fn tasks_at(mut b: Book, p: Project, root: str, global: bool) needs { std.s
     for f in p.files {
         if f.global != global || (!global && f.root != root) { continue }
         if f.doc.get_table("task_config") is .Some(cfg) {
+            if cfg.get("includes").is_some() || cfg.get("excludes").is_some() { require_trust(p, f.source)? }
             if cfg.get("includes").is_some() {
-                require_trust(p, f.source)?
                 custom = true
                 includes = field_list(cfg, "includes")?
             }
@@ -236,11 +240,7 @@ priv fn tasks_at(mut b: Book, p: Project, root: str, global: bool) needs { std.s
         // The ancestor walk can reach the same global directory a second
         // time through HOME/.config/mise. Do not relabel it as local.
         if !global && std.path.normalize(std.path.join(root, path)) == "${p.config_dir}/tasks" { continue }
-        if custom {
-            let target = std.path.join(root, path)
-            if std.sys.Fs.exists(target)? { require_trust(p, target)? }
-        }
-        include_tasks(mut b, root, path, global)?
+        include_tasks(mut b, p, root, path, global, custom)?
     }
     while b.excluded.len() > boundary { let _ = b.excluded.pop() ?? break }
     for f in p.files {

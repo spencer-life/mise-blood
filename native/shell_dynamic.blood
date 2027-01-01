@@ -65,7 +65,7 @@ priv fn shell_delta(cli: Cli, inherited: str) -> ShellDelta needs { std.sys.Env,
     check_policy(project)?
     for layer in settings_layers(project) { require_trust(project, layer.source)? }
     let settings = cli.clone()
-    task_settings(mut settings, settings_layers(project))?
+    task_settings(mut settings, project)?
     let changes = if settings.no_env { Changes {} } else { project_env(project)? }
     if changes.set.contains("PATH") || changes.remove.contains("PATH") {
         fail invalid("dynamic hooks require env._.path for PATH changes")

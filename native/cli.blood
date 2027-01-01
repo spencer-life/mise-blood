@@ -47,9 +47,13 @@ priv fn flag_env(key: str) -> bool needs { std.sys.Env } fails { Problem } {
     }
 }
 
-priv fn task_settings(mut cli: Cli, layers: Vec<Layer>) fails { Problem } {
-    for layer in layers {
+priv fn task_settings(mut cli: Cli, p: Project)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    // Scoping task names must not admit an unapproved settings layer.
+    // In particular, validate skip and skip_depends before planning the graph.
+    for layer in settings_layers(p) {
         let .Some(settings) = layer.doc.get_table("settings") else { continue }
+        require_trust(p, layer.source)?
         if !cli.jobs_set && settings.get("jobs").is_some() {
             let .Some(n) = settings.get_int("jobs") else { fail invalid("invalid jobs setting") }
             cli.jobs = if n <= 0 { 1 } else { n.to_u64() }

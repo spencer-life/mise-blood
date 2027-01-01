@@ -122,9 +122,11 @@ priv fn doctor_project(mut report: DoctorReport, cli: Cli) needs { std.sys.Fs, s
         }
     }
     let settings = cli.clone()
-    if (try task_settings(mut settings, settings_layers(p))).is_err() {
-        report.errors.push("Invalid task settings. Check the jobs setting.")
-        return
+    task_settings(mut settings, p) catch {
+        Problem { .. } | std.sys.IoError { .. } => {
+            report.errors.push("Invalid task settings. Check the jobs setting.")
+            return
+        }
     }
     report.config = if cli.no_config { "disabled" } else if p.files.is_empty() { "none" } else { "trusted" }
     let changes = Changes {}

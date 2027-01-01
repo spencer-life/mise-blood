@@ -86,7 +86,7 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
         read_settings(p, cli)?
         return 0
     }
-    task_settings(mut cli, settings_layers(p))?
+    task_settings(mut cli, p)?
     if reading_values {
         read_values(p, cli)?
         return 0

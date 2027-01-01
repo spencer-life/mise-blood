@@ -765,6 +765,61 @@ run = "echo ran >> marker"
         self.compare("run", "--no-global", "-q", "other", status=1)
         self.assertFalse(self.marker.exists())
 
+    def test_untrusted_local_settings_cannot_skip_a_trusted_global_check(self):
+        directory = Path(self.env["MISE_CONFIG_DIR"])
+        self.env["MISE_TRUSTED_CONFIG_PATHS"] = str(directory)
+        (directory / "config.toml").write_text(
+            '[tasks]\ncheck="echo guarded && exit 3"\n'
+            'verify={depends=["check"],run="echo final >> marker"}\n'
+        )
+        for scope in (["--global"], []):
+            self.config.write_text("")
+            args = ("run", "-q", *scope, "verify")
+            self.assertEqual(self.call(*args, status=3).stdout, "guarded\n")
+            for value in (
+                "[settings.task]\nskip_depends = true\n",
+                '[settings.task]\nskip = ["check","verify"]\n',
+                "[settings]\ntask_skip_depends=true\nsilent=true\n",
+            ):
+                self.config.write_text(value)
+                failed = self.call(*args, status=1)
+                self.assertIn("untrusted", failed.stderr)
+                self.assertEqual(failed.stdout, "")
+                self.assertFalse(self.marker.exists())
+
+    def test_skipped_task_cannot_inherit_dependencies_from_untrusted_template(self):
+        directory = Path(self.env["MISE_CONFIG_DIR"])
+        self.env["MISE_TRUSTED_CONFIG_PATHS"] = str(directory)
+        self.env["MISE_TASK_SKIP"] = "verify"
+        (directory / "config.toml").write_text(
+            '[task_templates.base]\nrun="echo first"\n'
+            '[tasks.verify]\nextends="base"\n[tasks.other]\nrun="echo other"\n'
+        )
+        self.assertEqual(self.call("run", "-q", "verify").stdout, "")
+        self.config.write_text(
+            '[task_templates.base]\ndepends=["other"]\nrun="echo second"\n'
+        )
+        stopped = self.call("run", "-q", "verify", status=1)
+        self.assertEqual(stopped.stdout, "")
+        self.assertIn("untrusted", stopped.stderr)
+        self.env["MISE_TRUSTED_CONFIG_PATHS"] += ":" + str(self.p)
+        self.assertEqual(self.call("run", "-q", "verify").stdout, "other\n")
+
+    def test_default_task_directory_link_requires_two_sided_trust_before_listing(self):
+        folder = self.root / "shared"
+        scripts = folder / "tasks"
+        scripts.mkdir(parents=True)
+        script = scripts / "linked"
+        script.write_text('#!/bin/sh\n#MISE description="sample-header"\necho ran\n')
+        script.chmod(0o755)
+        (self.p / ".mise").symlink_to(folder, target_is_directory=True)
+        for args in (("tasks", "--json"), ("tasks", "info", "linked")):
+            rejected = self.call(*args, status=1)
+            self.assertNotIn("sample-header", rejected.stdout + rejected.stderr)
+        self.env["MISE_TRUSTED_CONFIG_PATHS"] += ":" + str(folder)
+        self.assertIn("sample-header", self.call("tasks", "--json").stdout)
+        self.assertEqual(self.call("run", "-q", "linked").stdout, "ran\n")
+
     def test_global_task_filter_preserves_settings_precedence(self):
         directory = Path(self.env["MISE_CONFIG_DIR"])
         self.env["MISE_TRUSTED_CONFIG_PATHS"] += ":" + str(directory)
