@@ -1,0 +1,55 @@
+# Inspect and edit configuration
+
+`miseblood config ls` lists loaded sources in precedence order. The highest
+priority file appears last. Use `-J` or `--json` for machine-readable output
+in the opposite order. An `override` marker identifies user override files.
+
+`config get` reads stored TOML from one trusted file. By default, it selects
+the highest-priority loaded TOML file outside the override tier. You can
+select a different file explicitly.
+
+```sh
+miseblood config get tools.node
+miseblood config get 'tasks."build.sh".run'
+miseblood config get --file mise.test.toml env.MODE
+miseblood config get --global settings.jobs
+miseblood config get --override settings.jobs
+miseblood config get --system
+```
+
+Omit the key to print the whole document. Stored values can contain sensitive
+information. Use [environment reports](environment.md) for resolved variables
+or [settings](settings.md) for effective preferences.
+
+## Make one change
+
+```sh
+miseblood config set vars.mode release
+miseblood config set env.PORT 3000 --type integer
+miseblood config set settings.jobs=4
+miseblood config set --append tools.node 24
+miseblood config set --remove tools.node 22
+miseblood config set tasks.test.depends lint,build --type set
+miseblood config set --file mise.test.toml env.MODE test
+miseblood config unset env.LEGACY_MODE
+```
+
+Local edits require an existing file in the trusted working directory.
+An unambiguous `mise.toml` is the default. Select another TOML file with
+`--file` or move to its directory with `-C DIR` before the command.
+`--global` and `--override` follow the [user file rules](settings.md#write-scope).
+System files are read-only.
+
+Settings use the [writable keys](settings.md#writable-keys) and their types.
+Other fields infer literal `true` and `false` as booleans. Use `--type string`
+to keep them as strings. `integer` and `bool` parse scalar values. `list`
+splits on commas and `set` also removes duplicates. `--append` adds new entries
+and `--remove` drops matching entries. A scalar version cannot silently
+replace an existing version array.
+
+The editor supports plain environment and variable assignments, paths,
+environment files, tool version requests and common task fields including
+`run`, `depends` and `description`. Task text is stored without executing it.
+Review the resulting command before running a task. Structured options,
+protected directives and unsupported policy settings are left intact.
+A rejected edit leaves the original file in place.

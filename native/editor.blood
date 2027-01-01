@@ -30,6 +30,7 @@ priv struct Request {
     user: bool = false,
     override_file: bool = false,
     append: bool = false,
+    remove: bool = false,
     setting: Option<toml.Value> = .None,
     parts: Vec<str> = [],
     join: bool = false,
@@ -64,38 +65,6 @@ priv fn path_parts(key: str) -> Vec<str> fails { Issue } {
         if part.is_empty() { fail usage() }
     }
     parts
-}
-
-priv fn config_request(args: Vec<str>) -> Request fails { Issue } {
-    let verb = args.get_cloned(1) ?? ""
-    if verb == "get" {
-        if args.len() == 2 { return Request { mode: .Get } }
-        if args.len() != 3 { fail usage() }
-        return Request { mode: .Get, parts: path_parts(args[2])?, join: !args[2].contains("\"") && !args[2].contains("'") }
-    }
-    if (verb != "set" && verb != "unset") || args.len() < 3 || args.len() > 4 { fail usage() }
-    let key = args[2].clone()
-    let value: str = ""
-    if verb == "unset" {
-        if args.len() != 3 { fail usage() }
-    } else if args.len() == 3 {
-        let pair = std.text.split_once(key, "=") catch { NotFound { .. } => fail usage() }
-        key = pair.before
-        value = pair.after
-    } else {
-        if args[3].starts_with("-") { fail usage() }
-        value = args[3].clone()
-    }
-    if !key.starts_with("tools.") && !key.starts_with("env.") { fail usage() }
-    let parts = path_parts(key)?
-    if parts.len() != 2 || (parts[0] != "env" && parts[0] != "tools") { fail usage() }
-    let tool = parts[0] == "tools"
-    if !simple_name(parts[1], tool) { fail usage() }
-    if tool && verb == "set" && (value.is_empty() || value == "true" || value == "false" || value.contains("\n") || value.contains("\r")) {
-        fail Issue { message: "expected one string tool version" }
-    }
-    let change = Change { section: parts[0].clone(), key: parts[1].clone(), value }
-    Request { mode: if verb == "set" { .ConfigSet } else { .ConfigUnset }, changes: [change] }
 }
 
 // Parse the entire command before opening anything. Never echo values from argv.
@@ -239,8 +208,8 @@ priv fn formatted(text: str) -> str fails { Issue } {
     result
 }
 
-// Leave options, directive tables, and version arrays intact. The caller
-// must use upstream mise to replace or delete structured values.
+// The environment and tool selection shortcuts only edit plain assignments.
+// Leave directive tables, including those with redaction policies, intact.
 priv fn edited(text: str, r: Request) -> str fails { Issue } {
     let doc = parse(text)?
     let ops: Vec<toml.EditOp> = []
@@ -261,12 +230,8 @@ priv fn edited(text: str, r: Request) -> str fails { Issue } {
             }
         }
         if change.erase || r.mode == .Unset || r.mode == .ConfigUnset {
-            ops.push(.Del { path, if_exists: change.erase || r.mode == .Unset })
-        } else {
-            // mise set always writes a string. config set infers true/false.
-            let as_string = r.mode == .Set || !(change.value == "true" || change.value == "false")
-            ops.push(.Set { path, raw_value: change.value.clone(), as_string })
-        }
+            ops.push(.Del { path, if_exists: true })
+        } else { ops.push(.Set { path, raw_value: change.value.clone(), as_string: true }) }
     }
     toml.edit(text, ops) catch {
         toml.EditError.NotFound { .. } => fail Issue { message: "key not found in local mise.toml" }
@@ -416,6 +381,7 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection
     let next = if selecting { selected_text(mut r, text, source, pinned, mut plan)? }
         else if r.mode == .Check || r.mode == .Format { formatted(text)? }
         else if r.mode == .Settings { edited_setting(text, r)? }
+        else if r.mode == .ConfigSet || r.mode == .ConfigUnset { edited_config(text, r)? }
         else { edited(text, r)? }
     if next == text && r.mode != .Use {
         if selecting { report_selection(r, source, false)? }

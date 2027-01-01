@@ -1,6 +1,7 @@
 # Project settings
 
-Run these commands from a reviewed, trusted project directory.
+Run these commands from a reviewed, trusted project directory. See the
+[configuration commands](configuration.md) to inspect an individual file.
 
 ```sh
 miseblood settings get jobs

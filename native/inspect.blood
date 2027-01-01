@@ -268,9 +268,10 @@ priv struct SourceInfo {
     override: bool = false,
 }
 
-priv fn show_sources(p: Project, args: Vec<str>) needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+priv fn show_sources(p: Project, args: Vec<str>) needs { std.sys.Stdio, std.sys.Env } fails { Problem, std.sys.IoError } {
     for arg in args {
-        if arg != "ls" && arg != "list" && arg != "--json" && arg != "--no-header" {
+        if arg != "ls" && arg != "list" && arg != "--json" && arg != "-J" && arg != "--no-header" &&
+            arg != "--no-headers" && arg != "--truncate" && arg != "--no-truncate" {
             fail unsupported("config $arg")
         }
     }
@@ -286,16 +287,30 @@ priv fn show_sources(p: Project, args: Vec<str>) needs { std.sys.Stdio } fails {
                 for entry in entries { names.push(entry.key.clone()) }
             }
         }
-        rows.push(SourceInfo { path: f.source.clone(), tools: names })
+        rows.push(SourceInfo { path: f.source.clone(), tools: names, override: override_layer(f) })
     }
-    rows.reverse()
-    if args.contains("--json") {
+    if args.contains("--json") || args.contains("-J") {
+        rows.reverse()
         output(std.json.encode_pretty(rows))?
         output("\n")?
     } else {
+        let home = std.sys.Env.var_non_empty("HOME") ?? ""
+        let paths: Vec<str> = []
+        let tools: Vec<str> = []
+        let width: u64 = 0
+        let names_width: u64 = 0
         for row in rows {
+            let path = if !home.is_empty() && row.path.starts_with("$home/") { "~${row.path[home.len()..]}" }
+                else { row.path.clone() }
             let names = if row.tools.is_empty() { "(none)" } else { std.text.join(row.tools, ", ") }
-            output("${row.path}  $names\n")?
+            width = std.num.max(width, path.len())
+            names_width = std.num.max(names_width, names.len())
+            paths.push(path)
+            tools.push(names)
+        }
+        for i in 0..rows.len() {
+            let names = if rows[i].override { "${pad(tools[i], names_width)}override" } else { tools[i].clone() }
+            output("${pad(paths[i], width)}$names\n")?
         }
     }
 }

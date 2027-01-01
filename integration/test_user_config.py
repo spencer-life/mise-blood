@@ -70,6 +70,7 @@ class UserConfig(unittest.TestCase):
 
     def compare_edits(self, commands):
         ref = Fixture(self.root / "reference", "empty")
+        ref.env["MISE_TRUSTED_CONFIG_PATHS"] = str(ref.root)
         for args in commands:
             with self.subTest(args=args):
                 target = self.override if "--override" in args else self.user
@@ -151,5 +152,17 @@ class UserConfig(unittest.TestCase):
                 ("set", "--override", "MODE=override", "NAME=test"),
                 ("unset", "--override", "NAME"),
                 ("unset", "-g", "KEY"),
+            )
+        )
+
+    def test_global_typed_config_and_override_edits(self):
+        self.compare_edits(
+            (
+                ("config", "set", "-g", "settings.jobs=3"),
+                ("config", "set", "--global", "env.LABEL=home"),
+                ("config", "set", "--override", "settings.task.history=false"),
+                ("config", "set", "--override", "vars.name", "test"),
+                ("config", "unset", "--override", "vars.name"),
+                ("config", "unset", "-g", "env.LABEL"),
             )
         )

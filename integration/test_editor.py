@@ -527,6 +527,88 @@ class EditorCompatibility(unittest.TestCase):
         self.assertEqual(outside.read_text(), SOURCE)
         self.assertTrue(linked.is_symlink())
 
+    def test_scoped_config_reads_and_tiers(self):
+        self.config.write_text(SOURCE)
+        local = self.project / "mise.local.toml"
+        local.write_text('[env]\nA="local"\n')
+        user = Path(self.env["MISE_CONFIG_DIR"])
+        (user / "config.toml").write_text('[env]\nA="user"\n')
+        (user / "config.override.toml").write_text('[env]\nA="override"\n')
+        self.env["MISE_TRUSTED_CONFIG_PATHS"] += f":{user}"
+        for args in (
+            ("cfg", "ls"),
+            ("config", "ls", "--no-truncate"),
+            ("config", "-J"),
+            ("config", "get", "env.A"),
+            ("config", "get", "-f", "mise.toml", "env.A"),
+            ("config", "get", "--path=.", "env.A"),
+            ("config", "get", "--global", "env.A"),
+            ("config", "get", "--override", "env.A"),
+        ):
+            with self.subTest(args=args):
+                expected = self.invoke(self.rust, *args)
+                actual = self.invoke(self.blood, *args)
+                self.assertEqual(expected.stdout, actual.stdout)
+        self.invoke(self.blood, "config", "set", "-f", local.name, "env.A=new")
+        self.assertEqual(self.config.read_text(), SOURCE)
+        self.assertEqual(tomllib.loads(local.read_text())["env"]["A"], "new")
+
+    def test_config_typed_and_collection_edits(self):
+        actions = (
+            ("set", "env.BUILD_NUMBER", "7", "-t", "integer"),
+            ("set", "env.FLAG", "yes", "--type=bool"),
+            ("set", "--type", "string", "env.TEXT", "true"),
+            ("set", "vars.tag", "release"),
+            ("set", "--append", "tools.node", "22"),
+            ("set", "--append", "tools.node", "22"),
+            ("set", "--remove", "tools.node", "20"),
+            ("set", "settings.jobs", "3"),
+            ("set", "settings.task.history=false"),
+            ("set", "--append", "settings.disable_hints", "x"),
+            ("set", "tasks.build.sh.description", "safe"),
+            ("set", 'tasks."build.sh".run', "echo a,echo b", "--type=list"),
+            ("set", "tasks.build.sh.depends", "prepare,upload,prepare", "--type=set"),
+            ("set", "--remove", "tasks.build.sh.depends", "upload"),
+            ("set", "env._.path", "one,two", "--type=list"),
+            ("set", "--append", "env._.path", "other"),
+            ("unset", "env.FLAG"),
+            ("unset", "tasks.build.sh.description"),
+            ("unset", "settings.task.history"),
+            ("unset", "vars.tag"),
+        )
+        expected = []
+        for binary in (self.rust, self.blood):
+            self.config.write_text(SOURCE)
+            for i, args in enumerate(actions):
+                with self.subTest(args=args, binary=binary):
+                    self.invoke(binary, "config", *args)
+                    parsed = tomllib.loads(self.config.read_text())
+                    if binary == self.rust:
+                        expected.append(parsed)
+                    else:
+                        self.assertEqual(parsed, expected[i])
+                        self.assertIn('A = "old" # keep', self.config.read_text())
+
+    def test_config_invalid_input_never_removes_guards_or_runs_commands(self):
+        guarded = SOURCE + '[env.SECRET]\nvalue="private"\nredact=true\n'
+        self.config.write_text(guarded)
+        for args, status in (
+            (("set", "env.SECRET=changed"), 2),
+            (("unset", "env.SECRET"), 2),
+            (("set", "settings.sandbox.deny_net=false"), 1),
+            (("set", "settings.jobs", "2\\n[env]\\nBAD=1"), 1),
+            (("set", "--type", "float", "env.COUNT", "2.0"), 1),
+            (("set", "--type", "integer", "env.COUNT", "private"), 1),
+            (("set", "--append", "--remove", "tools.node", "22"), 2),
+            (("set", "--system", "env.A=changed"), 1),
+        ):
+            with self.subTest(args=args):
+                proc = self.invoke(self.blood, "config", *args, status=status)
+                self.assertNotIn("private", proc.stderr)
+                self.assertEqual(self.config.read_text(), guarded)
+        self.invoke(self.blood, "config", "set", "tasks.sample.run", "touch marker")
+        self.assertFalse((self.project / "marker").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

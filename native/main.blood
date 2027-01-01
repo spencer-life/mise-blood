@@ -95,10 +95,12 @@ priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 nee
     if cli.verb == "tasks" && (sub == "add" || sub == "set" || sub == "rm" || sub == "remove") {
         return author_tasks(cli)?
     }
+    if cli.verb == "config" && (sub == "get" || sub == "set" || sub == "unset") {
+        return config_command(cli)?
+    }
     let selecting = cli.verb == "use" || cli.verb == "unuse"
     let setting_edit = editing_settings(cli)
-    let editing = selecting || setting_edit || cli.verb == "fmt" ||
-        (cli.verb == "config" && (sub == "get" || sub == "set" || sub == "unset"))
+    let editing = selecting || setting_edit || cli.verb == "fmt"
     if editing && cli.verb == "fmt" && (cli.rest.contains("-s") || cli.rest.contains("--stdin")) {
         return mbl.editor.run("", args_for(cli), [])?
     }

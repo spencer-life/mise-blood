@@ -406,12 +406,16 @@ Use --local for this trusted project or --override for user overrides.
 Example: miseblood settings set --local jobs 4
 """
         "config" | "cfg" | "toml" => """
-config ls [--json]
-List configuration sources. The following commands target the local mise.toml.
+config ls [-J | --json] [--no-header]
+List loaded configuration sources. Select one with --file, --global or
+--override. Use --system for a read-only system configuration.
 
-  config get KEY
-  config set KEY VALUE
+  config get [KEY]
+  config set KEY VALUE [--type TYPE] [--append | --remove]
   config unset KEY
+
+Use string, integer, bool, list or set with a compatible field.
+Local edits require a trusted file in the current directory.
 
 Example: miseblood config set env.MODE development
 """
