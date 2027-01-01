@@ -9,14 +9,26 @@ priv const SESSION_REGISTER: str = r#"    if ! builtin alias mise-blood >/dev/nu
             @LOCAL@
             local -a __mb_binding
             __mb_binding=(@EXE@)
-            local __mb_verb="${1-}" __mb_arg
+            local __mb_verb='' __mb_arg
+            for __mb_arg in "$@"; do
+                case "$__mb_arg" in
+                    -q|--quiet|-S|--silent|--offline|--no-color|--no-config-warnings) continue ;;
+                    *) __mb_verb="$__mb_arg"; break ;;
+                esac
+            done
             if builtin test "$__mb_verb" = deactivate && (( @DEPTH@ == 0 )) &&
                { (( $# == 1 )) || { (( $# == 2 )) && builtin test "$2" = @SHELL@; }; }; then
                 \__mise_blood_remove
                 return $?
             fi
             if ! builtin test "$__mb_verb" = shell && ! builtin test "$__mb_verb" = sh; then
-                command "@BINARY@" "$@"
+                # Match the profile bound at activation without consuming
+                # argv. A per-command -E still takes precedence.
+                if (( ${#__mb_binding[@]} == 3 )) && ! builtin test "$__mb_verb" = --upstream; then
+                    MISE_ENV="@PROFILE@" command "@BINARY@" "$@"
+                else
+                    command "@BINARY@" "$@"
+                fi
                 return $?
             fi
             for __mb_arg in "$@"; do
@@ -122,6 +134,7 @@ priv const SESSION_REMOVE: str = r#"        if [[ -n "${__MBL_WRAPPER-}" ]]; the
 
 priv fn session_script(text: str, bash: bool) -> str {
     text.replace("@BINARY@", if bash { r"${__mb_binding[0]}" } else { r"${__mb_binding[1]}" })
+        .replace("@PROFILE@", if bash { r"${__mb_binding[2]}" } else { r"${__mb_binding[3]}" })
         .replace("@DEPTH@", if bash { "BASH_SUBSHELL" } else { "ZSH_SUBSHELL" })
         .replace("@NEW_KEYS@", if bash { r"${!__mb_next[@]}" } else { r"${(@k)__mb_next}" })
         .replace("@OLD_KEYS@", if bash { r"${!__MBL_TOOL_LAST[@]}" } else { r"${(@k)__MBL_TOOL_LAST}" })

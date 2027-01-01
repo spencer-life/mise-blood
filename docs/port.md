@@ -228,7 +228,9 @@ mise-blood sh -u node
 
 `shell` only selects local, installed versions. It respects the profile used
 at activation, updates PATH immediately and keeps the override as you change
-directories. You can pass several selectors, for example
+directories. An explicit activation profile also applies to ordinary wrapper
+commands. A per-command `-E` takes precedence. Deactivate before loading a
+different profile or binary. You can pass several selectors, for example
 `mise-blood shell node@26 go@1.26`. A failed selection leaves the previous
 session in place. Explicit `--unset` clears the named override, including one
 you set manually. `--unset --all` applies to all tool version overrides except
@@ -262,7 +264,9 @@ configuration on every refresh. If the active variables and PATH still match,
 the shell compares the newly computed values before applying any edits.
 It keeps that snapshot in the current shell only. A configuration error or
 an untrusted or unsupported project unloads
-the previous project. The hook keeps preexisting PATH entries in place.
+the previous project. The hook prepends the selected directories even when
+an inherited occurrence would be shadowed by another version. Deactivation
+removes the added occurrences while preserving the inherited PATH.
 Use `env._.path` to add directories. Direct PATH assignment, protected
 shell variables, typed targets, project lifecycle hooks and automatic
 installation are outside its scope.
@@ -407,6 +411,9 @@ requested releases are staged before publication. Each version is installed
 with a no-replace rename under a per-version lock. A conflict during the
 last step can leave earlier versions installed. Existing slots are never
 overwritten. This operation creates neither shims nor version aliases.
+Both installation and activation treat incomplete and pending postinstall
+markers in the cache or state directory as unfinished work, even after a
+state migration. Resolve stale markers with the installer that created them.
 
 ## Trust and delegation
 

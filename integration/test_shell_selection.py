@@ -25,6 +25,82 @@ class ToolSelections(ShellFixture):
         env = self.env | {"SHELL": SHELLS[shell][0]} | extra
         return self.session(shell, env, code, self.blood, shell, *args)
 
+    def test_profile_stays_bound_for_tasks_current_and_overrides(self):
+        self.config.write_text('[tools]\nnode="26"\n[tasks]\nprobe="echo main"\n')
+        (self.project / "mise.qa.toml").write_text(
+            '[tools]\nnode="24"\n[settings.task]\nskip=["probe"]\n'
+        )
+        code = r"""
+        eval "$("$1" -E qa activate "$2")"
+        unset MISE_ENV
+        __mise_blood_hook
+        [[ "$(command -v node)" == "$3/24.15.1/bin/node" ]]
+        [[ "$(mise-blood current node)" == 24.15.1 ]]
+        [[ "$(mise-blood -E other current node)" == 26.15.0 ]]
+        mise-blood run -q probe
+        [[ -z "${MISE_ENV+x}" ]]
+        if eval "$("$1" -E other activate "$2")"; then exit 18; fi
+        [[ "$(mise-blood current node)" == 24.15.1 ]]
+        mise-blood deactivate
+        eval "$("$1" -E other activate "$2")"
+        [[ "$(mise-blood current node)" == 26.15.0 ]]
+        mise-blood deactivate
+        """
+        for shell in self.dynamic_shells():
+            for extra in ({}, {"MISE_ENV": "qa"}):
+                with self.subTest(shell=shell, inherited=extra):
+                    result = self.active(shell, code, self.store / "node", **extra)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("deactivate before changing", result.stderr)
+
+    def test_preexisting_path_entries_cannot_shadow_the_selected_tool(self):
+        code = r"""
+        eval "$("$1" activate "$2")"
+        mise-blood -q shell node@24
+        [[ "$(command -v node)" == "$3/24.15.1/bin/node" ]]
+        __mise_blood_hook
+        [[ "$(command -v node)" == "$3/24.15.1/bin/node" ]]
+        [[ "$(mise-blood current node)" == 24.15.1 ]]
+        mise-blood deactivate
+        [[ "$PATH" == "$4" ]]
+        """
+        base = self.store / "node"
+        for shell in self.dynamic_shells():
+            for first in (f"{base}/26.15.0/bin", self.env["PATH"]):
+                path = f"{first}:{base}/24.15.1/bin:{self.env['PATH']}"
+                with self.subTest(shell=shell, first=first):
+                    result = self.active(shell, code, base, path, PATH=path)
+                    self.assertEqual((result.stdout, result.stderr), ("", ""))
+
+    def test_unfinished_slots_cannot_enter_or_stay_in_the_shell(self):
+        code = r"""
+        eval "$("$1" activate "$2")"
+        mise-blood shell node@24
+        [[ "$(command -v node)" == "$3/24.15.1/bin/node" ]]
+        : > "$4"
+        __mise_blood_hook
+        [[ "$PATH" == "$5" ]]
+        if mise-blood shell node@24.15.1; then exit 15; fi
+        mise-blood sh -u node
+        [[ "$(command -v node)" == "$3/26.15.0/bin/node" ]]
+        mise-blood deactivate
+        """
+        state = Path(self.env["MISE_STATE_DIR"]) / "incomplete-installs"
+        state.mkdir()
+        (state / ".migrated").touch()
+        for shell in self.dynamic_shells():
+            for root in (state, Path(self.env["MISE_CACHE_DIR"])):
+                for leaf in ("incomplete", "postinstall-token"):
+                    marker = root / "node/24.15.1" / leaf
+                    marker.parent.mkdir(parents=True, exist_ok=True)
+                    with self.subTest(shell=shell, marker=marker):
+                        result = self.active(
+                            shell, code, self.store / "node", marker, self.env["PATH"]
+                        )
+                        self.assertTrue(marker.exists())
+                        self.assertTrue(result.stderr)
+                        marker.unlink()
+
     def test_raw_output_and_failures_match_mise(self):
         code = r"""
         eval "$("$1" activate "$2")"

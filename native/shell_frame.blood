@@ -43,13 +43,10 @@ priv const FRAME_START: str = r#"    if builtin typeset -f __mise_blood_restore 
 "#
 
 priv const FRAME_PATH: str = r#"    builtin typeset -g __MBL_PRIOR_PATH="$PATH"
-    local __mb_dir __mb_rest __mb_prefix=''
+    # An inherited occurrence can be shadowed by another version. Own a
+    # leading copy and remove only that occurrence when leaving the frame.
+    local __mb_dir __mb_prefix=''
     for __mb_dir in @PATHS@; do
-        __mb_rest="$PATH:"
-        while [[ -n "$__mb_rest" ]]; do
-            if builtin test "${__mb_rest%%:*}" = "$__mb_dir"; then continue 2; fi
-            __mb_rest="${__mb_rest#*:}"
-        done
         __MBL_PATHS+=("$__mb_dir")
         __mb_prefix+="${__mb_dir}:"
     done

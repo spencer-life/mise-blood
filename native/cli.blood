@@ -5,6 +5,7 @@ priv struct Cli {
     help_topic: str = "",
     dir: str = ".",
     profile: str = "",
+    explicit_profile: bool = false,
     rest: Vec<str> = [],
     quiet: bool = false,
     verbose: bool = false,
@@ -199,6 +200,7 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
     for flags in profiles {
         for name in flags.split(",") { if !name.is_empty() { selected.push(name.clone()) } }
     }
+    c.explicit_profile = !selected.is_empty()
     if selected.is_empty() {
         let defaults = std.sys.Env.var("MISE_ENV") ?? std.sys.Env.var("MISE_PROFILE") ??
             std.sys.Env.var("MISE_ENVIRONMENT") ?? ""

@@ -127,7 +127,7 @@ priv fn dynamic_shell(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.S
     let absolute = std.os.shell_quote(exe)
     // Explicit profiles must survive the next prompt. Inherited profiles
     // still follow changes to the user's MISE_ENV between directory changes.
-    if !cli.profile.is_empty() && cli.profile != options(["activate"])?.profile {
+    if cli.explicit_profile {
         absolute.push(" -E ")
         absolute.push(std.os.shell_quote(cli.profile))
     }
