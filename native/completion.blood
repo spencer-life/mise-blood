@@ -6,7 +6,7 @@ priv const COMPLETE_COMMANDS: str = """
 activate backends backend backend-list b bin-paths capabilities skills skill complete completion completions config cfg toml
 current deactivate dirs doctor dr en env e exec x fmt help hook-env install i latest link ln
 list ls list-all list-remote ls-remote outdated registry reshim run r search set ev env-vars settings shell sh status tasks task t
-tool trust untrust uninstall upgrade up unuse rm remove unset use u vars version v where which plugins p plugin plugin-list shell-alias lock prune cache generate gen g tool-stub install-into installs
+tool trust untrust uninstall upgrade up unuse rm remove unset use u vars version v where which plugins p plugin plugin-list shell-alias lock prune cache generate gen g tool-stub install-into installs watch
 """
 
 priv const COMPLETE_GLOBALS: str = """
@@ -17,7 +17,7 @@ priv const COMPLETE_GLOBALS: str = """
 priv const COMPLETE_RUN: str = """
 -C --cd -E --env -P --profile -j --jobs -g --global --no-global --no-config --no-env
 --offline --verbose --quiet -q --silent -S --dry-run -n --json --force -f --continue-on-error -c
---timings --no-timings --skip-deps --skip-tools --tag --timeout --output -o --shell -s
+--timings --no-timings --skip-deps --skip-tools --tag --task-cache --timeout --output -o --shell -s
 --dir -d --tool -t --help -h
 """
 
@@ -28,17 +28,20 @@ priv const COMPLETE_LIST: str = """
 
 priv fn completion_flags(verb: str, sub: str) -> str {
     match verb {
+        "watch" => "-g --glob -t --task-flag -w --watch -W --watch-non-recursive -F --watch-file -c --clear -o --on-busy-update -r --restart -s --signal -d --debounce -p --postpone -N --notify -e --exts -f --filter -J --filter-prog -i --ignore --force-poll --poll --project-origin --stop-signal --stop-timeout --map-signal --delay-run --shell --emit-events-to --watchexec-env --wrap-process --color --filter-file --ignore-file --fs-events --once --manual --skip-deps --stdin-quit --exit-on-error --no-vcs-ignore --no-project-ignore --no-global-ignore --no-default-ignore --no-discover-ignore --ignore-nothing -n --only-emit-events --timings --watchexec-quiet --bell --no-meta --print-events"
         "tasks" => match sub {
             "info" => "--json -J"
             "deps" => "--dot"
             "history" => "--summary -s --json -J --source"
             "validate" => ""
-            "add" | "set" => "--description --depends --env-var --global --path --dry-run --json"
+            "add" => "--file -f --description --depends --env-var --global --path --dry-run --json"
+            "set" => "--description --depends --env-var --global --path --dry-run --json"
             "rm" | "remove" => "--global --path --dry-run --json --yes"
             _ => COMPLETE_LIST
         }
         "config" if sub == "" || sub == "ls" || sub == "list" => "--json --no-header"
-        "settings" if sub == "get" || sub == "set" || sub == "unset" => "--local -l"
+        "settings" if sub == "get" => "--local -l"
+        "settings" if sub == "set" || sub == "add" || sub == "unset" => "--local -l --override"
         "settings" => "--local -l --json -J"
         "vars" => "--json -J --json-extended --no-header"
         "plugins" | "plugin" | "plugin-list" | "p" => match sub {
@@ -107,8 +110,9 @@ priv fn completion_words(verb: str) -> str {
         "plugins" | "plugin" | "plugin-list" | "p" => "ls list ls-remote list-remote list-all link ln install i add a uninstall remove rm update up upgrade"
         "installs" => "ls list"
         "config" => "ls list get set unset"
-        "settings" => "ls list get set unset"
-        "vars" | "backends" | "backend" | "backend-list" | "b" => "ls list"
+        "settings" => "ls list get set add create unset rm remove"
+        "vars" => "ls list prompt unset"
+        "backends" | "backend" | "backend-list" | "b" => "ls list"
         "activate" | "deactivate" | "complete" | "completion" | "completions" => "bash fish zsh"
         _ => ""
     }
@@ -173,6 +177,7 @@ priv fn completion_context(mut cli: Cli, prefix: str) -> Suggestions {
         return Suggestions { words: "native upstream" }
     }
     if flag { return Suggestions { words: completion_flags(cli.verb, sub) } }
+    if cli.verb == "watch" && cli.rest.is_empty() { return Suggestions { tasks: true } }
     let tools = completion_tool_context(cli, last)
     if !(tools is .None) { return Suggestions { tools } }
     if cli.verb == "tasks" && (sub == "info" || sub == "deps" || sub == "history") {

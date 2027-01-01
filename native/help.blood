@@ -40,6 +40,7 @@ Projects and shells
 Tasks
   tasks                           List, inspect and validate tasks
   run                             Run tasks with their dependencies
+  watch                           Run tasks again when files change
 
 Options
   -C DIR        Work in a different directory
@@ -57,6 +58,12 @@ Try 'miseblood help install', 'miseblood env --help' or 'miseblood run -h'.
 
 priv fn help_text(topic: str) -> str {
     let body = match topic {
+        "watch" => """
+watch [--once] [--skip-deps] [--glob PATTERN] TASK [-- ARGUMENTS...]
+Run a task through watchexec, watching its sources or the files you select.
+Use --postpone to wait for a change, --once to stop after one run, or
+--only-emit-events to inspect changes. Set --shell=none for literal arguments.
+"""
         "run" | "r" => """
 run [OPTIONS] [TASK [ARGS] ...] [::: TASK ...]
 Run a task graph. Identical dependencies run once. Use -- before literal
@@ -90,6 +97,8 @@ Use tasks NAME -J for JSON details or tasks run for the task runner.
   tasks deps [NAME] [--dot]      Inspect dependencies
   tasks validate                 Check declarations and cycles
   tasks add NAME -- PROGRAM      Save a command in TOML
+  tasks add --file NAME -- CMD   Create an executable task
+  tasks edit NAME                Open the definition in an editor
   tasks set NAME --depends STEP  Edit an existing declaration
   tasks rm NAME --dry-run --json Preview removal. Apply with --yes
   tasks history --summary [--json] [--source native|upstream]
