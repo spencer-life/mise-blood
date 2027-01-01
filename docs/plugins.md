@@ -157,3 +157,20 @@ A separate `.miseblood-asdf.toml` receipt records the tool and version.
 Plugin downloads carry no CLI-verified archive digest. Installed tools work
 in tasks, `exec` and `reshim` without running the plugin again. Removing
 the plugin preserves those tools and their receipts.
+
+## Retiring one installed tool version
+
+Use the exact installed label. The preview and the move both validate the
+backend, receipt and executable files without invoking plugin hooks.
+
+```sh
+miseblood uninstall --dry-run demo@1.2.3
+miseblood uninstall demo@1.2.3
+```
+
+The command moves the version into `.miseblood-removed` under the data
+store and prints its destination. It leaves the plugin, other versions
+and configuration intact. It refuses to replace an existing recovery copy.
+After reviewing a recovered directory, move it back into its original
+unoccupied slot to restore it. An installed version can also be retired
+after its plugin has been removed.

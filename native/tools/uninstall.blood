@@ -14,7 +14,7 @@ priv struct Removal {
 
 // Never route removal through fuzzy version lookup or environment selection.
 // Python can have dependent wheel launchers with absolute interpreter paths.
-priv fn removal_request(args: Vec<str>) -> Option<Removal> {
+priv fn removal_request(args: Vec<str>, asdf: bool = false) -> Option<Removal> {
     if args.is_empty() || args.len() > 2 { return .None }
     let dry = args.len() == 2
     let index: u64 = 0
@@ -25,7 +25,13 @@ priv fn removal_request(args: Vec<str>) -> Option<Removal> {
     let spec = args[index]
     let (name, version) = split_spec(spec)
     let dir = folder(name)
-    if !stable_triple(version) || !asset_label(dir) || !valid_name(name) || spec != "$name@$version" { return .None }
+    if !asset_label(dir) || !valid_name(name) || spec != "$name@$version" { return .None }
+    if asdf {
+        if !asset_label(name) || !asset_label(version) || version == "system" || version == "latest" ||
+            mbl.registry.core_tools().contains(name) { return .None }
+        return .Some(Removal { backend: "asdf:$name", name, program: "", folder: dir, version, dry })
+    }
+    if !stable_triple(version) { return .None }
     let backend = guess_backend(name)
     let program = name.clone()
     let standalone: Vec<str> = ["node", "go", "bun", "deno"]
@@ -54,7 +60,7 @@ priv fn removal_roots(dirs: Roots, data: str, sources: Vec<str>) -> bool needs {
 
 priv fn removal_allowed(c: Catalog, request: Removal) -> bool needs { std.sys.Env } {
     if !std.os.linux() || c.identity || c.management_unsupported || !c.unsupported.is_empty() ||
-        disabled_names(c.disabled).contains(request.name) ||
+        disabled_names(c.disabled).contains(request.name) || disabled_names(c.disabled).contains(request.backend) ||
         (std.sys.Env.var("MISE_INSTALL_LAYOUT") ?? "legacy") != "legacy" { return false }
     for key in ["MISE_FORCE", "MISEBLOOD_USE_MISE_DIRS"] {
         if std.sys.Env.var_bytes(key).is_some() && std.sys.Env.var(key) != .Some("0") { return false }
@@ -100,13 +106,15 @@ priv fn removal_receipt(slot: std.os.DirFd, request: Removal)
     let programs: Vec<str> = [request.program.clone()]
     if request.name == "go" { programs.push("gofmt") }
     if request.program == "uv" { programs.push("uvx") }
-    for program in programs {
-        let exe = owned_regular(bin, program, true)?
-        defer std.os.close_quiet(move exe)
-        let header = Vec.filled<u8>(64, 0)
-        let size = std.os.read(exe, mut header.items.slice_mut(0, 64))?
-        if !program_format(header.slice(0, size)) { fail bad_archive() }
-    }
+    for program in programs { removal_program(bin, program)? }
+}
+
+priv fn removal_program(bin: std.os.DirFd, name: str) needs { std.os.Libc } fails { std.os.Errno } {
+    let exe = owned_regular(bin, name, true)?
+    defer std.os.close_quiet(move exe)
+    let header = Vec.filled<u8>(64, 0)
+    let size = std.os.read(exe, mut header.items.slice_mut(0, 64))?
+    if !program_format(header.slice(0, size)) { fail bad_archive() }
 }
 
 priv fn check_removal(dirs: Roots, request: Removal, parent: std.os.DirFd, slot: std.os.DirFd)
@@ -128,19 +136,23 @@ priv fn check_removal(dirs: Roots, request: Removal, parent: std.os.DirFd, slot:
         fail std.os.Errno { code: std.os.EAGAIN }
     }
     if !writable_directory(parent) { fail std.os.Errno { code: std.os.EACCES } }
-    // Use a fresh cursor on each check. Reject aliases, sidecars, graph
-    // versions and non-UTF-8 names instead of leaving an ambiguous store.
+    // Use a fresh cursor on each check. Only asdf supports a matching
+    // per-tool sidecar and exact non-semver version directories.
+    let plugin = request.backend == "asdf:${request.name}"
     let listing = parent.open_dir_at_nofollow(".")?
     defer std.os.DirFd.close_quiet(move listing)
     let cursor = std.os.DirCursor.new()
     let buffer = std.bytes.Bytes.new()
     while cursor.next(listing, mut buffer, 4096)? is .Some(entry) {
         let name = std.text.from_utf8_slice(buffer.view_of()[entry.name_off..entry.name_off + entry.name_len]) ?? fail bad_archive()
-        if !stable_triple(name) || !(std.sys.stat_meta(parent.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?).kind is .Dir) {
+        if plugin && name == ASDF_BACKEND { continue }
+        let allowed = if plugin { asset_label(name) } else { stable_triple(name) }
+        if !allowed || !(std.sys.stat_meta(parent.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?).kind is .Dir) {
             fail std.os.Errno { code: std.os.EPERM }
         }
     }
-    removal_receipt(slot, request)?
+    if plugin { asdf_removal_receipt(parent, slot, request, path)? }
+    else { removal_receipt(slot, request)? }
     let id = std.sys.stat_meta(slot.borrow().fstat()?).file_id()
     let visible = std.sys.Fs.lstat(path) ?? fail bad_archive()
     let current = parent.fstatat(request.version, std.os.AT_SYMLINK_NOFOLLOW)?
@@ -200,9 +212,9 @@ priv fn retire(dirs: Roots, request: Removal, data: str, destination: str, sourc
     move_slot(parent, request.version, dest, request.version)?
 }
 
-pub fn uninstall(c: Catalog, args: Vec<str>, sources: Vec<str>) -> u8
+pub fn uninstall(c: Catalog, args: Vec<str>, sources: Vec<str>, asdf: bool = false) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, Publish } fails { std.sys.IoError } {
-    let .Some(request) = removal_request(args) else { return reject("expected uninstall [--dry-run] TOOL@X.Y.Z for a supported native release") }
+    let .Some(request) = removal_request(args, asdf) else { return reject("expected uninstall [--dry-run] TOOL@X.Y.Z for a supported native release") }
     if !removal_allowed(c, request) { return reject("unsupported layout, selection override or tool configuration for uninstall") }
     let dirs = roots()
     let data = store_data(dirs)?

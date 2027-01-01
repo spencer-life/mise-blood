@@ -1,0 +1,43 @@
+namespace mbl.tools
+
+// This lookup selects a validation path only. Both the per-tool backend
+// and per-version receipt are checked under the same lock as publication.
+pub fn asdf_removal(args: Vec<str>) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let .Some(item) = removal_request(args, true) else { return false }
+    let path = "${roots().installs}/${item.folder}/${item.version}/$ASDF_RECEIPT"
+    mbl.status_stat(path)?.is_some()
+}
+
+priv fn asdf_removal_receipt(parent: std.os.DirFd, slot: std.os.DirFd, request: Removal, path: str)
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    if !absent("$path/.miseblood.toml") { fail bad_archive() }
+    asdf_file(parent, ASDF_BACKEND, asdf_metadata(request.name))?
+    asdf_file(slot, ASDF_RECEIPT, asdf_receipt(request.name, request.version))?
+    let bin = slot.open_dir_at_nofollow("bin")?
+    defer std.os.DirFd.close_quiet(move bin)
+    owned_dir(bin)?
+    let cursor = std.os.DirCursor.new()
+    let buffer = std.bytes.Bytes.new()
+    let found = false
+    while cursor.next(bin, mut buffer, 4096)? is .Some(entry) {
+        let name = std.text.from_utf8_slice(buffer.view_of()[entry.name_off..entry.name_off + entry.name_len]) ??
+            fail bad_archive()
+        let info = std.sys.stat_meta(bin.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?)
+        if info.kind is .Dir { continue }
+        if !(info.kind is .File) { fail bad_archive() }
+        if (info.mode & 0o111) == 0 { continue }
+        removal_program(bin, name)?
+        found = true
+    }
+    if !found { fail bad_archive() }
+}
+
+test "plugin retirement parses one exact installation without accepting other backends" {
+    let .Some(item) = removal_request(["-n", "moonbeam@1.2.3-rc.1"], true) else { assert false }
+    assert item.dry && item.backend == "asdf:moonbeam" && item.version == "1.2.3-rc.1"
+    for spec in ["moonbeam", "moonbeam@latest", "moonbeam@*", "moonbeam@../x", "moonbeam@system",
+        "core:node@1.0.0", "node@1.0.0", "aqua:owner/tool@1.0.0", "moonbeam@prefix:1"] {
+        assert removal_request([spec.clone()], true).is_none()
+    }
+}

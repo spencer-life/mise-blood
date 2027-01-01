@@ -649,3 +649,54 @@ class Plugins(unittest.TestCase):
         receipt.write_text(receipt.read_text().replace("1.0.0", "2.0.0"))
         self.call("exec", "--", "mbcolor", code=1)
         self.assertTrue((slot / "bin/mbcolor").is_file())
+
+    def test_retire_installed_versions_without_deletion_or_uninstall_hooks(self):
+        binary = self.installer()
+        script(binary / "uninstall", f"#!/bin/sh\ntouch '{self.marker}'\n")
+        self.call("plugins", "link", str(self.source))
+        self.active("install", "moonbeam@1.2.3", "moonbeam@2.1.0-rc.1")
+        spec = "moonbeam@1.2.3"
+        store = self.data / "installs/moonbeam"
+        slot = store / "1.2.3"
+        previous = slot.stat().st_ino
+        recovery = self.data / ".miseblood-removed/moonbeam/1.2.3"
+        self.assertEqual(
+            self.call("uninstall", "-n", spec).stdout,
+            f"would move {spec} to {recovery}\n",
+        )
+        self.assertFalse(recovery.parent.exists())
+        self.assertEqual(
+            self.call("uninstall", spec).stdout, f"moved {spec} to {recovery}\n"
+        )
+        self.assertFalse(slot.exists())
+        self.assertEqual(recovery.stat().st_ino, previous)
+        self.assertTrue((recovery / "bin/mbcolor").is_file())
+        self.active("install", spec)
+        self.call("uninstall", spec, code=1)
+        self.assertTrue(slot.is_dir())
+        self.assertEqual(recovery.stat().st_ino, previous)
+        self.call("plugins", "rm", "moonbeam")
+        self.call("uninstall", "moonbeam@2.1.0-rc.1")
+        self.assertFalse((store / "2.1.0-rc.1").exists())
+
+    def test_retirement_refuses_damaged_or_foreign_tool_identity(self):
+        self.installer()
+        self.call("plugins", "link", str(self.source))
+        spec = "moonbeam@1.2.3"
+        self.active("install", spec)
+        slot = self.data / "installs/moonbeam/1.2.3"
+        exe = slot / "bin/mbcolor"
+        for path in [
+            slot / ".miseblood-asdf.toml",
+            slot.parent / ".mise.backend.toml",
+            exe,
+        ]:
+            original = path.read_bytes()
+            path.write_text("changed")
+            self.call("uninstall", spec, code=1)
+            path.write_bytes(original)
+        self.call("uninstall", "moonbeam@1", code=1)
+        self.call("uninstall", "moonbeam@latest", code=1)
+        self.call("uninstall", spec, MISE_DISABLE_TOOLS="asdf:moonbeam", code=1)
+        self.assertTrue(exe.is_file())
+        self.assertFalse((self.data / ".miseblood-removed").exists())

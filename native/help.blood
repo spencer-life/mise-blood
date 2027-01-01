@@ -128,8 +128,8 @@ Examples:
 """
         "uninstall" => """
 uninstall [--dry-run|-n] TOOL@X.Y.Z
-Move one exact native Node, Go, Bun, Deno or supported Aqua/GitHub release
-into the private recovery directory. Prints the destination. No permanent
+Move one exact native Node, Go, Bun, Deno, supported Aqua/GitHub release or
+asdf installation into private recovery. Prints the destination. No permanent
 deletion, dependency pruning or edits to configuration. Requires the
 original native install receipt and separate stores.
 """

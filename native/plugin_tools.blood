@@ -1,6 +1,6 @@
 namespace mbl
 
-// Only this command understands declarations. Validate them separately
+// Only asdf-aware commands accept declarations. Validate them separately
 // and retain every other management guard in the standard tool catalog.
 priv fn plugin_install_catalog(p: Project, c: mbl.tools.Catalog) -> mbl.tools.Catalog
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {

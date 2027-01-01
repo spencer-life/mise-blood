@@ -173,7 +173,9 @@ priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 nee
                 if cli.global_only || cli.local_only { fail invalid("uninstall requires the full configuration view") }
                 check_tree_policy(p)?
                 let sources = p.files.map { layer => layer.source.clone() }
-                return mbl.tools.uninstall(catalog, cli.rest, sources)?
+                let plugin = mbl.tools.asdf_removal(cli.rest)?
+                if plugin { catalog = plugin_install_catalog(p, catalog)? }
+                return mbl.tools.uninstall(catalog, cli.rest, sources, plugin)?
             }
             if cli.verb == "install" || cli.verb == "i" { return install_tools(p, cli, catalog)? }
             let result = mbl.tools.manage(catalog, args_for(cli), p.cwd, p.trusted)
