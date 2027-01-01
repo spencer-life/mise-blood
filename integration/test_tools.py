@@ -11,6 +11,14 @@ import unittest
 from contextlib import ExitStack
 from pathlib import Path
 
+from bench.workloads import script
+
+# Multi-call coreutils builds may reject a renamed utility at exec time.
+ECHO = """#!/bin/sh
+printf '%s\\n' "$*"
+"""
+SUCCESS = "#!/bin/sh\nexit 0\n"
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -200,7 +208,7 @@ class ToolCompatibility(unittest.TestCase):
 
     def test_locked_tool_override_cannot_execute_an_unbound_version(self):
         for executable in self.installs.glob("node/*/bin/node"):
-            shutil.copy("/usr/bin/echo", executable.with_name("bench-node"))
+            script(executable.with_name("bench-node"), ECHO)
         (self.project / "mise.lock").write_text(
             'lockfile_version = 3\n[[tools.node]]\nversion = "26.15.0"\n'
             'backend = "core:node"\nspecifiers = ["26"]\n'
@@ -254,14 +262,14 @@ class ToolCompatibility(unittest.TestCase):
             release = root / version
             directory = release / "release-linux-x64/bin"
             directory.mkdir(parents=True)
-            shutil.copy("/usr/bin/true", directory / program)
+            script(directory / program, SUCCESS)
             records.append(f'[{slug}]\nshort = "{name}"\nfull = "{backend}"\n')
             if name.startswith("github:"):
                 continue
             bins = release / ".mise-bins"
             bins.mkdir()
             (bins / program).symlink_to(f"../release-linux-x64/bin/{program}")
-            shutil.copy("/usr/bin/true", directory / "unpublished")
+            script(directory / "unpublished", SUCCESS)
             (root / ".mise.backend.toml").write_text(
                 f'short = "{name}"\nfull = "{backend}"\n'
             )
@@ -307,7 +315,7 @@ class ToolCompatibility(unittest.TestCase):
         )
         python = self.installs / "python/3.15.3"
         (python / "bin").mkdir(parents=True)
-        shutil.copy("/usr/bin/true", python / "bin/python")
+        script(python / "bin/python", SUCCESS)
         identity = f"sha256:{label}\ncore:python:3.15.3:{python}\n"
         suffix = hashlib.sha256(identity.encode()).hexdigest()[:16]
         root = self.installs / "pipx-pyflakes"
@@ -315,7 +323,7 @@ class ToolCompatibility(unittest.TestCase):
         for version in (slot, root / "4.0.3~uv~f0a3bcc49f234b89"):
             real = version / ".mise-uv/.venv/bin"
             real.mkdir(parents=True)
-            shutil.copy("/usr/bin/true", real / "pyflakes")
+            script(real / "pyflakes", SUCCESS)
             (version / "bin").mkdir()
             (version / "bin/pyflakes").symlink_to("../.mise-uv/.venv/bin/pyflakes")
         (root / ".mise.backend.toml").write_text(
@@ -372,11 +380,11 @@ class ToolCompatibility(unittest.TestCase):
         vendor = self.project / "vendor"
         bins = vendor / "bin"
         bins.mkdir(parents=True)
-        shutil.copy("/usr/bin/echo", bins / "vendor-only")
+        script(bins / "vendor-only", ECHO)
         (bins / "node").symlink_to("vendor-only")
         system = self.project.with_name("system-bin")
         system.mkdir()
-        shutil.copy("/usr/bin/echo", system / "system-only")
+        script(system / "system-only", ECHO)
         (system / "sh").symlink_to("/bin/sh")
         (system / "bash").symlink_to("/bin/bash")
         self.env["PATH"] = str(system)
@@ -468,11 +476,11 @@ class ToolCompatibility(unittest.TestCase):
         vendor = self.local_tools()
         outside = self.project.with_name("project-other")
         (outside / "bin").mkdir(parents=True)
-        shutil.copy("/usr/bin/echo", outside / "bin/node")
+        script(outside / "bin/node", ECHO)
         (self.project / "redirect").symlink_to(outside)
         (self.project / "hop").symlink_to(outside / "bin")
         (outside / "vendor/bin").mkdir(parents=True)
-        shutil.copy("/usr/bin/echo", outside / "vendor/bin/node")
+        script(outside / "vendor/bin/node", ECHO)
         (self.project / "linked").mkdir()
         (self.project / "linked/bin").symlink_to(outside / "bin")
         (vendor / "bin/untrusted").symlink_to(outside / "bin/node")
