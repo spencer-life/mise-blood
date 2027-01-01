@@ -1,0 +1,48 @@
+namespace mbl.tools
+
+// Legacy installations can use a GitHub repository as the pipx identifier.
+// Only recognize this one spelling in reviewed declarations. No credentials,
+// ports, fragments, options, revisions, escapes, or arbitrary URL schemes.
+priv fn pipx_repository(name: str) -> bool {
+    let url = std.text.strip_prefix(name, "pipx:git+https://github.com/") ?? return false
+    let path = std.text.strip_suffix(url, ".git") ?? return false
+    let parts = path.split("/")
+    if parts.len() != 2 { return false }
+    let owner = parts[0]
+    let repo = parts[1]
+    if owner.len() > 39 || !asset_label(owner) || owner.contains(".") || owner.contains("_") ||
+        owner.contains("+") || owner.ends_with("-") || owner.contains("--") { return false }
+    repo.len() <= 100 && asset_label(repo) && !repo.contains("+") && !repo.ends_with(".")
+}
+
+priv fn check_repository_pin(name: str, spec: str, pinned: Option<Pin>) fails { std.sys.IoError } {
+    let .Some(pin) = pinned else { fail std.sys.io(.Denied, "missing repository application lock") }
+    if pin.backend != name || !pin.versioned || !pin.graph.is_empty() || !pin.specs.contains(spec) ||
+        !stable_triple(unprefixed(pin.version)) || !(spec == "latest" || spec == pin.version) {
+        fail std.sys.io(.Denied, "unsupported repository application lock")
+    }
+}
+
+// A kebab-case folder alone is ambiguous. Require the original metadata to
+// identify this exact backend before adding an existing application to PATH.
+priv fn check_repository_slot(root: str, name: str, path: str)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !canonical(path) || !canonical("$path/bin") || !absent("$path/.mise-bins") {
+        fail std.sys.io(.Denied, "unsafe repository application layout")
+    }
+    let record = read_toml("$root/.mise.backend.toml")?
+    if record.get_str("short") != .Some(name.clone()) || record.get_str("full") != .Some(name.clone()) {
+        fail std.sys.io(.Denied, "repository application identity mismatch")
+    }
+}
+
+test "only literal credential-free GitHub repository applications are recognized" {
+    let valid = "pipx:git+https://github.com/fixture-org/Tool_Kit.git"
+    assert pipx_repository(valid) && !valid_name(valid)
+    for item in ["owner//tool.git", "x/y/z.git", "x/../y.git", "org/to%2Fol.git", "a/b.git@tag",
+        "example/x.git?token=z", "e/r#e.git", "a/b@c.git", "name:port/repo.git", "org/repo.git/"] {
+        assert !pipx_repository("pipx:git+https://github.com/$item")
+    }
+    assert !pipx_repository("pipx:git+https://example@github.com/fixture/repo.git")
+    assert !pipx_repository("pipx:git+https://github.com.example/fixture/repo.git")
+}

@@ -1,5 +1,6 @@
 """Differential inventory checks with only disposable, offline tool data."""
 
+import json
 import unittest
 from pathlib import Path
 
@@ -18,6 +19,73 @@ class ToolInventory(unittest.TestCase):
         empty = self.c.project / "empty"
         empty.mkdir()
         self.c.env["PATH"] = str(empty)
+
+    def test_pipx_repository_is_local_and_bound_to_its_lock_and_metadata(self):
+        key = "pipx:git+https://github.com/example-org/TinyApp.git"
+        self.c.config.write_text(
+            f'[tools]\n"{key}"="latest"\n[tasks]\nprobe="fixture-app"\n'
+        )
+        record = (
+            f'lockfile_version=2\n[[tools."{key}"]]\nversion="v1.2.3"\n'
+            f'backend="{key}"\nspecifiers=["latest"]\n'
+        )
+        lock = self.c.project / "mise.lock"
+        lock.write_text(record)
+        folder = self.c.installs / "pipx-git-https-github-com-example-org-tiny-app-git"
+        slot = folder / "v1.2.3"
+        program = slot / "bin/fixture-app"
+        program.parent.mkdir(parents=True)
+        program.write_text("#!/bin/sh\nprintf 'app\\n'\n")
+        program.chmod(0o755)
+        metadata = folder / ".mise.backend.toml"
+        metadata.write_text(f'short="{key}"\nfull="{key}"\nexplicit_backend=true\n')
+        current = self.c.compare("ls", "--current", "--json")
+        self.assertEqual(current[key][0]["version"], "v1.2.3")
+        report = self.c.invoke(self.c.blood, "status", "--json")
+        self.assertTrue(json.loads(report.stdout)["tools"][0]["installed"])
+        plan = self.c.invoke(self.c.blood, "run", "--dry-run", "--json", "probe")
+        self.assertEqual(json.loads(plan.stdout)["tasks"][0]["name"], "probe")
+        launched = self.c.invoke(self.c.blood, "exec", "--", "fixture-app")
+        self.assertEqual((launched.returncode, launched.stdout), (0, "app\n"))
+        for args in (("install", "--locked"), ("install", key), ("link", key, ".")):
+            self.c.assert_refused(*args)
+        for bad in (
+            "",
+            record.replace('backend="pipx:', 'backend="other:'),
+            record.replace("v1.2.3", "latest"),
+            record.replace('["latest"]', '["1.2.3"]'),
+        ):
+            lock.write_text(bad)
+            self.c.assert_refused("exec", "--", "fixture-app")
+            self.c.assert_refused("status", "--json")
+        lock.write_text(record)
+        metadata.write_text(f'short="{key}"\nfull="pipx:other"\n')
+        self.c.assert_refused("exec", "--", "fixture-app")
+        metadata.unlink()
+        self.c.assert_refused("exec", "--", "fixture-app")
+        metadata.write_text(f'short="{key}"\nfull="{key}"\n')
+        moved = folder / "outside"
+        slot.rename(moved)
+        slot.symlink_to(moved, target_is_directory=True)
+        self.c.assert_refused("exec", "--", "fixture-app")
+
+    def test_pipx_source_with_credentials_or_options_is_never_echoed(self):
+        for suffix in (
+            "user:private-fixture@github.com/org/app.git",
+            "github.com/org/app.git?token=private-fixture",
+            "github.com/org/app.git@private-fixture",
+            "github.com.example/org/private-fixture.git",
+        ):
+            key = f"pipx:git+https://{suffix}"
+            self.c.config.write_text(f'[tools]\n"{key}"="latest"\n')
+            for command in (
+                ("ls", "--current", "--json"),
+                ("status", "--json"),
+                ("install", "--locked"),
+            ):
+                result = self.c.invoke(self.c.blood, *command)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("private-fixture", result.stderr + result.stdout)
 
     def test_full_records_and_field_flags(self):
         self.c.config.write_text('[tools]\nnode=["26","24"]\n')

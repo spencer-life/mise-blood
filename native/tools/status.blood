@@ -123,6 +123,7 @@ pub fn status_tools(c: Catalog, globals: Vec<str>) -> Vec<ToolStatus>
                 name: name.clone(), request: spec.clone(), version: spec.clone(),
                 source: display_source(req.source, spec), global: globals.contains(req.source),
             }
+            if pipx_repository(name) { check_repository_pin(name, spec, select_pin(pins, spec, owner)?)? }
             if spec.starts_with("path:") {
                 let origin = PathOrigin { source: req.source.clone(), root: req.root.clone() }
                 let path = tool_path(spec[5..].clone(), origin, dirs.tilde_home)?

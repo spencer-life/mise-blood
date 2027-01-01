@@ -193,6 +193,21 @@ to the absolute path of its `installs` directory for a single invocation.
 This override supports resolution. Installation requires the standard
 layout below `MISEBLOOD_DATA_DIR`.
 
+For example, to inspect a reviewed global configuration and tool inventory
+at the standard Linux paths, run this one read-only command. Adjust the paths
+for custom XDG directories. The approval applies only to this process.
+
+```sh
+MISEBLOOD_CONFIG_DIR="$HOME/.config/mise" \
+MISEBLOOD_INSTALLS_DIR="$HOME/.local/share/mise/installs" \
+MISEBLOOD_TRUSTED_CONFIG_PATHS="$HOME/.config/mise" \
+MISEBLOOD_CEILING_PATHS="$HOME/.config" \
+miseblood --offline -C "$HOME/.config/mise" status --json
+```
+
+The report can contain private paths, task descriptions and tool names.
+It leaves your saved trust, project files and shell configuration unchanged.
+
 `MISEBLOOD_USE_MISE_DIRS=1` opts into the regular mise directory defaults
 and its directory overrides. This can **write to the shared tool store**.
 Explicit `MISEBLOOD_*` paths take precedence. The switch leaves trust
@@ -212,6 +227,8 @@ even if it is outside PATH.
 
 ## Configuration and environment
 
+- Use `./-name` for a directory name that begins with a dash. Options with
+  missing values reject a following flag before any work can start.
 - Use `-C DIR` to select a project, repeated `-E PROFILE` flags to layer profiles
   in order, and `--no-config` to skip configuration discovery. Pass a literal
   `--no-config` to a task after `--`. Normal discovery handles
@@ -580,6 +597,21 @@ overwritten. This operation creates neither shims nor version aliases.
 Both installation and activation treat incomplete and pending postinstall
 markers in the cache or state directory as unfinished work, even after a
 state migration. Resolve stale markers with the installer that created them.
+
+### Existing Git-based Python applications
+
+A trusted declaration such as
+`"pipx:git+https://github.com/OWNER/REPO.git" = "latest"` can select an
+existing local installation. Its versioned lock must name the same backend
+and selector and specify a stable release such as `v1.2.3`. Activation
+requires the exact original identifier in the tool's `.mise.backend.toml`,
+a real installation directory and a real `bin` directory. The metadata
+identifies the tool but cannot establish the integrity of installed files.
+
+These declarations are for local selection and inspection only. They do
+not enable cloning, building, installing from Git or fetching credentials.
+URLs with user information, ports, options, revisions or other hosts are
+unsupported. A plain distribution name follows the wheel rules below.
 
 ### Locked Python applications
 

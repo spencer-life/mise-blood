@@ -394,6 +394,8 @@ priv fn resolve_version(
 ) -> Option<Version> needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
     let backend = if pinned.is_none() { installed_backend(dirs, name) } else { guess_backend(name) }
     let spec = request.clone()
+    let repository = pipx_repository(name)
+    if repository { check_repository_pin(name, spec, pinned)? }
     if spec.starts_with("path:") {
         let origin = PathOrigin { source: source.clone(), root: config_root.clone() }
         return .Some(local_path_version(dirs, name, spec, backend, origin)?)
@@ -426,6 +428,7 @@ priv fn resolve_version(
     let system = version == "system"
     let installed = system || (installed_dir(path) && !runtime_alias(path) && complete(dirs, dir, "$version$label"))
     let linked = !system && (if installed { std.sys.Fs.lstat(path)?.kind is .Symlink } else { broken_link(path) })
+    if repository && (installed || linked) { check_repository_slot(root, name, path)? }
     if !label.is_empty() && backend.starts_with("pipx:") && (linked || (installed && !canonical(path))) {
         fail std.sys.io(.Denied, "a Python package slot must be a real directory")
     }

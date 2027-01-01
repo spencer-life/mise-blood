@@ -213,6 +213,11 @@ pub fn load(mut c: Catalog, doc: toml.Value, source: str, root: str = "") {
     for entry in entries {
         let key = unalias(entry.key)
         if !valid_name(key) {
+            if entry.value is .Str(_) && pipx_repository(entry.key) {
+                c.management_unsupported = true
+                layer.insert(key, Request { source: source.clone(), root: root.clone(), versions: [spec_from(entry.value)] })
+                continue
+            }
             c.unsupported.push("unsupported tool name in $source")
             continue
         }
