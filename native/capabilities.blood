@@ -131,6 +131,8 @@ priv fn capabilities(command: str = "") -> Capabilities {
             example("skills ls --json", ["write_store"]),
             example("skills sync --dry-run --json"),
             example("skills sync", ["write_project"]),
+            example("skills sync --agents-md", ["write_project"]),
+            example("skills sync --dir DIR", ["write_store", "write_project"]),
             example("skills sync --global", ["write_store", "write_user_config"]),
             example("cache path --json"),
             example("cache prune --dry-run --json"),

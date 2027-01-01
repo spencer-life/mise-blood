@@ -187,3 +187,54 @@ class Skills(unittest.TestCase):
         self.env["MISEBLOOD_TRUSTED_CONFIG_PATHS"] = ""
         self.call("sync", success=False)
         self.assertFalse(self.links.exists())
+
+    def test_guidance_and_alias_are_idempotent_and_opt_in(self):
+        guide = self.project / "AGENTS.md"
+        alt = self.project / "CLAUDE.md"
+        alt.write_text("# Project")
+        alt.chmod(0o640)
+        guide.symlink_to(alt.name)
+        plan = self.rows("sync", "--agents-md", "--dry-run")
+        self.assertFalse(self.links.exists())
+        self.assertEqual(guide.read_text(), "# Project")
+        self.assertEqual(plan[-1]["action"], "guide")
+        self.assertEqual(self.rows("sync", "--agents-md"), plan)
+        self.assertTrue(guide.is_symlink())
+        self.assertTrue(guide.read_text().startswith("# Project\n\n"))
+        self.assertEqual(alt.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(guide.read_text().count("miseblood status"), 1)
+        self.assertEqual(self.rows("sync", "--agents-md"), [])
+        alias = self.project / ".claude/skills"
+        self.assertTrue(alias.is_symlink())
+        self.assertEqual(alias.resolve(), self.links)
+        self.call("sync", "--agents-md", "--global", success=False)
+
+    def test_foreign_guide_unchanged_and_ordinary_sync_leaves_it_alone(self):
+        other = self.root / "user.md"
+        other.write_text("unrelated")
+        guide = self.project / "AGENTS.md"
+        guide.symlink_to(other)
+        self.call("sync", "--agents-md", success=False)
+        self.assertFalse(self.links.exists())
+        self.call("sync")
+        self.assertEqual(other.read_text(), "unrelated")
+        self.assertTrue(guide.is_symlink())
+
+    def test_per_skill_directories_filter_configured_targets(self):
+        self.config.write_text(
+            "[settings]\nexperimental = true\n"
+            'skills.dirs = ["abc", "xyz"]\nskills.prune = true\n'
+            '[skills]\none = {source="path:local", dirs=["abc"]}\n'
+            'demo = {source="path:other", dirs=["omitted"]}\n'
+        )
+        self.call("sync")
+        self.assertTrue((self.project / "abc/one").is_symlink())
+        self.assertFalse((self.project / "xyz").exists())
+        self.assertFalse((self.project / "omitted").exists())
+        self.call("sync", "--dir", "manual")
+        self.assertTrue((self.project / "manual/demo").is_symlink())
+        self.config.write_text(
+            '[settings]\nskills.dirs = ["abc"]\nskills.prune = true\n'
+        )
+        self.call("sync")
+        self.assertFalse((self.project / "abc/one").is_symlink())

@@ -88,7 +88,7 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         "ls-remote" | "list-remote" | "list-all" => "--json -J --prerelease --offline --minimum-release-age --before --no-versions-host"
         "outdated" => "--json -J --bump -b --installed --inactive --offline --global -g --no-global --local --jobs -j"
         "upgrade" | "up" => "--dry-run -n --dry-run-code --json -J --bump -b --pin --prune --no-prune --exclude -x --installed --inactive --global --local --no-global --offline --minimum-release-age --before --jobs -j"
-        "skills" | "skill" => "--json -J --global -g --dir --prune -n --dry-run"
+        "skills" | "skill" => "--json -J --global -g --dir --prune --agents-md -n --dry-run"
         "cache" => "--verbose -v --dry-run -n --json -J --outdate"
         "prune" => "--dry-run -n --dry-run-code --json -J --tools --configs --scheduled --quiet -q"
         "fmt" => "--check -c --stdin -s"

@@ -253,7 +253,7 @@ Preview with --dry-run --json. --dry-run-code exits 1 for pending installs.
 Set --jobs N to limit concurrent public lookups. The maximum is 16.
 """
         "skills" | "skill" => """
-skills [ls] [--json] [--global]\nskills sync [--dir DIR | --global] [--prune] [--dry-run] [--json]
+skills [ls] [--json] [--global]\nskills sync [--dir DIR | --global] [--prune] [--agents-md] [--dry-run] [--json]
 Show project and tool skills. The bundled skill is extracted in the private data directory.
 """
         "cache" => """

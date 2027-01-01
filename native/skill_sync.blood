@@ -76,25 +76,23 @@ priv fn sync_skills(p: Project, found: SkillSet, o: SkillOptions) -> u8
     }
     let explicit = !o.dir.is_empty()
     let targets: Vec<str> = []
+    let alias = false
     if explicit { targets.push(skill_destination(base, std.path.join(p.cwd, o.dir))?) }
-    else {
-        let choices = o.targets.clone()
-        for row in found.rows {
-            for target in found.targets.get_cloned(row.name) ?? [] {
-                if !choices.contains(target) { choices.push(target.clone()) }
-            }
-        }
-        if o.targets.is_empty() {
-            let agents = "$base/.agents/skills"
-            let claude = "$base/.claude/skills"
-            let use_claude = status_stat(agents)?.is_none() && status_stat(claude)?.is_some()
-            choices.push(if use_claude { claude } else { agents })
-        }
-        for choice in choices {
+    else if o.targets.is_empty() {
+        let agents = "$base/.agents/skills"
+        let claude = "$base/.claude/skills"
+        let missing = status_stat(agents)?.is_none()
+        let use_claude = missing && status_stat(claude)?.is_some()
+        alias = missing && !use_claude && !found.rows.is_empty()
+        targets.push(if use_claude { claude } else { agents })
+    } else {
+        for choice in o.targets {
             let dir = skill_destination(base, choice)?
             if !targets.contains(dir) { targets.push(dir) }
         }
     }
+    let guide: Option<GeneratedFile> = if o.guide { skill_guide(base)? } else { .None }
+    if guide is .Some(file) { generate_file(file, true)? }
     // Check every destination without writes before touching any of them.
     let changes: Vec<SkillChange> = []
     for preview in [true, false] {
@@ -108,6 +106,18 @@ priv fn sync_skills(p: Project, found: SkillSet, o: SkillOptions) -> u8
             }
             if preview == o.dry { for row in actions { changes.push(row.clone()) } }
         }
+    }
+    if alias && !changes.is_empty() {
+        if !o.dry {
+            alias_skills(base) catch {
+                _ => std.sys.Stdio.eprintln("miseblood left the unavailable .claude directory alone"),
+            }
+        }
+    }
+    if guide is .Some(file) {
+        if !o.dry { generate_file(file)? }
+        let name = std.path.file_name(file.path) ?? fail invalid("missing guide name")
+        changes.push(SkillChange { action: "guide", directory: base.clone(), name, source: SKILL_INTRO.clone() })
     }
     if o.json { output("${std.json.encode_pretty(changes)}\n")? }
     else {

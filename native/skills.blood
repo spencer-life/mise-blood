@@ -6,6 +6,7 @@ priv struct SkillOptions {
     json: bool = false,
     dry: bool = false,
     prune: bool = false,
+    guide: bool = false,
     dir: str = "",
     builtin: bool = true,
     experimental: bool = false,
@@ -28,6 +29,7 @@ priv fn skill_preferences(p: Project, cli: Cli, mut o: SkillOptions)
     let enabled = known_setting(table, "experimental", cli, false, catalog)?
     o.experimental = enabled is .Bool(true)
     if !o.sync { return }
+    if known_setting(table, "skills.prune", cli, false, catalog)? is .Bool(true) { o.prune = true }
     let keys: Vec<str> = if o.global { ["skills.global_dirs", "skills.dirs", "skills.dir"] }
         else { ["skills.dirs", "skills.dir"] }
     for key in keys {
@@ -49,6 +51,7 @@ priv fn skill_options(p: Project, cli: Cli) -> SkillOptions
             "ls" | "list" | "sync" if verb.is_empty() => verb = arg.clone()
             "-J" | "--json" => o.json = true
             "--global" | "-g" => o.global = true
+            "--agents-md" => o.guide = true
             "--prune" => o.prune = true
             "--dry-run" | "-n" => o.dry = true
             "--dir" => o.dir = option_value(cli.rest, mut i)?
@@ -58,6 +61,7 @@ priv fn skill_options(p: Project, cli: Cli) -> SkillOptions
         i += 1
     }
     o.sync = verb == "sync"
+    if o.guide && (o.global || !o.sync) { fail invalid("--agents-md requires project skills sync") }
     if o.global && !o.dir.is_empty() { fail invalid("skills --global cannot set --dir") }
     if !o.sync && (o.prune || !o.dir.is_empty()) { fail invalid("--prune and --dir require skills sync") }
     skill_preferences(p, cli, mut o)?
@@ -68,12 +72,13 @@ priv fn active_skills(p: Project, o: SkillOptions) -> SkillSet
     needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio, mbl.tools.Publish }
     fails { Problem, std.sys.IoError } {
     let result = SkillSet {}
+    let local = o.sync && !o.global && o.dir.is_empty()
     let source = p.clone()
     if o.global { source.files = p.files.filter { layer => layer.global } }
     let count = source.files.len()
     for i in 0..count {
         let layer = source.files[count - i - 1]
-        if o.sync && !o.global && layer.global { continue }
+        if local && layer.global { continue }
         let .Some(skills) = layer.doc.get("skills") else { continue }
         require_trust(p, layer.source)?
         if !o.experimental {
@@ -84,10 +89,10 @@ priv fn active_skills(p: Project, o: SkillOptions) -> SkillSet
     }
     let tools = mbl.tools.resolve(tool_catalog(source)?)?
     for tool in tools.selected {
-        if o.sync && !o.global && (p.files.any { f => f.global && f.source == tool.source }) { continue }
+        if local && (p.files.any { f => f.global && f.source == tool.source }) { continue }
         package_skills(mut result, tool)?
     }
-    if o.builtin && (!o.sync || o.global) { builtin_skill(mut result, o.dry)? }
+    if o.builtin && !local { builtin_skill(mut result, o.dry)? }
     for name in result.missing { std.sys.Stdio.eprintln("miseblood skill $name is declared but unavailable") }
     result
 }
