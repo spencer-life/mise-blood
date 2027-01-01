@@ -94,7 +94,7 @@ priv fn graph_issue(p: Project, b: Book, roots: Vec<Call>, brief: bool, mut repo
     })
 }
 
-priv fn check_graph(
+priv fn check_task_graph(
     p: Project, b: Book, selected: Vec<str>, brief: bool, mut report: TaskValidation,
 ) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.os.Libc } fails { Problem, std.sys.IoError } {
     let requests: Vec<Call> = []

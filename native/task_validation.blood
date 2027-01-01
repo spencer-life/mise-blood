@@ -152,7 +152,7 @@ priv fn validate_tasks(p: Project, b: Book, args: Vec<str>) -> u8
         }
     }
     let result = TaskValidation { tasks_validated: selected.len() }
-    check_graph(p, b, selected, args.len() == 1, mut result)?
+    check_task_graph(p, b, selected, args.len() == 1, mut result)?
     for name in selected {
         let .Some(t) = b.tasks.get_view(name) else { continue }
         if !t.blocked.is_empty() { issue(mut result, t, "unsupported-task", t.blocked) }
