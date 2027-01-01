@@ -1,0 +1,20 @@
+namespace mbl.tools
+
+test "uninstall accepts a single exact native release and an optional preview" {
+    let .Some(node) = removal_request(["node@1.2.3"]) else { assert false }
+    assert node.backend == "core:node" && node.program == "node" && !node.dry
+    let .Some(repo) = removal_request(["-n", "aqua:acme/example@1.2.3"]) else { assert false }
+    assert repo.folder == "aqua-acme-example" && repo.program == "example" && repo.dry
+    let .Some(git) = removal_request(["github:acme/example@1.2.3", "--dry-run"]) else { assert false }
+    let .Some(uv) = removal_request(["uv@1.2.3"]) else { assert false }
+    assert git.dry && uv.backend == "aqua:astral-sh/uv"
+    for spec in ["node", "node@1", "node@1.2", "node@1.2.3-rc.1", "node@latest", "node@system",
+        "node@path:foo", "node@1.2.3~uv~x", "nodejs@1.2.3", "core:node@1.2.3", "python@1.2.3",
+        "pipx:example@1.2.3", "npm:example@1.2.3", "aqua:../tool@1.2.3", "github:a/b/c@1.2.3"] {
+        assert removal_request([spec.clone()]).is_none()
+    }
+    assert removal_request([]).is_none()
+    assert removal_request(["--dry-run", "-n", "node@1.2.3"]).is_none()
+    assert removal_request(["node@1.2.3", "node@1.2.4"]).is_none()
+    assert removal_request(["--force", "node@1.2.3"]).is_none()
+}

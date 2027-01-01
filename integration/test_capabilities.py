@@ -115,6 +115,8 @@ class Capabilities(unittest.TestCase):
             "run --dry-run --json TASK",
             "install --locked --dry-run",
             "reshim --dry-run",
+            "use --global --dry-run --pin TOOL@VERSION",
+            "uninstall --dry-run TOOL@X.Y.Z",
             "use --dry-run --pin TOOL@VERSION",
         ):
             self.assertEqual(effects[form], [])
@@ -122,6 +124,12 @@ class Capabilities(unittest.TestCase):
         self.assertEqual(effects["trust DIR"], ["write_trust"])
         self.assertEqual(effects["activate bash"], ["shell_code"])
         self.assertEqual(effects["reshim"], ["write_store"])
+        self.assertEqual(effects["uninstall TOOL@X.Y.Z"], ["write_store"])
+        for form in (
+            "use --global --pin TOOL@VERSION",
+            "unuse --global --no-prune TOOL",
+        ):
+            self.assertEqual(effects[form], ["write_user_config"])
         self.assertEqual(effects["install --locked"], ["network", "write_store"])
         self.assertEqual(
             effects["use --pin TOOL@VERSION"],

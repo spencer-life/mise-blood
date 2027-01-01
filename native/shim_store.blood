@@ -2,8 +2,9 @@ namespace mbl
 
 // Root's UID can be remapped in a user namespace. Allow that owner above
 // the user's tree, including a sticky system temporary directory.
-priv fn shim_directory(path: str, writing: bool) -> std.os.DirFd
+pub fn store_directory(path: str, writing: bool) -> std.os.DirFd
     needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    if !std.path.is_abs(path) || !std.path.is_normalized(path) { fail std.os.Errno { code: std.os.EINVAL } }
     let uid = std.os.current_euid() ?? fail std.os.Errno { code: std.os.EPERM }
     let dir = state_anchor(writing)?
     let system = dir.borrow().fstat() catch {
@@ -48,7 +49,7 @@ priv fn private_shim_dir(dir: std.os.DirFd) needs { std.os.Libc } fails { std.os
 priv fn shim_executable(path: str) -> std.sys.Stat needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
     let parent = std.path.parent(path) ?? fail std.os.Errno { code: std.os.EINVAL }
     let name = std.path.file_name(path) ?? fail std.os.Errno { code: std.os.EINVAL }
-    let dir = shim_directory(parent, false)?
+    let dir = store_directory(parent, false)?
     defer std.os.DirFd.close_quiet(move dir)
     let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
     let st = std.sys.stat_meta(raw)
@@ -96,7 +97,7 @@ priv fn write_shim(dir: std.os.DirFd, name: str, body: str)
 
 priv fn shim_store(data: str, names: Vec<str>, body: str, preview: bool) -> Vec<str>
     needs { std.sys.Fs, std.os.Libc, std.sys.Clock, mbl.tools.Publish } fails { std.os.Errno } {
-    let store = shim_directory(data, !preview)?
+    let store = store_directory(data, !preview)?
     defer std.os.DirFd.close_quiet(move store)
     private_shim_dir(store)?
     let dir = state_child(store, "shims", !preview) catch {
@@ -125,7 +126,7 @@ priv fn shim_store(data: str, names: Vec<str>, body: str, preview: bool) -> Vec<
 
 priv fn verify_shim(data: str, name: str, body: str) -> bool
     needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
-    let store = shim_directory(data, false)?
+    let store = store_directory(data, false)?
     defer std.os.DirFd.close_quiet(move store)
     private_shim_dir(store)?
     let dir = state_child(store, "shims", false)?

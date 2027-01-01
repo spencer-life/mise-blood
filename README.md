@@ -193,6 +193,8 @@ state under `build/`, separate from your usual tools.
 | Preview updates | `outdated --json`, `outdated --installed`, `upgrade --dry-run` |
 | Select installed tools | `current`, `ls --current --json`, `tool node --json`, `which python`, `bin-paths` |
 | Update a project | `use node@26`, `use --pin node@26`, `unuse --no-prune node`, `config set env.MODE dev` |
+| Set a [user default](docs/port.md#user-defaults) | `use -g --dry-run --pin node@26`, `use -g --pin node@26`, `unuse -g --no-prune node` |
+| [Retire one release](docs/port.md#retiring-an-installation) | `uninstall --dry-run node@26.15.1`, `uninstall node@26.15.1` |
 | Review project trust | `trust --show --json`, `trust DIR`, `untrust DIR` |
 | Inspect commands and dependencies | `capabilities --json`, `run --dry-run --json build` |
 | Diagnose a project | `status --json`, `dirs --json`, `doctor`, `doctor --json` |
@@ -210,6 +212,11 @@ miseblood keeps its own trust approvals and stores
 [task timings and exit status](docs/port.md#tasks) without saving command
 arguments. You can inspect the registry offline and test a locked release
 from a local archive with `--archive`.
+
+Global selections require an installed tool and explicit approval of
+miseblood's own configuration directory. `uninstall` moves the exact release
+to a recovery directory and prints its path. It leaves project files alone
+and keeps the release on disk.
 
 For a project you have reviewed, `miseblood trust DIR` saves approval for
 that directory and its descendants, including future changes. See

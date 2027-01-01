@@ -9,7 +9,7 @@ pub fn selection_tool(name: str) -> bool {
     }
 }
 
-pub fn exact_install(name: str, version: str) -> bool
+pub fn exact_install(name: str, version: str, global: bool = false) -> bool
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     if !selection_tool(name) || (try semver.Version.parse(version)).is_err() { return false }
     let catalog = Catalog {}
@@ -31,17 +31,28 @@ pub fn exact_install(name: str, version: str) -> bool
         !core_slot(dirs.installs, name) || !clean_slot(dirs, name, version) {
         return false
     }
-    // In-tree links such as python -> python3.13 are valid. An executable
-    // outside the selected installation cannot establish that it is complete.
+    // A later binary cannot make a first, unsafe match on PATH acceptable.
+    // In-tree links such as python -> python3.13 are valid. Verify every
+    // search directory for a global selection, including Deno's second bin.
+    let found = false
     for bin in selected.bins {
-        if !canonical(bin) { continue }
+        if global && (std.sys.Fs.resolve(bin) ?? "") != bin { return false }
+        if absent(bin) { continue }
+        if !canonical(bin) { return false }
         let exe = "$bin/$name"
-        let target = std.sys.Fs.resolve(exe) ?? ""
-        if !std.path.is_under_in(.Posix, target, selected.install_path) { continue }
-        let st = std.sys.Fs.stat(target) catch { std.sys.IoError { .. } => continue }
-        if st.kind is .File && st.len > 0 && std.sys.which(exe, .BinaryOnly).is_some() { return true }
+        if absent(exe) {
+            if global && !mbl.global_bin(bin, "") { return false }
+            continue
+        }
+        let target = std.sys.Fs.resolve(exe) ?? return false
+        if !std.path.is_under_in(.Posix, target, selected.install_path) { return false }
+        if global && !mbl.global_bin(bin, target) { return false }
+        let st = std.sys.Fs.stat(target) ?? return false
+        if !(st.kind is .File) || st.len == 0 || std.sys.which(exe, .BinaryOnly).is_none() { return false }
+        if !global { return true }
+        found = true
     }
-    false
+    found
 }
 
 // Resolution omits incomplete entries. A partial matching slot must not
@@ -62,9 +73,9 @@ priv fn interrupted(dirs: Roots, name: str, spec: str) -> bool needs { std.sys.F
 // A selector may have a runtime symlink (for example 26 -> ./26.15.0).
 // Resolve the version like current/exec, then re-open its exact core slot.
 // A malformed or substituted installation must never trigger a download.
-pub fn local_choice(name: str, spec: str) -> Option<str>
+pub fn local_choice(name: str, spec: str, global: bool = false) -> Option<str>
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
-    if stable_triple(spec) && exact_install(name, spec)? { return .Some(spec.clone()) }
+    if stable_triple(spec) && exact_install(name, spec, global)? { return .Some(spec.clone()) }
     let c = Catalog { installing: true }
     if !selection_tool(name) || !set_request(mut c, "$name@$spec") {
         fail std.sys.io(.Invalid, "invalid core tool selection")
@@ -75,7 +86,7 @@ pub fn local_choice(name: str, spec: str) -> Option<str>
     }
     let v = result.selected[0]
     if v.installed {
-        if !stable_triple(v.version) || (stable_triple(spec) && spec != v.version) || !exact_install(name, v.version)? {
+        if !stable_triple(v.version) || (stable_triple(spec) && spec != v.version) || !exact_install(name, v.version, global)? {
             fail std.sys.io(.Invalid, "no complete, stable core installation for $name@$spec")
         }
         return .Some(v.version.clone())

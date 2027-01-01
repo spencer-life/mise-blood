@@ -10,7 +10,8 @@ Tools
   latest, ls-remote               Find available versions
   install, link                   Install releases or link an existing tool
   reshim                          Create missing launchers for active tools
-  use, unuse                      Update tool selections in mise.toml
+  use, unuse                      Update project or user tool selections
+  uninstall                       Move one native release to recovery
   current, ls, tool               Inspect configured and installed versions
   which, where, bin-paths         Locate executables and installation paths
   outdated, upgrade --dry-run     Compare versions and preview updates
@@ -94,6 +95,13 @@ Examples:
   miseblood install --locked
   miseblood --offline install --locked --archive FILE node
 """
+        "uninstall" => """
+uninstall [--dry-run|-n] TOOL@X.Y.Z
+Move one exact native Node, Go, Bun, Deno or supported Aqua/GitHub release
+into the private recovery directory. Prints the destination. No permanent
+deletion, dependency pruning or edits to configuration. Requires the
+original native install receipt and separate stores.
+"""
         "link" | "ln" => """
 link TOOL@VERSION PATH
 Register a trusted directory in an unused local slot. Set MISEBLOOD_DATA_DIR
@@ -104,6 +112,7 @@ use [OPTIONS] TOOL[@VERSION] ...
 Select stable core versions in the local mise.toml. Supported missing releases
 can be installed. Bare names prefer the newest installed version.
 
+  -g, --global   Select an installed version in your approved config.toml
   --pin          Save the exact version
   --fuzzy        Save the requested selector
   -n, --dry-run  Preview without installing or editing
@@ -112,8 +121,9 @@ can be installed. Bare names prefer the newest installed version.
 Example: miseblood use --pin node@26
 """
         "unuse" => """
-unuse --no-prune TOOL ...
-Remove tool selections from the local mise.toml. Keep installed files.
+unuse [--global|-g] --no-prune TOOL ...
+Remove selections from the project or your approved global config.toml.
+Installed files are preserved.
 """
         "current" => "current [TOOL]\nPrint active versions. For JSON use 'ls --current --json'.\n"
         "ls" | "list" => """

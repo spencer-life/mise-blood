@@ -84,8 +84,11 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
         return mbl.editor.run("", args_for(cli), [])?
     }
     if cli.no_config && (editing || cli.verb == "link" || cli.verb == "ln" ||
-        cli.verb == "install" || cli.verb == "i") {
+        cli.verb == "install" || cli.verb == "i" || cli.verb == "uninstall") {
         fail invalid("local configuration and tool updates require configuration discovery")
+    }
+    if selecting && (cli.global_only || cli.rest.contains("-g") || cli.rest.contains("--global")) {
+        return global_selection(cli)?
     }
     let p = discover(cli)?
     check_policy(p)?
@@ -119,6 +122,9 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
         }
         if selecting {
             if cli.local_only { fail invalid("tool selection needs the full configuration view") }
+            if (p.files.any { layer => layer.global }) {
+                return select_over_defaults(p, cli)?
+            }
             for layer in p.files {
                 if layer.source != std.path.join(p.cwd, "mise.toml") {
                     fail invalid("tool selection requires a single local mise.toml")
@@ -139,10 +145,16 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
         "latest" | "ls-remote" | "list-remote" | "list-all" => return release_query(p, cli)?
         "backends" | "backend" | "backend-list" | "b" => return mbl.registry.backends(cli.rest)?
         "registry" | "search" => return discover_tools(p, cli)?
-        "install" | "i" | "link" | "ln" => {
+        "install" | "i" | "link" | "ln" | "uninstall" => {
             if !p.unfiltered.is_empty() { fail invalid("tool management needs the full configuration view") }
             for layer in p.files { require_trust(p, layer.source)? }
             let catalog = tool_catalog(p)?
+            if cli.verb == "uninstall" {
+                if cli.global_only || cli.local_only { fail invalid("uninstall requires the full configuration view") }
+                check_tree_policy(p)?
+                let sources = p.files.map { layer => layer.source.clone() }
+                return mbl.tools.uninstall(catalog, cli.rest, sources)?
+            }
             if cli.verb == "install" || cli.verb == "i" { return install_tools(p, cli, catalog)? }
             let result = mbl.tools.manage(catalog, args_for(cli), p.cwd, p.trusted)
             if result is .Some(code) { return code }

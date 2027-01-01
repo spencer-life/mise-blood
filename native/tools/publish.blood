@@ -76,6 +76,11 @@ priv fn publish(dirs: Roots, data: str, stage: str, name: str, v: Version)
     let source = pinned_root(stage)?
     defer std.os.DirFd.close_quiet(move source)
     owned_dir(source)?
+    move_slot(source, name, dest, slot)?
+}
+
+priv fn move_slot(source: std.os.DirFd, name: str, dest: std.os.DirFd, slot: str)
+    needs { Publish } fails { std.os.Errno } {
     provide { std.mem.Arena } {
         let old = std.ffi.CStr.from_str(name) ?? fail bad_archive()
         let new = std.ffi.CStr.from_str(slot) ?? fail bad_archive()

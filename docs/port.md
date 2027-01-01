@@ -20,8 +20,9 @@ Use a process API that preserves argument boundaries.
 An empty list means the example only inspects local data. `network` may
 contact remote services. `execute` can run arbitrary project or user code.
 Other labels describe shell code output (`shell_code`) or possible writes
-to the project, tool store, trust records or history (`write_project`,
-`write_store`, `write_trust` and `write_state`). These labels apply only
+to the project, user configuration, tool store, trust records or history
+(`write_project`, `write_user_config`, `write_store`, `write_trust` and
+`write_state`). These labels apply only
 to the example as shown. They cannot predict what a child process does.
 
 `miseblood run --dry-run --json TASK` validates a task graph without running
@@ -475,6 +476,8 @@ for other providers, toolchain layouts and installations.
 | `use TOOL[@VERSION]`, `use --pin TOOL[@VERSION]` | Select an installed core version or install a supported missing runtime in a trusted local project. |
 | `use -n TOOL`, `use --dry-run-code TOOL` | Preview the selection without network access or writes. The latter returns 1 for a proposed selection. |
 | `unuse --no-prune TOOL` | Remove a local pin without removing the installation. |
+| `use -g TOOL[@VERSION]`, `unuse -g --no-prune TOOL` | Set or clear an installed default in miseblood's own approved `config.toml`. |
+| `uninstall [-n] TOOL@X.Y.Z` | Preview or move a supported release to private recovery storage. |
 | `link TOOL@VERSION PATH` | Register a trusted directory in an unused local slot with explicit data and cache directories. |
 | `config get KEY`, `config set`, `config unset` | Inspect the local file and edit simple entries in `env` and `tools`. |
 | `set NAME=VALUE`, `unset NAME`, `fmt --check`, `fmt --stdin` | Edit simple local variables or format TOML. |
@@ -490,19 +493,68 @@ selector. An explicit `prefix:` selector stays a prefix even with `--pin`.
 `use node` requests `"latest"` and prefers the newest installed stable version.
 Use upstream mise for the separate `node@latest` remote refresh. Only missing
 [direct releases](#direct-releases) can trigger a download. Offline mode blocks downloads.
-The editor requires a single trusted local `mise.toml` or a trusted directory
-for a new file. It refuses lockfiles, aliases, hooks, structured tool entries
+For automatic installation, the editor requires a single trusted local
+`mise.toml` or a trusted directory for a new file. It refuses lockfiles, aliases, hooks, structured tool entries
 and global targets. It checks the complete request before installing and
 rechecks the project and selected versions before writing. If the project
 changes during installation, verified installations may remain in the store.
 This command does not rebuild shims or runtime aliases.
 
 Pinning and linking are limited to Node, Python, Go, Ruby, Bun, Deno and Zig.
-Use upstream for ambiguous or global edits, nonstandard layouts, plugin
+Use upstream for layered user configuration edits, nonstandard layouts, plugin
 lifecycle operations, lock generation and upgrades.
 The editor checks its target before replacing it and preserves ordinary
 permission bits. An atomic replacement can lose extended attributes or ACLs.
 Avoid editing files that depend on them or that other programs are changing.
+
+### User defaults
+
+Run `miseblood dirs --json` to locate the configuration directory. The
+following example assumes default paths, no XDG overrides and a version of
+Node 26 already installed in the private store. Work outside the configuration
+directory. For a new directory, create it with private permissions.
+
+```sh
+(umask 077 && mkdir -p "$HOME/.config/miseblood")
+```
+
+Review the directory and any existing files before granting trust. The exact
+directory needs its own approval. A parent grant alone cannot authorize an edit.
+The approval also covers future changes under this directory.
+
+```sh
+miseblood trust "$HOME/.config/miseblood"
+miseblood use -g --dry-run --pin node@26
+miseblood use -g --pin node@26
+miseblood current node
+```
+
+`--global` and `-g` select the standalone `config.toml`. Use
+`miseblood unuse -g --no-prune node` to clear this default. Both operations
+run offline without reading a project's tool selections. Install missing
+versions separately. Shared stores, profiles, links, writable shared paths,
+ambiguous targets and unsupported configuration layers block these edits.
+
+Project pins take precedence. With an approved, empty or tools-only global
+configuration, local `use` and `unuse` can still edit a simple local
+`mise.toml`. In that case `use` selects installed versions only.
+
+### Retiring an installation
+
+Use `miseblood uninstall --dry-run node@26.15.1` to see the destination
+for an exact version. Check that your projects no longer depend on it.
+`miseblood uninstall node@26.15.1` moves the installation into
+`.miseblood-removed/node/26.15.1` in the data directory. It preserves
+the files and uses the same disk space. Repeating the move cannot overwrite
+an earlier recovery copy.
+
+The release must have a matching native receipt and separate data, state and
+cache directories. Supported releases include Node, Go, Bun, Deno and selected
+Aqua and GitHub binaries. Linked tools, Python, wheels, shared stores and
+wildcards are excluded. This command neither edits pins nor rebuilds shims.
+There is no automatic restore or purge. To recover a version manually, move
+the printed directory back to the corresponding vacant slot under
+`installs/` while no other tool manager is using the store.
 
 ## Installing releases
 

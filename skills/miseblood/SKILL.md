@@ -74,3 +74,11 @@ without a lockfile or active profile, preview a pin with
 `miseblood use --dry-run --pin TOOL@VERSION`.
 Applying it can install a tool and edit `mise.toml`. Check the resulting
 diff and resolved version.
+
+For a user-wide default, verify the exact config directory and approval
+first. `miseblood use -g --dry-run --pin TOOL@VERSION` previews an installed
+version. Use `miseblood unuse -g --no-prune TOOL` to clear the default only
+when requested. To retire a release, preview with
+`miseblood uninstall --dry-run TOOL@X.Y.Z`. Check affected projects before
+applying a requested change. Report the recovery path. Moving a release
+preserves its files and does not reclaim disk space.

@@ -6,7 +6,7 @@ priv const COMPLETE_COMMANDS: str = """
 activate backends backend backend-list b bin-paths capabilities completion completions config cfg toml
 current deactivate dirs doctor dr env e exec x fmt help hook-env install i latest link ln
 list ls list-all list-remote ls-remote outdated registry reshim run r search set settings shell sh status tasks task
-tool trust untrust upgrade up unuse unset use vars version where which
+tool trust untrust uninstall upgrade up unuse unset use vars version where which
 """
 
 priv const COMPLETE_GLOBALS: str = """
@@ -41,7 +41,7 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         "vars" => "--json --json-extended"
         "trust" => "--show --json --untrust"
         "activate" => "--shims"
-        "reshim" => "--dry-run -n"
+        "reshim" | "uninstall" => "--dry-run -n"
         "shell" | "sh" => "--unset -u --all --offline"
         "hook-env" => "--shell -s --shell-pid --force -f --quiet -q"
         "completion" | "completions" => "--no-config"
@@ -52,8 +52,8 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         "tool" => "--json -J --backend --installed --active --requested --config-source --description --url --tool-options"
         "bin-paths" => "--json -J --bin-names"
         "install" | "i" => "--locked --archive --dry-run -n --dry-run-code --json -J --offline --quiet -q --silent -S"
-        "use" => "--pin --fuzzy --offline --dry-run -n --dry-run-code --quiet -q"
-        "unuse" => "--no-prune --quiet -q"
+        "use" => "--global -g --pin --fuzzy --offline --dry-run -n --dry-run-code --quiet -q"
+        "unuse" => "--global -g --no-prune --quiet -q"
         "registry" => "--json -J --backend -b --hide-aliased --complete"
         "search" => "--all -a --match-type -m --no-header --complete --complete-ids"
         "latest" => "--installed -i --offline --minimum-release-age --before"

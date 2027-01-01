@@ -17,6 +17,8 @@ COMMAND = "fixture-tool"
 
 class NativeShims(unittest.TestCase):
     def setUp(self):
+        previous = os.umask(0o022)
+        self.addCleanup(os.umask, previous)
         sandbox = tempfile.TemporaryDirectory(prefix="miseblood-reshim-")
         self.addCleanup(sandbox.cleanup)
         self.root = Path(sandbox.name).resolve()

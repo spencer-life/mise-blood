@@ -77,8 +77,9 @@ that every tool is current.
 
 `upgrade --dry-run` previews matching installations, pin changes and
 pruning. `--dry-run-code` signals a proposed update with exit code 1.
-`--no-prune` removes pruning from the preview. The port does not perform
-upgrade or removal writes. Unsupported plugin and advisory checks and
+`--no-prune` removes pruning from the preview. Upgrades are preview-only.
+[Uninstall](port.md#retiring-an-installation) can move one exact native
+release into a recovery directory. Unsupported plugin and advisory checks and
 external installations require upstream mise.
 
 ## Snapshot provenance

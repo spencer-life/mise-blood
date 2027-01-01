@@ -8,7 +8,9 @@ pub struct Selection {
     pub confirmed: Vec<str> = [],
     pub quiet: bool = false,
     pub offline: bool = false,
+    pub installed_only: bool = false,
     pub pin: Option<bool> = .None,
+    global: bool = false,
     directory: Option<std.sys.Stat> = .None,
     original: Option<std.sys.Stat> = .None,
     status: u8 = 0,
@@ -61,7 +63,8 @@ priv fn selection_request(args: Vec<str>) -> Request fails { Issue } {
             if !pair.after.is_empty() && !version_selector(pair.after) {
                 fail Issue { message: "expected TOOL, TOOL@MAJOR, TOOL@MAJOR.MINOR or TOOL@X.Y.Z", status: 2 }
             }
-        } else if !pair.after.is_empty() && !numeric_prefix(pair.after) {
+        } else if !pair.after.is_empty() && pair.after != "latest" &&
+            !numeric_prefix(std.text.strip_prefix(pair.after, "prefix:") ?? pair.after.clone()) {
             fail usage()
         }
         let value = if adding && pair.after.is_empty() { "latest" } else { pair.after }
@@ -150,7 +153,7 @@ priv fn choose_versions(mut r: Request, doc: toml.Value, mut plan: Selection)
         let change = r.changes[i].clone()
         let name = change.key
         let selector = change.value
-        let choice = mbl.tools.local_choice(name, selector) catch {
+        let choice = mbl.tools.local_choice(name, selector, plan.installed_only) catch {
             std.sys.IoError { .. } => fail Issue { message: "unsafe, incomplete or unsupported local installation for $name@$selector" }
         }
         if choice is .Some(version) {
@@ -164,6 +167,10 @@ priv fn choose_versions(mut r: Request, doc: toml.Value, mut plan: Selection)
         } else {
             let version = std.text.strip_prefix(selector, "prefix:") ?? selector.clone()
             let id = "$name@$version"
+            if plan.installed_only {
+                if r.dry { continue }
+                fail Issue { message: "selection with a global config requires a complete local installation for $id. Install the tool first" }
+            }
             if !mbl.tools.direct_tool(name) {
                 fail Issue { message: "no complete local installation for $id. Use upstream mise to install this tool" }
             }
@@ -183,7 +190,7 @@ priv fn selected_text(mut r: Request, text: str, source: str, pinned: str, mut p
     needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, Issue } {
     let doc = parse(text)?
     if has_lockfile(pinned)? || !simple_project(doc, source) {
-        fail Issue { message: "tool selection requires a simple local configuration without hooks, overrides or a lockfile", status: 2 }
+        fail Issue { message: "tool selection requires a simple configuration without hooks, overrides or a lockfile", status: 2 }
     }
     if r.mode == .Use {
         choose_versions(mut r, doc, mut plan)?
@@ -199,7 +206,7 @@ priv fn selected_text(mut r: Request, text: str, source: str, pinned: str, mut p
     next
 }
 
-priv fn report_selection(r: Request, source: str, changed: bool) needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+priv fn report_selection(r: Request, source: str, changed: bool, installed_only: bool = false) needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     if r.quiet { return }
     if r.mode == .Unuse && !changed {
         std.sys.Stdio.eprintln("miseblood WARN  no matching tool request found in $source. Nothing was removed")
@@ -212,7 +219,8 @@ priv fn report_selection(r: Request, source: str, changed: bool) needs { std.sys
         } else { c.resolved.clone() }
         let id = "${c.key}@$version"
         if r.dry {
-            let action = if c.resolved.is_empty() { "would install" } else { "already installed" }
+            let action = if !c.resolved.is_empty() { "already installed" }
+                else if installed_only { "requires installation first" } else { "would install" }
             std.sys.Stdio.eprintln("miseblood $id  ⇢ $action")
         }
         names.push(id)

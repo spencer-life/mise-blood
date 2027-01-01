@@ -304,16 +304,23 @@ priv fn authorize(cwd: str, trusted: Vec<str>) needs { std.sys.Env, std.sys.Fs }
     fail Issue { message: "untrusted local configuration. Review the project and set MISEBLOOD_TRUSTED_CONFIG_PATHS before editing" }
 }
 
-priv fn snapshot(path: str, writing: bool) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { Issue, std.sys.IoError } {
+priv fn snapshot(path: str, writing: bool, global: bool) -> Option<std.sys.Stat> needs { std.sys.Fs, std.os.Libc } fails { Issue, std.sys.IoError } {
     let st = std.sys.Fs.lstat(path) catch {
         std.sys.IoError { kind: .NotFound, .. } => return .None
         std.sys.IoError { kind, .. } => fail std.sys.io(kind, path)
     }
     if !(st.kind is .File) || st.len > LIMIT {
-        fail Issue { message: "expected a regular, non-symlink mise.toml of at most 16 MiB" }
+        fail Issue { message: "expected a regular, non-symlink TOML file of at most 16 MiB" }
     }
     if writing && (st.nlink != 1 || (st.mode & 0o222u16) == 0 || (st.mode & 0o7000u16) != 0) {
         fail Issue { message: "refusing to replace a read-only, linked or special-mode file" }
+    }
+    if global {
+        let raw = std.os.lstat(path) ?? fail Issue { message: "cannot verify config.toml ownership" }
+        if std.sys.stat_meta(raw) != st || std.os.current_euid() != .Some(std.sys.stat_uid(raw)) ||
+            (st.mode & 0o022u16) != 0 {
+            fail Issue { message: "expected a user-owned config.toml without group or other write access" }
+        }
     }
     .Some(st)
 }
@@ -333,9 +340,14 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection
         fail Issue { message: "expected a canonical project directory" }
     }
     let writing = r.mode != .Get && r.mode != .Check
-    if writing { authorize(cwd, trusted)? }
+    let selecting = r.mode == .Use || r.mode == .Unuse
+    let file = if plan.global { "config.toml" } else { "mise.toml" }
+    if plan.global {
+        if !selecting || plan.prepare { fail usage() }
+        global_location(cwd)?
+    } else if writing { authorize(cwd, trusted)? }
 
-    // Pin the Linux project directory even across renames. A lock on its
+    // Pin the Linux configuration directory even across renames. A lock on its
     // descriptor serializes cooperating editors across atomic replacements.
     let dir = std.sys.Fs.open(cwd, .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move dir)
@@ -350,9 +362,9 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection
             std.sys.IoError { kind, .. } => fail std.sys.IoError { kind, path: cwd.clone() }
         }
     }
-    let path = "$pinned/mise.toml"
-    let selecting = r.mode == .Use || r.mode == .Unuse
-    let before = snapshot(path, writing)?
+    let path = "$pinned/$file"
+    if plan.global { global_guard(cwd, dir, pinned)? }
+    let before = snapshot(path, writing, plan.global)?
     if plan.directory is .Some(dir_stat) {
         if std.sys.Fs.stat_fd(dir)? != dir_stat || before != plan.original {
             fail Issue { message: "project changed during installation. Retry the command" }
@@ -370,7 +382,7 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection
         std.sys.Stdio.write_out(show_value(parse(text)?, r)?)?
         return
     }
-    let source = std.path.join(cwd, "mise.toml")
+    let source = std.path.join(cwd, file)
     let next = if selecting { selected_text(mut r, text, source, pinned, mut plan)? }
         else if r.mode == .Check || r.mode == .Format { formatted(text)? }
         else if r.mode == .Settings { edited_setting(text, r)? }
@@ -381,12 +393,16 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection
     }
     if r.mode == .Check { fail Issue { message: "mise.toml needs formatting" } }
     if next.len() + plan.pending.len() * 32 > LIMIT { fail Issue { message: "edited document exceeds 16 MiB" } }
-    if std.path.resolve(pinned)? != cwd || snapshot(path, true)? != before ||
+    if plan.global {
+        global_location(cwd)?
+        global_guard(cwd, dir, pinned)?
+    }
+    if std.path.resolve(pinned)? != cwd || snapshot(path, true, plan.global)? != before ||
         (selecting && has_lockfile(pinned)?) {
-        fail Issue { message: "mise.toml changed during editing. Retry the command" }
+        fail Issue { message: "$file changed during editing. Retry the command" }
     }
     if r.dry || (next == text && plan.pending.is_empty()) {
-        report_selection(r, source, false)?
+        report_selection(r, source, false, plan.installed_only)?
         if r.dry_code { plan.status = 1 }
         return
     }

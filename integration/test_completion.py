@@ -277,7 +277,7 @@ class ShellCompletion(unittest.TestCase):
             "dr env e exec x fmt help "
             "hook-env install i latest link ln list ls list-all list-remote ls-remote "
             "outdated up upgrade registry reshim run r search set settings shell sh "
-            "status tasks task tool trust untrust unuse unset use vars "
+            "status tasks task tool trust untrust uninstall unuse unset use vars "
             "version where which x".split()
         )
         self.assertLessEqual(expected, set(self.matches("", MISE_NO_CONFIG="1")))
@@ -295,6 +295,9 @@ class ShellCompletion(unittest.TestCase):
             ("tasks history --source n", "native"),
             ("outdated --inst", "--installed"),
             ("reshim --dry", "--dry-run"),
+            ("uninstall --dry", "--dry-run"),
+            ("use --g", "--global"),
+            ("unuse --g", "--global"),
             ("upgrade --dry-run-c", "--dry-run-code"),
             ("tasks deps --d", "--dot"),
             ("tasks ls --na", "--name-only"),

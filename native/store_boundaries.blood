@@ -1,0 +1,95 @@
+namespace mbl
+
+// Check both the spelling and the physical destination. Moving a directory
+// containing a config symlink breaks its path even if the file lives elsewhere.
+// Fs.resolve also handles not-yet-created paths beneath existing symlinks.
+priv fn disjoint_paths(roots: Vec<str>, paths: Vec<str>, allow_ancestor: bool = false) -> bool needs { std.sys.Fs } {
+    for path in paths {
+        if path.is_empty() { continue }
+        if !std.path.is_abs(path) { return false }
+        let logical = std.path.normalize(path)
+        let physical = std.sys.Fs.resolve(path) ?? return false
+        for root in roots {
+            if below(logical, root) || below(physical, root) { return false }
+            if !allow_ancestor && (below(root, logical) || below(root, physical)) { return false }
+        }
+    }
+    true
+}
+
+// Both operations require a private data store. Removal also uses a lock
+// in the cache and checks incomplete installations under the state root.
+// Compare each of these roots against the other client's defaults as well
+// as explicit overrides. Configuration paths may be shared by the clients.
+pub fn separate_stores(data: str, removing: bool, sources: Vec<str> = []) -> bool
+    needs { std.sys.Env, std.sys.Fs } {
+    if mbl.layout.shared() || std.sys.Env.var_bytes("MISEBLOOD_INSTALLS_DIR").is_some() { return false }
+    let home = std.sys.Env.var_non_empty("HOME") ?? return false
+    for key in ["MISEBLOOD_DATA_DIR", "MISEBLOOD_CACHE_DIR", "MISEBLOOD_STATE_DIR"] {
+        if (try std.sys.Env.var_strict(key)).is_err() { return false }
+    }
+    let roots: Vec<str> = [data.clone()]
+    let protected = sources.clone()
+    for peer in [mbl.layout.cache_dir(), mbl.layout.state_dir()] {
+        if removing {
+            if !disjoint_paths(roots, [peer.clone()]) { return false }
+            roots.push(peer.clone())
+        } else { protected.push(peer.clone()) }
+    }
+    for root in roots {
+        if !mbl.shell.safe_path(root) || (std.path.file_name(root) ?? "") == "mise" { return false }
+    }
+    protected.push(mbl.layout.config_dir())
+    protected.push("/etc/mise")
+    protected.push("/etc/miseblood")
+    for (key, base) in [("XDG_CONFIG_HOME", "$home/.config"), ("XDG_DATA_HOME", "$home/.local/share"),
+        ("XDG_STATE_HOME", "$home/.local/state"), ("XDG_CACHE_HOME", "$home/.cache")] {
+        protected.push("$base/mise")
+        let dir = (std.sys.Env.var_strict(key) ?? return false) ?? ""
+        if !dir.is_empty() { protected.push("$dir/mise") }
+    }
+    for key in ["MISE_DATA_DIR", "MISE_CACHE_DIR", "MISE_STATE_DIR", "MISE_INSTALLS_DIR",
+        "MISE_DOWNLOADS_DIR", "MISE_SHIMS_DIR"] {
+        protected.push((std.sys.Env.var_strict(key) ?? return false) ?? "")
+    }
+    for prefix in ["MISE", "MISEBLOOD"] {
+        for suffix in ["CONFIG_DIR", "CONFIG_FILE", "GLOBAL_CONFIG_FILE", "SYSTEM_CONFIG_FILE",
+            "SYSTEM_CONFIG_DIR", "SYSTEM_DIR", "SYSTEM_DATA_DIR", "SYSTEM_SHIMS_DIR", "INSTALL_STORE_DIR", "PLUGINS_DIR"] {
+            protected.push((std.sys.Env.var_strict("${prefix}_$suffix") ?? return false) ?? "")
+        }
+        // The global base may legitimately be HOME. It must never be moved.
+        let base = (std.sys.Env.var_strict("${prefix}_GLOBAL_CONFIG_ROOT") ?? return false) ?? ""
+        if !disjoint_paths(roots, [base], true) { return false }
+        let plugins = (std.sys.Env.var_strict("${prefix}_SYSTEM_PLUGINS_DIRS") ?? return false) ?? ""
+        for path in plugins.split(":") {
+            if !path.is_empty() { protected.push(path.clone()) }
+        }
+    }
+    // The project runner explicitly selects data/downloads. Keep the native
+    // siblings available, but never let an alias redirect them to a slot or
+    // to the recovery tree (even if the final directory does not exist yet).
+    for (key, name) in [("MISEBLOOD_SHIMS_DIR", "shims"), ("MISEBLOOD_DOWNLOADS_DIR", "downloads")] {
+        let expected = "$data/$name"
+        let path = (std.sys.Env.var_strict(key) ?? return false) ?? ""
+        if !path.is_empty() && path != expected { protected.push(path.clone()) }
+        else if (std.sys.Fs.resolve(expected) ?? "") != expected { return false }
+    }
+    disjoint_paths(roots, protected)
+}
+
+test "storage checks respect component boundaries, shared config and native siblings" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Env.Test.set("MISEBLOOD_GLOBAL_CONFIG_ROOT", "/home/test")
+        std.sys.Env.Test.set("MISE_CONFIG_DIR", "/home/test/config")
+        std.sys.Env.Test.set("MISEBLOOD_CONFIG_DIR", "/home/test/config")
+        std.sys.Env.Test.set("MISE_DATA_DIR", "/home/test/data")
+        std.sys.Env.Test.set("MISEBLOOD_DOWNLOADS_DIR", "/home/test/data2/downloads")
+        let data = "/home/test/data2"
+        assert separate_stores(data, true)
+        assert separate_stores(data, false)
+        assert !separate_stores(data, true, ["$data/installs/node/1.2.3/mise.toml"])
+        std.sys.Env.Test.set("MISE_SHIMS_DIR", "$data/.miseblood-removed/next")
+        assert !separate_stores(data, true)
+    }
+}

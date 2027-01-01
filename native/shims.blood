@@ -28,23 +28,11 @@ priv fn shim_body(exe: str) -> str fails { Problem } {
 
 priv fn shim_layout() -> ShimLayout needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let data = mbl.layout.data_dir()
-    if mbl.layout.shared() || mbl.shell.user_shims() != .Some("$data/shims") ||
-        (std.path.file_name(data) ?? "") == "mise" {
+    if mbl.shell.user_shims() != .Some("$data/shims") || !separate_stores(data, false) {
         fail invalid("shims require a private miseblood data directory")
     }
-    for key in ["MISEBLOOD_SHIMS_DIR", "MISEBLOOD_INSTALLS_DIR", "MISE_SHIMS_EXCLUDE", "MISEBLOOD_SYSTEM_SHIMS_DIR"] {
+    for key in ["MISEBLOOD_SHIMS_DIR", "MISE_SHIMS_EXCLUDE", "MISEBLOOD_SYSTEM_SHIMS_DIR"] {
         if std.sys.Env.var_bytes(key).is_some() { fail invalid("shims do not support $key") }
-    }
-    let home = std.sys.Env.var_non_empty("HOME") ?? ""
-    let xdg = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "$home/.local/share"
-    let other: Vec<str> = ["$home/.local/share/mise", "$xdg/mise"]
-    for key in ["MISE_DATA_DIR", "MISE_INSTALLS_DIR", "MISE_SHIMS_DIR", "MISE_SYSTEM_DATA_DIR", "MISE_SYSTEM_SHIMS_DIR",
-        "MISE_CONFIG_DIR", "MISE_CACHE_DIR", "MISE_STATE_DIR"] {
-        if std.sys.Env.var_non_empty(key) is .Some(path) { other.push(path.clone()) }
-    }
-    for path in other {
-        let root = std.sys.Fs.resolve(path) ?? std.path.normalize(path)
-        if below(data, root) || below(root, data) { fail invalid("refusing to share Rust mise storage") }
     }
     let exe = std.sys.Fs.read_link("/proc/self/exe")?
     let body = shim_body(exe)?
