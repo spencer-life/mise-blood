@@ -237,6 +237,8 @@ even if it is outside PATH.
 
 ## Configuration and environment
 
+See [environment reports and temporary tool versions](environment.md).
+
 - Use `./-name` for a directory name that begins with a dash. Options with
   missing values reject a following flag before any work can start.
 - Use `-C DIR` to select a project, repeated `-E PROFILE` flags to layer profiles

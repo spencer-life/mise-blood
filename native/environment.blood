@@ -15,6 +15,9 @@ priv struct Changes {
     remove: Set<str> = Set.new(),
     paths: Vec<str> = [],
     expand: bool = true,
+    // Record origins only for extended reports, never the inherited environment.
+    report_sources: bool = false,
+    sources: Map<str, str> = Map.new(),
     vars: Map<str, str> = Map.new(),
     // New declarative values are data, never task source or dotenv filenames.
     data_only: Set<str> = Set.new(),
@@ -32,6 +35,11 @@ priv fn assign(mut changes: Changes, key: str, value: str) fails { Problem } {
     if !variable_name(key) || value.contains("\0") { fail invalid("invalid environment entry") }
     let _ = changes.remove.remove(key)
     changes.set.insert(key.clone(), value.clone())
+}
+
+priv fn source_value(mut changes: Changes, key: str, value: str, source: str) fails { Problem } {
+    assign(mut changes, key, value)?
+    if changes.report_sources { changes.sources.insert(key.clone(), source.clone()) }
 }
 
 priv fn lookup(env: Changes, key: str) -> Option<str> needs { std.sys.Env } {
@@ -96,7 +104,7 @@ priv fn dotenv(mut changes: Changes, project: Project, file: str) needs { std.sy
     let entries = config.dotenv.parse(data, file) catch {
         _ => fail invalid("invalid dotenv file $file")
     }
-    for e in entries { assign(mut changes, e.key, e.value)? }
+    for e in entries { source_value(mut changes, e.key, e.value, file)? }
 }
 
 priv fn env_directives(mut changes: Changes, value: toml.Value, p: Project, root: str, site: ExpressionSite) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
@@ -132,6 +140,7 @@ priv fn apply_env(mut changes: Changes, value: toml.Value, p: Project, root: str
         } else if e.value is .Bool(false) {
             if !variable_name(e.key) { fail invalid("invalid environment key") }
             let _ = changes.set.remove(e.key)
+            if changes.report_sources { let _ = changes.sources.remove(e.key) }
             let _ = changes.remove.insert(e.key.clone())
         } else if site.source.is_empty() {
             let result = render(scalar(e.value)?, root, p.cwd, changes)?
@@ -143,13 +152,13 @@ priv fn apply_env(mut changes: Changes, value: toml.Value, p: Project, root: str
         } else {
             let resolved = project_value(scalar(e.value)?, changes, site.root, p.cwd, site.source)?
             if resolved.data_only { let _ = changes.data_only.insert("env.${e.key}") }
-            assign(mut changes, e.key, resolved.text)?
+            source_value(mut changes, e.key, resolved.text, site.source)?
         }
     }
 }
 
-priv fn project_env(p: Project) -> Changes needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
-    let changes = Changes {}
+priv fn project_env(p: Project, report_sources: bool = false) -> Changes needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let changes = Changes { report_sources }
     for layer in p.files {
         if layer.doc.get_table("settings") is .Some(settings) {
             if settings.get_bool("env_shell_expand") is .Some(value) {
@@ -270,54 +279,6 @@ priv fn child_env(changes: Changes) -> Vec<str> needs { std.sys.Env } {
         if changes.set.get_view(key) is .Some(value) { entries.push("$key=$value") }
     }
     entries
-}
-
-// Keep one assignment per line and prevent variable expansion by readers.
-priv fn dotenv_literal(value: str) -> str from {} {
-    if value.trim() == value && !value.contains("\n") && !value.contains("\r") &&
-        !value.contains("\t") && !value.contains("'") && !value.contains("\"") &&
-        !value.contains("\\") && !value.contains("#") && !value.contains("$") {
-        return value.clone()
-    }
-    std.json.encode(value).replace("$", "\\$")
-}
-
-priv fn print_env(changes: Changes, args: Vec<str>, tools: mbl.tools.Resolved) needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
-    let format: str = "shell"
-    let i: u64 = 0
-    while i < args.len() {
-        match args[i] {
-            "--json" | "--dotenv" | "--paths" => format = args[i].clone()
-            "-s" | "--shell" => {
-                let shell = option_value(args, mut i)?
-                if shell != "bash" && shell != "sh" && shell != "zsh" { fail unsupported("env --shell $shell") }
-            }
-            _ => fail unsupported("env ${args[i]}")
-        }
-        i += 1
-    }
-    if format == "--json" {
-        output(std.json.encode_pretty(changes.set))?
-        output("\n")?
-        return
-    }
-    if format == "--paths" {
-        for path in changes.paths { output("$path\n")? }
-        for path in tools.paths { output("$path\n")? }
-        return
-    }
-    if format == "shell" {
-        for key in changes.remove.items_view() { output("unset $key\n")? }
-    }
-    let names: Vec<str> = []
-    for key in changes.set.keys_view() { names.push(key.clone()) }
-    names.sort_by { a, b => std.text.cmp(a, b) }
-    for key in names {
-        let .Some(value) = changes.set.lookup(key) else { continue }
-        if format == "--dotenv" {
-            output("$key=${dotenv_literal(value)}\n")?
-        } else { output("export $key=${std.os.shell_quote(value)}\n")? }
-    }
 }
 
 test "template variables are expanded just once" {

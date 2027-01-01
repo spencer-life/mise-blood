@@ -1,0 +1,40 @@
+# Inspect a project environment
+
+Run `miseblood env -J` to see what a process would receive from this project
+and its installed tools. This JSON includes the resulting PATH. To inspect just
+the entries that miseblood manages, run `miseblood env --paths`. For example,
+the following commands select two releases for one invocation. Both must be
+installed and permitted by any configured locks.
+
+```sh
+miseblood env --paths node@24 node@26
+miseblood exec node@24 node@26 -- node --version
+```
+
+The first named release takes precedence. Command-line selectors preserve the
+lockfile owner and leave the project files unchanged. This CLI does not install
+missing tools while printing an environment.
+
+## Find where a variable came from
+
+Use `miseblood env --json-extended` for values with source paths. File entries
+show the file containing the assignment. Tool entries include a `tool` field.
+A tool supplied on the command line has an empty source. As in the reference
+release, an installed but inactive release can also leave a tool source empty.
+
+The extended report shows declarations. It can list tool defaults that a
+project overrides or unsets, and a literal PATH before activation. Use
+`--json` for the applied values. The CLI omits inherited variables unless a
+project or tool sets them, with PATH included for activation.
+
+## Export formats
+
+- `--dotenv` or `-D` writes assignments without adding tool directories to PATH.
+- `--values` prints the values in variable name order. A value can contain a
+  newline.
+- `--shell` or `-s` prints one-time exports for Bash, Fish, sh or Zsh. The CLI
+  detects Fish from `MISE_SHELL` or `SHELL` when no shell is specified.
+
+Review project files and their paths before approving them. All these outputs
+can contain sensitive data. Keep reports local and inspect shell commands
+before evaluating them.

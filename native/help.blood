@@ -195,8 +195,17 @@ A trusted parent still applies. MISEBLOOD_TRUSTED_CONFIG_PATHS replaces all save
 approvals for the current process. Rust mise trust records remain separate.
 """
         "env" | "e" => """
-env [--json | --dotenv | --paths | --shell bash|sh|zsh]
-Print project environment changes. Output can contain sensitive values.
+env [OPTIONS] [TOOL@VERSION ...]
+Print project environment changes for installed tools. Output can contain
+sensitive values.
+
+  -J, --json           Print the applied environment changes as JSON
+      --json-extended  Include source paths and tool-provided values
+  -D, --dotenv         Write assignments in dotenv format
+      --paths          List managed PATH entries
+      --values         Print values in variable name order
+  -s, --shell SHELL    Print shell commands for bash, fish, sh or zsh
+
 Example: miseblood -E test env --json
 """
         "en" => """

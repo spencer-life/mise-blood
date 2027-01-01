@@ -1,0 +1,158 @@
+namespace mbl
+
+// Keep one assignment per line and prevent variable expansion by readers.
+priv fn dotenv_literal(value: str) -> str from {} {
+    if value.trim() == value && !value.contains("\n") && !value.contains("\r") &&
+        !value.contains("\t") && !value.contains("'") && !value.contains("\"") &&
+        !value.contains("\\") && !value.contains("#") && !value.contains("$") {
+        return value.clone()
+    }
+    std.json.encode(value).replace("$", "\\$")
+}
+
+priv struct EnvReport {
+    format: str = "shell",
+    shell: str = "",
+    tools: Vec<str> = [],
+}
+
+priv fn env_options(args: Vec<str>) -> EnvReport fails { Problem } {
+    let report = EnvReport {}
+    let json = false
+    let extended = false
+    let dotenv = false
+    let paths = false
+    let values = false
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        match arg {
+            "--json" | "-J" => json = true
+            "--json-extended" => extended = true
+            "--dotenv" | "-D" => dotenv = true
+            "--values" => values = true
+            "--paths" => paths = true
+            _ if arg == "--shell" || arg.starts_with("--shell=") || arg.starts_with("-s") => {
+                let shell = if arg == "--shell" || arg == "-s" { option_value(args, mut i)? }
+                    else if arg.starts_with("--shell=") { arg[8..].clone() }
+                    else if arg.starts_with("-s=") { arg[3..].clone() }
+                    else { arg[2..].clone() }
+                if shell != "bash" && shell != "sh" && shell != "zsh" && shell != "fish" {
+                    fail unsupported("env --shell $shell")
+                }
+                report.shell = shell
+                json = false
+                extended = false
+                dotenv = false
+            }
+            _ if arg.starts_with("-") => fail unsupported("env $arg")
+            _ => report.tools.push(arg.clone())
+        }
+        i += 1
+    }
+    report.format = if paths { "paths" } else if json { "json" }
+        else if extended { "extended" } else if dotenv { "dotenv" }
+        else if values { "values" } else { "shell" }
+    report
+}
+
+@derive(std.Json)
+priv struct EnvSource {
+    @std.Json(omit_empty)
+    source: Option<str> = .None,
+    @std.Json(omit_empty)
+    tool: str = "",
+    value: str,
+}
+
+// This command reports the configured sources, not just the applied delta.
+// For example, an explicit PATH is reported verbatim, and backend declarations
+// are listed even when configuration overrides or removes their defaults.
+priv fn print_env_sources(changes: Changes, declared_path: Option<str>, tools: mbl.tools.Resolved, p: Project)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let values: Map<str, EnvSource> = Map.new()
+    for name in changes.set.keys_view() {
+        let value = changes.set.lookup(name) ?? continue
+        let source = changes.sources.lookup(name)
+        if name == "PATH" && declared_path is .Some(raw) { value = raw.clone() }
+        values.insert(name.clone(), EnvSource { source, value })
+    }
+    for tool in tools.selected {
+        let defaults = Changes {}
+        backend_defaults(mut defaults, tool, tools.runtime_env, p)?
+        if defaults.set.is_empty() { continue }
+        let source = mbl.tools.environment_source(tools, tool)?
+        for name in defaults.set.keys_view() {
+            let value = defaults.set.lookup(name) ?? continue
+            values.insert(name.clone(), EnvSource { value, source: .Some(source.clone()), tool: tool.name.clone() })
+        }
+    }
+    let names = values.keys_view().to_vec()
+    names.sort()
+    let sorted: Map<str, EnvSource> = Map.new()
+    for name in names {
+        if values.remove(name) is .Some(item) { sorted.insert(name.clone(), item) }
+    }
+    output(std.json.encode_pretty(sorted))?
+    output("\n")?
+}
+
+priv fn fish_exports(changes: Changes, names: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for key in changes.remove.items_view() { output("set -e -- $key\n")? }
+    for key in names {
+        let .Some(value) = changes.set.lookup(key) else { continue }
+        let parts: Vec<str> = if key == "PATH" || key == "__MISE_ORIG_PATH" {
+            value.split(":").filter { v => !v.is_empty() }
+        } else { [value] }
+        let line = "set -gx -- $key"
+        for part in parts {
+            line.push(" ")
+            line.push(mbl.shell.fish_quote(part))
+        }
+        output("$line\n")?
+    }
+}
+
+priv fn print_env(changes: Changes, report: EnvReport, tools: mbl.tools.Resolved)
+    needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let format = report.format
+    if format == "paths" {
+        for path in changes.paths { output("$path\n")? }
+        for path in tools.paths { if !changes.paths.contains(path) { output("$path\n")? } }
+        return
+    }
+    let names = changes.set.keys_view().to_vec()
+    names.sort()
+    if format == "json" {
+        let sorted: Map<str, str> = Map.new()
+        for key in names {
+            if changes.set.lookup(key) is .Some(value) { sorted.insert(key.clone(), value) }
+        }
+        output(std.json.encode_pretty(sorted))?
+        output("\n")?
+        return
+    }
+    if format == "shell" {
+        let shell = if !report.shell.is_empty() { report.shell.clone() }
+            else { std.sys.Env.var_non_empty("MISE_SHELL") ?? std.sys.Env.var_non_empty("SHELL") ?? "" }
+        if (std.path.file_name(shell) ?? "") == "fish" { return fish_exports(changes, names)? }
+        for key in changes.remove.items_view() { output("unset $key\n")? }
+    }
+    for key in names {
+        let .Some(value) = changes.set.lookup(key) else { continue }
+        match format {
+            "values" => output("$value\n")?
+            "dotenv" => output("$key=${dotenv_literal(value)}\n")?
+            _ => output("export $key=${std.os.shell_quote(value)}\n")?
+        }
+    }
+}
+
+test "environment reports choose the same precedence as the CLI" {
+    assert env_options(["-J", "-s", "bash"])?.format == "shell"
+    assert env_options(["--values", "-J", "-D"])?.format == "json"
+    assert env_options(["--json-extended", "--paths"])?.format == "paths"
+    assert env_options(["go@1.26", "--shell=zsh", "node@26", "-D"])?.tools == ["go@1.26", "node@26"]
+    assert (try env_options(["--shell", "--json"])).is_err()
+    assert (try env_options(["--unknown"])).is_err()
+}
