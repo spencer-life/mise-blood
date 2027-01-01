@@ -342,6 +342,8 @@ generate config [PATH | --global] [--dry-run] [--force] [--tool-versions FILE]
 generate task-docs [--style simple|detailed] [-o FILE [--inject]]
 generate task-docs --multi [--index] -o DIR
 generate task-stubs [--dir DIR] [--mise-bin PATH] [--dry-run]
+generate tool-stub FILE --tool NAME [--version VERSION] [--bin BINARY] [--bootstrap]
+generate tool-stub FILE --url HTTPS_URL --skip-download
 generate git-pre-commit [--hook HOOK] [--task TASK] [--write] [-- FLAGS]
 generate install-script [--localize] [--localized-dir DIR] [--write [PATH]]
 generate github-action [--name NAME] [--task TASK] [--write]

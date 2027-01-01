@@ -177,6 +177,7 @@ priv fn capabilities(command: str = "") -> Capabilities {
             example("generate github-action --write", ["write_project"]),
             example("generate devcontainer"),
             example("generate task-docs"),
+            example("generate tool-stub FILE --tool TOOL", ["write_project"]),
             example("generate task-stubs", ["write_project"]),
             example("generate git-pre-commit", ["shell_code"]),
             example("generate git-pre-commit --write", ["write_git_hook"]),

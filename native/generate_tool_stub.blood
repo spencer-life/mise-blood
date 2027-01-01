@@ -1,0 +1,158 @@
+namespace mbl
+
+// Stubs are portable TOML, interpreted by the tool-stub command. A URL
+// alone only produces a draft. Never download or execute a tool here.
+priv const GENERATED_STUB_HEADER: str = "#!/usr/bin/env -S miseblood tool-stub\n\n"
+
+priv struct StubGenerator {
+    output: str = "",
+    tool: str = "",
+    version: str = "",
+    bin: str = "",
+    url: str = "",
+    platforms: Vec<str> = [],
+    bins: Map<str, str> = Map.new(),
+    urls: Map<str, str> = Map.new(),
+    skip: bool = false,
+    bootstrap: bool = false,
+    bootstrap_version: str = "",
+    quiet: bool = false,
+    preview: bool = false,
+}
+
+priv fn generation_stub_bin(value: str) -> str fails { Problem } {
+    let relative = std.text.strip_prefix(value, "./") ?? value.clone()
+    if relative.len() > 512 { fail invalid("tool stub binary path too long") }
+    for part in relative.split("/") {
+        if !shim_name(part) { fail invalid("expected a relative binary path inside the tool") }
+    }
+    value.clone()
+}
+
+priv fn generation_stub_url(value: str) -> str fails { Problem } {
+    let location = std.text.strip_prefix(value, "https://") ?? fail invalid("expected a public HTTPS URL")
+    let parts = location.split("/")
+    if value.len() > 2048 || parts.len() < 2 || !release_label(parts[0]) {
+        fail invalid("expected an HTTPS artifact URL without credentials")
+    }
+    for part in parts {
+        if part.is_empty() || part == "." || part == ".." { fail invalid("invalid artifact URL component") }
+        for n in 0..part.len() {
+            let c = part.byte(n)
+            if !std.text.is_ascii_alnum(c) && c != '-' && c != '.' && c != '_' && c != '+' && c != '~' && c != '%' {
+                fail invalid("expected a public artifact URL without a query or fragment")
+            }
+        }
+    }
+    value.clone()
+}
+
+priv fn generation_stub_platform(mut opts: StubGenerator, value: str, url: bool) fails { Problem } {
+    let pair = std.text.split_once(value, ":") ?? fail invalid("expected PLATFORM:VALUE")
+    let key = pair.before
+    let parts = key.split("-")
+    if parts.len() != 2 || !shim_name(parts[0]) || !shim_name(parts[1]) {
+        fail invalid("expected a platform name such as linux-x64")
+    }
+    if !opts.platforms.contains(key) { opts.platforms.push(key.clone()) }
+    if url {
+        if opts.urls.contains(key) { fail invalid("duplicate platform URL") }
+        opts.urls.insert(key.clone(), generation_stub_url(pair.after)?)
+    } else {
+        if opts.bins.contains(key) { fail invalid("duplicate platform binary") }
+        opts.bins.insert(key.clone(), generation_stub_bin(pair.after)?)
+    }
+}
+
+priv fn stub_generator(cli: Cli) -> StubGenerator fails { Problem } {
+    let opts = StubGenerator { quiet: cli.quiet || cli.silent }
+    let args = cli.rest
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i]
+        if flag == "--quiet" || flag == "-q" || flag == "--silent" { opts.quiet = true }
+        else if flag == "--dry-run" { opts.preview = true }
+        else if flag == "--bootstrap" { opts.bootstrap = true }
+        else if flag == "--skip-download" { opts.skip = true }
+        else if flag == "--bootstrap-version" || flag.starts_with("--bootstrap-version=") {
+            opts.bootstrap_version = generation_value(args, mut i)?
+        } else if flag == "--version" || flag.starts_with("--version=") {
+            opts.version = generation_value(args, mut i)?
+            if !release_label(opts.version) || opts.version == "system" { fail invalid("invalid tool stub version") }
+        } else if flag == "--bin" || flag == "-b" || flag.starts_with("--bin=") {
+            opts.bin = generation_stub_bin(generation_value(args, mut i)?)?
+        } else if flag == "--url" || flag == "-u" || flag.starts_with("--url=") {
+            opts.url = generation_stub_url(generation_value(args, mut i)?)?
+        } else if flag == "--platform-url" || flag.starts_with("--platform-url=") {
+            generation_stub_platform(mut opts, generation_value(args, mut i)?, true)?
+        } else if flag == "--platform-bin" || flag.starts_with("--platform-bin=") {
+            generation_stub_platform(mut opts, generation_value(args, mut i)?, false)?
+        } else if flag == "--tool" || flag.starts_with("--tool=") {
+            opts.tool = generation_value(args, mut i)?
+            let catalog = mbl.tools.Catalog {}
+            if opts.tool.len() > 160 || !mbl.tools.set_request(mut catalog, "${opts.tool}@latest") {
+                fail invalid("invalid tool name in the tool stub")
+            }
+        } else if !flag.starts_with("-") && opts.output.is_empty() { opts.output = flag.clone() }
+        else { fail invalid("invalid tool stub generator option") }
+        i += 1
+    }
+    let draft = !opts.url.is_empty() || !opts.urls.is_empty()
+    if opts.output.is_empty() || draft == !opts.tool.is_empty() {
+        fail invalid("expected an output file and either --tool NAME or a URL")
+    }
+    if draft != opts.skip || (opts.bootstrap && draft) {
+        fail invalid("URL stubs require --skip-download and cannot be bootstrapped")
+    }
+    if !opts.bootstrap_version.is_empty() && (!opts.bootstrap ||
+        (opts.bootstrap_version != CLI_VERSION && opts.bootstrap_version != "v$CLI_VERSION")) {
+        fail invalid("use --bootstrap with the running miseblood version")
+    }
+    opts
+}
+
+priv fn generated_stub_metadata(opts: StubGenerator) -> str {
+    let body = ""
+    if !opts.version.is_empty() && opts.version != "latest" { body.push("version = \"${opts.version}\"\n") }
+    if !opts.bin.is_empty() { body.push("bin = \"${opts.bin}\"\n") }
+    if !opts.tool.is_empty() { body.push("tool = \"${opts.tool}\"\n") }
+    if !opts.url.is_empty() { body.push("url = \"${opts.url}\"\n") }
+    for platform in opts.platforms {
+        if !body.is_empty() { body.push("\n") }
+        body.push("[platforms.$platform]\n")
+        if opts.urls.get_view(platform) is .Some(url) { body.push("url = \"$url\"\n") }
+        if opts.bins.get_view(platform) is .Some(bin) { body.push("bin = \"$bin\"\n") }
+    }
+    body
+}
+
+priv fn generate_tool_stub(cli: Cli)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let opts = stub_generator(cli)?
+    let p = generation_project(cli)?
+    let path = generation_path(p.cwd, opts.output)?
+    let name = std.path.file_name(path) ?? fail invalid("invalid tool stub destination")
+    if !shim_name(name) { fail invalid("expected a simple tool stub filename") }
+    let metadata = generated_stub_metadata(opts)
+    let body = if opts.bootstrap {
+        let parent = std.path.parent(path) ?? fail invalid("invalid tool stub path")
+        let annotated = "# MISE_TOOL_STUB:\n"
+        for line in metadata.lines() { annotated.push("# $line\n") }
+        annotated.push("# :MISE_TOOL_STUB\n")
+        install_wrapper(ScriptGenerator {}, generation_digest()?, std.path.relative(parent, p.cwd), annotated)
+    } else { "$GENERATED_STUB_HEADER$metadata" }
+    let file = GeneratedFile { path, body, executable: true }
+    generation_batch([file], p.cwd, opts.quiet, opts.preview)?
+}
+
+test "generation limits stubs to safe names, relative binaries and public artifact locations" {
+    assert generation_stub_bin("bin/node")? == "bin/node"
+    assert generation_stub_url("https://example.org/node-v24-linux-x64.tar.gz")?.ends_with(".gz")
+    for path in ["../bin/sh", "bin/../../sh", "/bin/sh", "bin/\n", "miseblood"] {
+        assert (try generation_stub_bin(path)).is_err()
+    }
+    for url in ["file:///tmp/file", "https://host/a?x=1", "https://user@host/a", "https://host/a\nb"] {
+        assert (try generation_stub_url(url)).is_err()
+    }
+}

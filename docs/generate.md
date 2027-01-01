@@ -65,6 +65,27 @@ and `test:unit`, the resulting paths are `bin/test/_default` and
 The generator leaves obsolete wrappers in place and creates no Windows
 launchers. Inspect the preview before migrating a file to a directory.
 
+## Tool stubs
+
+```sh
+miseblood generate tool-stub bin/node24 --tool node --version 24 --bin node
+miseblood generate tool-stub bin/tools/fmt --tool prettier --bin prettier --bootstrap
+```
+
+The `--tool` option writes a TOML launcher for an installed tool. Run the
+file directly on Linux or pass it to `miseblood tool-stub`. Select another
+binary inside the tool with `--bin` or `--platform-bin linux-x64:bin/node`.
+Add `--dry-run` to check the destination without creating files.
+
+`--bootstrap` embeds the same verified CLI installer as `install-script`,
+using the running miseblood version and SHA-256. The selected tool must
+already be installed. Existing files with different content are preserved.
+
+For an offline draft, replace `--tool NAME` with `--url HTTPS_URL` or one
+or more `--platform-url PLATFORM:HTTPS_URL` options and add
+`--skip-download`. Drafts have no checksums. The Linux runtime rejects
+these URL fields. The generator never fetches artifacts or lock data.
+
 ## Git hooks
 
 ```sh

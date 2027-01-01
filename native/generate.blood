@@ -72,6 +72,7 @@ priv fn generate_command(cli: Cli) -> u8
         "task-docs" | "task-stubs" => generate_tasks(cli, sub == "task-docs")?
         "git-pre-commit" => generate_git_hook(cli)?
         "config" => generate_config(cli)?
+        "tool-stub" => generate_tool_stub(cli)?
         "install-script" | "bootstrap" => generate_installer(cli)?
         "github-action" | "devcontainer" => generate_ci(cli, sub == "github-action")?
         _ => fail invalid("unknown generate subcommand")

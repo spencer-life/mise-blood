@@ -109,8 +109,8 @@ priv fn script_generator(cli: Cli) -> ScriptGenerator fails { Problem } {
     opts
 }
 
-priv fn install_wrapper(opts: ScriptGenerator, digest: str, relative: str) -> str {
-    let body = INSTALL_HEADER.clone()
+priv fn install_wrapper(opts: ScriptGenerator, digest: str, relative: str, stub: str = "") -> str {
+    let body = if stub.is_empty() { INSTALL_HEADER.clone() } else { "#!/bin/sh\n$stub" }
     body.push(install_start(digest))
     body.push(r#"script_dir=$(CDPATH= cd -P -- "$(/usr/bin/dirname -- "$0")" && pwd -P)
 project=$(CDPATH= cd -P -- "$script_dir"/@RELATIVE@ && pwd -P)
@@ -129,8 +129,13 @@ export MISEBLOOD_STATE_DIR="$local_root/state"
 target=${MISEBLOOD_INSTALL_PATH:-"$data/cli/$version-$expected"}
 "#)
     body.push(INSTALL_BINARY)
-    body.push(r#"exec "$target" "$@"
+    if stub.is_empty() {
+        body.push(r#"exec "$target" "$@"
 "#)
+    } else {
+        body.push(r#"exec "$target" tool-stub "$0" "$@"
+"#)
+    }
     body
 }
 
