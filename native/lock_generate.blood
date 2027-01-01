@@ -24,7 +24,7 @@ priv fn lock_plan(p: Project, target: LockTarget, o: LockOptions) -> Option<Lock
     let original = parsed(pair.lock_text, target.path)?
     let _ = lock_revision_number(original)?
     if original.get("tools").is_some() && original.get_table("tools").is_none() { fail invalid("invalid tools table") }
-    let keys = lock_platforms(original, o, target.requests)?
+    let keys = generation_platforms(original, o, target.requests)?
     let text = if o.upgrade { upgrade_lock_format(pair.lock_text, target)? } else { pair.lock_text.clone() }
     let doc = parsed(text, target.path)?
     let ops: Vec<toml.EditOp> = []
@@ -58,7 +58,8 @@ priv fn lock_plan(p: Project, target: LockTarget, o: LockOptions) -> Option<Lock
 priv fn lock_draft(p: Project, plan: LockPlan, o: LockOptions) -> LockDraft
     needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Clock, std.sys.Process } fails { Problem, std.sys.IoError } {
     let updates = resolve_lock_updates(p, o, plan.work)?
-    let text = updated_lock(plan.text, updates)?
+    let generated = updated_lock(plan.text, updates)?
+    let text = record_exclusions(generated, plan.target, o)?
     let doc = parsed(text, plan.target.path)?
     let checks = check_lock_target(plan.target, .Some(doc.clone()), o)?
     for check in checks {

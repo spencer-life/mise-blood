@@ -57,6 +57,39 @@ priv fn locked_versions(pins: Vec<mbl.tools.Pin>) -> Vec<str> {
     result
 }
 
+// The official Node.js and Deno sources cannot supply musl builds. A
+// sibling runtime may still require those platform keys. Record the
+// exclusion only for implicit targets, never over an existing build.
+priv fn record_exclusions(text: str, target: LockTarget, o: LockOptions) -> str fails { Problem } {
+    if !o.platforms.is_empty() || !o.configured.is_empty() ||
+        !(target.requests.any { req => req.name == "node" || req.name == "deno" }) { return text.clone() }
+    let doc = parsed(text, target.path)?
+    let keys = lock_platforms(doc, o)?
+    let ops: Vec<toml.EditOp> = []
+    let seen: Set<str> = Set.new()
+    for req in target.requests {
+        let name = req.name.clone()
+        if name != "node" && name != "deno" { continue }
+        let pins = lock_records(doc, name)?
+        let .Some(slot) = lock_slot(pins, req.spec)? else { continue }
+        if pins[slot].backend != "core:$name" { continue }
+        let path = "tools.$name[$slot].unsupported_platforms"
+        if !seen.insert(path.clone()) { continue }
+        let row = lock_row(doc, name, slot)?
+        let values = field_list(row, "unsupported_platforms")?
+        let before = values.len()
+        for key in keys {
+            if !supports_platform(req, key) || !implicit_exclusion(name, key, o) || values.contains(key) ||
+                lock_platform(row, key)?.is_some() { continue }
+            values.push(key.clone())
+        }
+        if before == values.len() { continue }
+        let list = values.map { key => toml.format_toml_string(key) }
+        ops.push(.Set { path, raw_value: "[${std.text.join(list, ", ")}]", as_string: false })
+    }
+    lock_edit(text, ops)?
+}
+
 priv fn lock_changes(before: toml.Value, after: toml.Value, target: LockTarget) -> Vec<LockChange> fails { Problem } {
     let changes: Vec<LockChange> = []
     let names: Vec<str> = []

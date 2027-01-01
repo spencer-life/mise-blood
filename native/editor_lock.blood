@@ -53,6 +53,9 @@ priv fn lock_inputs(dir: std.os.Fd, cwd: str, trusted: Vec<str>, global: bool, f
     let target = "$pinned/$lock_file"
     let config_stat = snapshot(origin, false, global)? ?? fail Issue { message: "missing lockfile configuration" }
     let lock_stat = snapshot(target, false, global)?
+    if config_stat.nlink != 1 || (lock_stat is .Some(pin) && pin.nlink != 1) {
+        fail Issue { message: "expected lockfile inputs without links" }
+    }
     let config_text = utf8(std.sys.Fs.read_regular_bounded_nofollow(origin, LIMIT)?)?
     let lock_text = if lock_stat.is_some() { utf8(std.sys.Fs.read_regular_bounded_nofollow(target, LIMIT)?)? } else { "" }
     if std.sys.Fs.stat_fd(dir)? != directory || snapshot(origin, false, global)? != .Some(config_stat) ||

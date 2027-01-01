@@ -206,3 +206,22 @@ priv fn request_platforms(req: LockRequest, keys: Vec<str>, unique: bool) -> Vec
     }
     variants
 }
+
+priv fn generation_platforms(doc: toml.Value, o: LockOptions, requests: Vec<LockRequest>) -> Vec<str> fails { Problem } {
+    let keys = lock_platforms(doc, o, requests)?
+    if !o.platforms.is_empty() || !o.configured.is_empty() { return keys }
+    // An unqualified check reads every platform present anywhere in the
+    // resulting lock. Include a sibling tool's additional variants now.
+    for req in requests {
+        if req.name != "bun" { continue }
+        let variants = request_platforms(req, keys, true)
+        for key in variants { if !keys.contains(key) { keys.push(key.clone()) } }
+    }
+    keys.sort()
+    keys
+}
+
+priv fn implicit_exclusion(name: str, key: str, o: LockOptions) -> bool {
+    if !o.platforms.is_empty() || !o.configured.is_empty() || (name != "node" && name != "deno") { return false }
+    key == "linux-arm64-musl" || key == "linux-x64-musl" || key == "linux-x64-musl-baseline"
+}

@@ -119,6 +119,12 @@ class LockCompatibility(unittest.TestCase):
         self.assertEqual(json.loads(self.run_lock("--json").stdout), [])
         self.assertEqual(self.snapshot(), before)
 
+        # The other publishers use ordinary x64 builds on Bun baseline
+        # platforms. A shared lock must also validate on an unqualified check.
+        self.config.write_text(self.config.read_text() + 'python="3.13.18"\n')
+        self.run_lock()
+        self.compare_json("--check")
+
     def test_repository_lock_and_native_graph(self):
         for name in ("mise.toml", "mise.lock"):
             shutil.copyfile(ROOT / name, self.project / name)
@@ -392,6 +398,11 @@ class LockCompatibility(unittest.TestCase):
         self.run_lock("--global")
         self.assertIn("3.15.3", (separate / "mise.lock").read_text())
         self.assertEqual(before, self.snapshot())
+        regular = home / ".config" / "mise"
+        regular.mkdir()
+        (regular / "mise.lock").symlink_to(separate / "mise.lock")
+        self.c.assert_refused("lock", "--global", "python@3.14.11")
+        self.assertIn("3.15.3", (separate / "mise.lock").read_text())
 
     def test_refuse_policy_violations_conflicts_and_unreviewed_inputs(self):
         initial = '[tools]\npython="3.13.18"\n'
@@ -422,6 +433,11 @@ class LockCompatibility(unittest.TestCase):
         self.assertEqual(self.config.read_text(), initial)
         self.lock.unlink()
         self.run_lock()
+        duplicate = self.project / "backup"
+        os.link(self.lock, duplicate)
+        self.c.assert_refused("lock", "--dry-run")
+        self.c.assert_refused("lock", "--check")
+        duplicate.unlink()
         before = self.snapshot()
         directory = os.open(self.project, os.O_RDONLY | os.O_DIRECTORY)
         try:

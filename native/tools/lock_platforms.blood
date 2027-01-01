@@ -5,10 +5,24 @@ pub struct LockAsset {
     pub release: Release,
 }
 
+// Bun adds CPU-specific keys to the shared platform set. The other
+// publishers use their ordinary x64 build for the baseline CPU.
+priv fn archive_platform(name: str, key: str) -> str {
+    if name != "bun" {
+        match key {
+            "linux-x64-baseline" | "linux-x64-musl-baseline" | "windows-x64-baseline" | "macos-x64-baseline" =>
+                return std.text.strip_suffix(key, "-baseline") ?? key.clone()
+            _ => {}
+        }
+    }
+    key.clone()
+}
+
 pub fn lock_platform_supported(name: str, key: str) -> bool {
-    if key == "linux-x64" { return direct_tool(name) }
-    if name == "python" { return python_lock_target(key).is_some() }
-    lock_archive(name, "1.5.0", key).is_some()
+    let platform = archive_platform(name, key)
+    if platform == "linux-x64" { return direct_tool(name) }
+    if name == "python" { return python_lock_target(platform).is_some() }
+    lock_archive(name, "1.5.0", platform).is_some()
 }
 
 // Check publication against the same target-specific URL rules that
@@ -26,7 +40,7 @@ pub fn lock_asset_valid(name: str, version: str, backend: str, asset: LockAsset)
         let expected = python_lock_build(version, asset.platform) ?? return false
         return expected.sha256 == release.sha256 && expected.url == release.url
     }
-    let archive = lock_archive(name, version, asset.platform) ?? return false
+    let archive = lock_archive(name, version, archive_platform(name, asset.platform)) ?? return false
     archive.url == release.url
 }
 
@@ -43,7 +57,7 @@ pub fn lock_downloads(name: str, version: str, keys: Vec<str>) -> Vec<LockAsset>
         } else if name == "python" {
             python_lock_build(version, key) ?? fail std.sys.io(.Invalid, "no reviewed cross-platform CPython build")
         } else {
-            archive_release(name, version, key, mut manifests)?
+            archive_release(name, version, archive_platform(name, key), mut manifests)?
         }
         result.push(LockAsset { platform: key.clone(), release })
     }

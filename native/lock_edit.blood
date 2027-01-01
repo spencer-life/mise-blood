@@ -93,12 +93,19 @@ priv fn append_release(text: str, u: LockUpdate, bound: bool, assets: Vec<mbl.to
 
 // Version changes must refresh every previously locked platform. Refuse
 // unknown metadata whose meaning might depend on the old version.
-priv fn replaceable_row(row: toml.Value, assets: Vec<mbl.tools.LockAsset>) -> bool {
+priv fn replaceable_row(row: toml.Value, name: str, assets: Vec<mbl.tools.LockAsset>) -> bool {
     let keys = assets.map { item => item.platform.clone() }
     let .Table(fields) = row else { return false }
     for field in fields {
         match field.key {
             "backend" | "version" | "specifiers" => {}
+            "unsupported_platforms" if name == "node" || name == "deno" => {
+                let .Array(excluded) = field.value else { return false }
+                for item in excluded {
+                    let .Str(key) = item else { return false }
+                    if !implicit_exclusion(name, key, LockOptions {}) || keys.contains(key) { return false }
+                }
+            }
             _ if field.key.starts_with("platforms.") && keys.contains(field.key[10..]) => {}
             "platforms" => {
                 let .Table(targets) = field.value else { return false }
@@ -145,7 +152,7 @@ priv fn edit_release(text: str, u: LockUpdate) -> str fails { Problem } {
     if !old.backend.is_empty() && old.backend != u.backend { fail invalid("locked backend differs from the release source") }
     let row = lock_row(doc, u.name, index)?
     let replacing = old.version != u.version
-    if replacing && (!replaceable_row(row, assets) || old.specs.len() > 1) {
+    if replacing && (!replaceable_row(row, u.name, assets) || old.specs.len() > 1) {
         fail invalid("cannot replace a release with shared requests, other platforms or version-specific metadata")
     }
     let target = "tools.${lock_key(u.name)}[$index]"

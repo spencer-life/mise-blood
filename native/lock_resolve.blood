@@ -54,6 +54,7 @@ priv fn lock_resolution(p: Project, o: LockOptions, target: LockTarget, req: Loc
         version = if current.is_empty() { update_prefix(req.spec)? } else { current.clone() }
     }
     let platforms = request_platforms(req, keys, true)
+    platforms = platforms.filter { key => !implicit_exclusion(name, key, o) }
     if !resolve && current == version && slot is .Some(i) {
         let row = lock_row(doc, name, i)?
         let excluded = field_list(row, "unsupported_platforms")?
@@ -66,6 +67,7 @@ priv fn lock_resolution(p: Project, o: LockOptions, target: LockTarget, req: Loc
         platforms = missing
     }
     if !mbl.tools.direct_tool(name) { fail invalid("no reviewed direct release source for $name") }
+    if platforms.is_empty() { fail invalid("no compatible platform for the selected release source") }
     for key in platforms {
         if !mbl.tools.lock_platform_supported(name, key) { fail invalid("no reviewed $name release for $key") }
     }

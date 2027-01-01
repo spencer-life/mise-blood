@@ -79,7 +79,7 @@ priv fn check_lock_request(mut rows: Vec<LockCheck>, path: str, doc: toml.Value,
         if excluded && !o.platforms.contains(key) && !o.configured.contains(key) { continue }
         let value = asset ?? toml.Value.Table([])
         let problem = if excluded {
-            "$tool has no build for platform $key, as mise.lock records"
+            "$tool has no build for platform $key, as mise.lock records; set the tool's `os` option to skip that platform (--locked mode)"
         } else if graph && asset.is_none() {
             ""
         } else {
