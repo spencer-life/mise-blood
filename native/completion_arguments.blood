@@ -1,0 +1,74 @@
+namespace mbl
+
+// Complete only the native declarative task usage grammar. Never evaluate
+// dynamic completers, fallback expressions or external commands on Tab.
+priv fn usage_choices(field: UsageField, prefix: str = "") -> Vec<str> {
+    let out: Vec<str> = []
+    for choice in field.choices {
+        if completion_name(choice) { out.push("$prefix$choice") }
+    }
+    out
+}
+
+priv fn completion_fields(fields: Vec<UsageField>, args: Vec<str>, prefix: str) -> Vec<str> fails { Problem } {
+    let flags: Map<str, u64> = Map.new()
+    let positional: Vec<u64> = []
+    for i in 0..fields.len() {
+        let field = fields[i]
+        if field.positional { positional.push(i) }
+        if !field.short.is_empty() { flags.insert(field.short.clone(), i) }
+        if !field.long.is_empty() { flags.insert(field.long.clone(), i) }
+    }
+    let seen: Vec<u64> = []
+    let pending: Option<u64> = .None
+    let consumed: u64 = 0
+    for word in args {
+        if pending.is_some() { pending = .None; continue }
+        let matched = usage_flags(word, fields, flags)?
+        if matched.is_empty() {
+            if word.starts_with("-") { return [] }
+            consumed += 1
+            continue
+        }
+        for flag in matched {
+            seen.push(flag.index)
+            if !fields[flag.index].boolean && flag.attached.is_none() { pending = .Some(flag.index) }
+        }
+    }
+    if pending is .Some(index) { return usage_choices(fields[index]) }
+    if prefix.starts_with("-") {
+        if prefix.contains("=") {
+            let name = std.text.splitn(prefix, "=", 2)[0].clone()
+            let index = flags.lookup(name) ?? return []
+            if seen.contains(index) || fields[index].boolean { return [] }
+            return usage_choices(fields[index], "$name=")
+        }
+        let out: Vec<str> = []
+        for (name, index) in flags.entries() {
+            if !seen.contains(index) { out.push(name.clone()) }
+        }
+        return out
+    }
+    if consumed < positional.len() { return usage_choices(fields[positional[consumed]]) }
+    []
+}
+
+priv fn completion_arguments(cli: Cli, prefix: str) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let start: u64 = 0
+    for i in 0..cli.rest.len() {
+        if cli.rest[i] == ":::" { start = i + 1 }
+    }
+    let name = cli.verb.clone()
+    if name == "run" || start != 0 {
+        name = cli.rest.get_cloned(start) ?? return []
+        start += 1
+    }
+    if !completion_name(name) { return [] }
+    let (project, book) = completion_book(cli, true)?
+    let .Some(task) = book.tasks.get_view(canonical_name(book, name)) else { return [] }
+    if !completion_visible(project, task)? { return [] }
+    let usage = if task.usage.is_empty() && !task.file.is_empty() { file_usage(task.file)? } else { task.usage.clone() }
+    if usage.is_empty() { return [] }
+    completion_fields(usage_fields(usage)?, cli.rest.slice(start, cli.rest.len()), prefix)?
+}

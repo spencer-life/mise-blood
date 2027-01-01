@@ -47,6 +47,14 @@ The installer writes one completion file and leaves startup files alone.
 | Fish | `~/.config/fish/completions/miseblood.fish` | On demand |
 | Zsh | `~/.local/share/zsh/site-functions/_miseblood` | Include its directory in `fpath` before `compinit` |
 
+Completion suggests project tasks and aliases, supported task flags and
+literal choices, tool names from the bundled registry, and versions from
+the local tool store. For example, press Tab after `miseblood shell node@`
+to list installed versions. Tab never installs tools, queries a remote
+registry, runs project commands or evaluates dynamic usage completers.
+`--no-config` disables project suggestions but keeps built-in names and
+installed versions available.
+
 The destinations respect `XDG_DATA_HOME` for Bash and Zsh and
 `XDG_CONFIG_HOME` for Fish. Bash also respects `BASH_COMPLETION_USER_DIR`.
 The script calls this build by absolute path. Repeat the command if the

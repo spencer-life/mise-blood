@@ -75,6 +75,7 @@ class ShellCompletion(unittest.TestCase):
                 for name in names
             )
             + '[tasks.worker]\nalias=["work-alias","unsafe;alias"]\nrun="touch ran"\n'
+            + """usage='flag "-o --output <format>" { choices "json" "table" }'\n"""
             + '[tasks.hidden]\nhide=true\nalias="secret"\nrun="touch hidden"\n'
         )
 
@@ -165,6 +166,8 @@ class ShellCompletion(unittest.TestCase):
                 ("activa", "<activate>"),
                 ("tasks in", "<tasks><info>"),
                 ("run --dr", "<run><--dry-run>"),
+                ("activate --shell=ba", "<activate><--shell=bash>"),
+                ("run worker --output=js", "<run><worker><--output=json>"),
                 ("run spa", "<run><space task>"),
                 ("run quo", "<run><quote'word>"),
                 ("run dou", '<run><double"word>'),
@@ -503,6 +506,77 @@ class ShellCompletion(unittest.TestCase):
         self.assertEqual(self.matches("run ext"), [])
         self.assertFalse((self.project / "executed").exists())
 
+    def test_trusted_usage_flags_and_choices_stay_declarative(self):
+        usage = (
+            'arg "[color]" { choices "red" "rose" "green" "bad;touch injected" }; '
+            'flag "-o --output <format>" { choices "json" "table" }; '
+            'flag "-q --quiet"'
+        )
+        self.config.write_text(
+            '[tasks.build]\nalias="compile"\nrun="touch ran"\nusage='
+            + json.dumps(usage)
+            + '\n[tasks.secret]\nhide=true\nrun="true"\nusage='
+            + json.dumps(usage)
+            + '\n[shell_alias]\nll="touch trigger"\n'
+        )
+        for typed, expected in (
+            ("run build ", ["green", "red", "rose"]),
+            ("build r", ["red", "rose"]),
+            ("compile -o t", ["table"]),
+            ("r compile -q --", ["--output"]),
+            ("r compile -q ::: build --q", ["--quiet"]),
+            ("run build --output=j", ["--output=json"]),
+            ("run build --output json -", ["--quiet", "-q"]),
+            ("run build --output ", ["json", "table"]),
+            ("run secret --", []),
+            ("run build -- --", []),
+            ("--no-config run build --", []),
+            ("shell-alias get l", ["ll"]),
+            ("shell-alias unset l", ["ll"]),
+        ):
+            with self.subTest(typed=typed):
+                self.assertEqual(self.matches(typed), expected)
+        self.assertEqual(self.matches("run build --output=j", "--equals"), ["json"])
+        self.assertEqual(
+            self.matches("run build --", MISE_TRUSTED_CONFIG_PATHS=None), []
+        )
+        self.assertEqual(self.matches("shell-alias get ", "--no-config"), [])
+        self.assertEqual(list(self.project.iterdir()), [self.config])
+
+    def test_bundled_registry_and_installed_versions_have_no_network_fallback(self):
+        self.config.write_text('[tools]\nnode="24"\npython="3.13"\n')
+        root = Path(self.env["MISE_DATA_DIR"]) / "installs/node"
+        for version in ("24.9.0", "26.15.0", "invalid;touch injected"):
+            target = root / version / "bin"
+            target.mkdir(parents=True)
+            (target / "node").symlink_to("/usr/bin/true")
+        for typed, expected in (
+            ("install nod", "node"),
+            ("install aqua:Burnt", "aqua:BurntSushi/ripgrep"),
+            ("install node@24", "node@24.9.0"),
+            ("shell core:node@26", "core:node@26.15.0"),
+            ("sh nodejs@26", "nodejs@26.15.0"),
+            ("run --tool=node@26", "--tool=node@26.15.0"),
+            ("run -t no", "node"),
+            ("where no", "node"),
+            ("current py", "python"),
+            ("registry --backend aq", "aqua"),
+            ("activate --shell=fi", "--shell=fish"),
+            ("hook-env --reason=pr", "--reason=precmd"),
+            ("env --shell=fi", "--shell=fish"),
+        ):
+            with self.subTest(typed=typed):
+                self.assertIn(expected, self.matches(typed))
+        self.assertEqual(
+            self.matches("sh --unset no", MISEBLOOD_TOOL_NODE="24"), ["node"]
+        )
+        self.assertEqual(self.matches("sh node@"), ["node@24.9.0", "node@26.15.0"])
+        self.assertEqual(self.matches("install node@9999"), [])
+        self.assertEqual(self.matches("--no-config current py"), [])
+        self.assertEqual(self.matches("current py", MISE_TRUSTED_CONFIG_PATHS=None), [])
+        self.assertEqual(self.matches("install node@", MISE_PARANOID="1"), [])
+        self.assertEqual(list(self.project.iterdir()), [self.config])
+
     def test_no_task_hooks_plugins_commands_or_remote_queries(self):
         trap = self.root / "trap"
         trap.write_text("#!/bin/sh\ntouch delegated\n")
@@ -527,7 +601,8 @@ usage = 'complete "value" run="touch expanded"'
             ("run 'unfinished", []),
             ("run " + "x" * 20000, []),
             ("run check -- $(touch bad)", []),
-            ("latest no", []),
+            ("latest nod", ["node"]),
+            ("latest node@", []),
         ):
             with self.subTest(typed=typed):
                 self.assertEqual(

@@ -10,6 +10,7 @@ function __miseblood_complete {
     local -a __mb_flags=()
     COMPREPLY=()
     if [[ "${COMP_WORDBREAKS-}" == *:* ]]; then __mb_flags+=(--colon); fi
+    if [[ "${COMP_WORDBREAKS-}" == *"="* ]]; then __mb_flags+=(--equals); fi
     if [[ -n "$__mb_point" ]]; then
         case "$__mb_point" in *[!0-9]*|???????*) return 0 ;; esac
         __mb_line="${__mb_line:0:10#$__mb_point}"

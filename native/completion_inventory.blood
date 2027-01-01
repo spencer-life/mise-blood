@@ -1,0 +1,23 @@
+namespace mbl.tools
+
+pub fn completion_installs(prefix: str) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let dirs = roots()
+    if !mbl.shell.safe_path(dirs.installs) { return [] }
+    let out: Vec<str> = []
+    if (try std.text.rsplit_once(prefix, "@")).ok() is .Some(parts) {
+        if !parts.before.ends_with(":") {
+            let key = unalias(parts.before)
+            if !valid_name(key) { return [] }
+            for version in versions(dirs, key)? {
+                let label = display_version(key, version)
+                if label.starts_with(parts.after) { out.push("${parts.before}@$label") }
+            }
+            return out
+        }
+    }
+    for tool in inventory(Resolved { roots: dirs }, true)? {
+        if tool.name.starts_with(prefix) { out.push(tool.name.clone()) }
+    }
+    out
+}

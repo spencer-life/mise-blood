@@ -1,7 +1,7 @@
 namespace mbl
 
-// Keep command names and their aliases together. No registry queries, remote
-// versions, command execution, environment expansion or argument completers.
+// Built-in names, flags and aliases. Dynamic suggestions are limited to the
+// bundled registry, local installation metadata and trusted declarations.
 priv const COMPLETE_COMMANDS: str = """
 activate backends backend backend-list b bin-paths capabilities skills skill complete completion completions config cfg toml
 current deactivate dirs doctor dr en env e exec x fmt help hook-env install i latest link ln
@@ -115,6 +115,8 @@ priv struct Suggestions {
     words: str = "",
     tasks: bool = false,
     top: bool = false,
+    arguments: bool = false,
+    tools: CompletionTools = .None,
 }
 
 // The sentinel is appended only after splitting the line. The ordinary CLI
@@ -130,18 +132,31 @@ priv fn completion_context(mut cli: Cli, prefix: str) -> Suggestions {
     if cli.verb == "run" && cli.output_mode == COMPLETION_CURSOR {
         return Suggestions { words: "interleave silent" }
     }
+    if cli.verb == "run" && cli.tools.contains(COMPLETION_CURSOR) { return Suggestions { tools: .Installed } }
     if (cli.rest.pop() ?? "") != COMPLETION_CURSOR { return Suggestions {} }
     let last = if cli.rest.is_empty() { "" } else { cli.rest[cli.rest.len() - 1].clone() }
     if cli.verb == "run" {
         if cli.rest.is_empty() {
+            if prefix.starts_with("--tool=") { return Suggestions { tools: .Installed } }
             return if flag { Suggestions { words: COMPLETE_RUN } } else { Suggestions { tasks: true } }
         }
-        return Suggestions { tasks: last == ":::" && !flag }
+        return Suggestions { tasks: last == ":::" && !flag, arguments: last != ":::" }
+    }
+    if !reserved(cli.verb) && !std.text.split_whitespace(COMPLETE_COMMANDS).contains(cli.verb) {
+        return Suggestions { arguments: true }
     }
     let sub = cli.rest.get_cloned(0) ?? ""
     let completing = cli.verb == "complete" || cli.verb == "completion" || cli.verb == "completions"
-    if (completing || cli.verb == "hook-env" || cli.verb == "activate" || cli.verb == "env") && (last == "-s" || last == "--shell") {
-        return Suggestions { words: if cli.verb == "env" { "bash sh zsh" } else { "bash fish zsh" } }
+    if completing || cli.verb == "hook-env" || cli.verb == "activate" || cli.verb == "env" {
+        let shells = if cli.verb == "env" { "bash fish sh zsh" } else { "bash fish zsh" }
+        if last == "-s" || last == "--shell" { return Suggestions { words: shells } }
+        if prefix.starts_with("--shell=") { return attached_completions("--shell=", shells) }
+    }
+    if cli.verb == "hook-env" && prefix.starts_with("--reason=") {
+        return attached_completions("--reason=", "precmd chpwd")
+    }
+    if cli.verb == "registry" || cli.verb == "ls" || cli.verb == "list" {
+        if last == "-b" || last == "--backend" { return Suggestions { words: mbl.registry.backend_names() } }
     }
     if cli.verb == "generate" || cli.verb == "gen" || cli.verb == "g" {
         if sub == "task-docs" && (last == "-s" || last == "--style") { return Suggestions { words: "simple detailed" } }
@@ -155,6 +170,8 @@ priv fn completion_context(mut cli: Cli, prefix: str) -> Suggestions {
         return Suggestions { words: "native upstream" }
     }
     if flag { return Suggestions { words: completion_flags(cli.verb, sub) } }
+    let tools = completion_tool_context(cli, last)
+    if !(tools is .None) { return Suggestions { tools } }
     if cli.verb == "tasks" && (sub == "info" || sub == "deps" || sub == "history") {
         for i in 1..cli.rest.len() {
             if sub != "deps" && !cli.rest[i].starts_with("-") { return Suggestions {} }
@@ -193,6 +210,14 @@ priv fn candidates(line: str, disabled: bool, colon: bool) -> Vec<str>
         let tasks = completion_tasks(cli, context.top, prefix) ?? []
         for task in tasks { values.push(task.clone()) }
     }
+    if !(context.tools is .None) {
+        let tools = completion_tools(cli, context.tools, prefix) ?? []
+        for tool in tools { values.push(tool.clone()) }
+    }
+    if context.arguments && !cli.no_config {
+        let options = completion_arguments(cli, prefix) ?? []
+        for option in options { values.push(option.clone()) }
+    }
     let skip: u64 = 0
     if colon && (try std.text.rfind(prefix, ":")).ok() is .Some(pos) { skip = pos + 1 }
     let out: Vec<str> = []
@@ -209,12 +234,17 @@ priv fn complete_line(args: Vec<str>) -> u8
     let shell = args.get_cloned(1) ?? ""
     if shell != "bash" && shell != "fish" && shell != "zsh" { return 2 }
     for i in 2..args.len() {
-        if args[i] != "--no-config" && !(shell == "bash" && args[i] == "--colon") { return 2 }
+        if args[i] != "--no-config" && !(shell == "bash" && (args[i] == "--colon" || args[i] == "--equals")) { return 2 }
     }
     if std.sys.Stdio.is_tty(0) { return 2 }
     let bytes = std.sys.Stdio.read_all_bytes(16 * 1024) ?? return 0
     let line = bytes.into_str() ?? return 0
     let matches = candidates(line, args.contains("--no-config"), args.contains("--colon"))
+    if args.contains("--equals") {
+        for i in 0..matches.len() {
+            if matches[i].contains("=") { matches[i] = std.text.splitn(matches[i], "=", 2)[1].clone() }
+        }
+    }
     if !matches.is_empty() { output("${std.text.join(matches, "\n")}\n")? }
     0
 }
