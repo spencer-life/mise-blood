@@ -1,0 +1,210 @@
+namespace mbl
+
+@derive(std.Json)
+priv struct CacheInfo {
+    enabled: bool = false,
+    audit: bool = false,
+    sandbox: bool = false,
+    env: Vec<str> = [],
+    command_inputs: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct TaskInfo {
+    name: str,
+    aliases: Vec<str>,
+    tags: Vec<str>,
+    description: str,
+    source: str,
+    config_sources: Vec<str>,
+    depends: Vec<str>,
+    daemons: Option<str> = .None,
+    secrets: Vec<str> = [],
+    depends_post: Vec<str>,
+    wait_for: Vec<str>,
+    env: Vec<str>,
+    dir: str,
+    hide: bool,
+    global: bool,
+    raw: bool,
+    interactive: bool,
+    sources: Vec<str>,
+    outputs: Vec<str>,
+    cache: CacheInfo = CacheInfo {},
+    shell: Option<str>,
+    skip_if: Option<str>,
+    mise_env: Option<str>,
+    lock: Option<str>,
+    retry: Option<u64> = .None,
+    quiet: bool,
+    silent: bool,
+    tools: Map<str, str>,
+    usage: str,
+    timeout: Option<str>,
+    run: Vec<str>,
+    args: Vec<str> = [],
+    file: Option<str>,
+    history: Option<str> = .None,
+}
+
+priv fn root_tokens(s: str, root: str, cwd: str) -> str {
+    s.replace("{{config_root}}", root).replace("{{ config_root }}", root)
+        .replace("{{cwd}}", cwd).replace("{{ cwd }}", cwd)
+}
+
+priv fn info(t: Task, cwd: str) -> TaskInfo {
+    let doc = t.spec
+    let entries: Vec<str> = []
+    if doc.get_table("env") is .Some(env) {
+        if env is .Table(pairs) {
+            for e in pairs {
+                if e.value is .Str(v) { entries.push("${e.key}=$v") }
+            }
+        }
+    }
+    let requested: Map<str, str> = Map.new()
+    if doc.get_table("tools") is .Some(versions) {
+        if versions is .Table(pairs) {
+            for e in pairs {
+                if e.value is .Str(v) { requested.insert(e.key.clone(), v.clone()) }
+            }
+        }
+    }
+    let dir = root_tokens(doc.get_str("dir") ?? t.root.clone(), t.root, cwd)
+    TaskInfo {
+        name: t.name.clone(), aliases: t.aliases.clone(), tags: t.tags.clone(),
+        description: t.description.clone(), source: t.source.clone(), config_sources: [t.source.clone()],
+        depends: t.depends.clone(), depends_post: t.post.clone(), wait_for: t.wait_for.clone(),
+        env: entries, dir: std.path.normalize(std.path.join(t.root, dir)),
+        hide: t.hidden, global: t.global, raw: doc.get_bool("raw") ?? false,
+        interactive: doc.get_bool("interactive") ?? false, sources: t.sources.clone(),
+        outputs: t.outputs.clone(), shell: doc.get_str("shell"), skip_if: doc.get_str("skip_if"),
+        mise_env: doc.get_str("mise_env"), lock: doc.get_str("lock"),
+        quiet: doc.get_bool("quiet") ?? false, silent: doc.get_bool("silent") ?? false,
+        tools: requested, usage: t.usage.clone(), timeout: doc.get_str("timeout"),
+        run: t.run.clone(), file: if t.file.is_empty() { .None } else { .Some(t.file.clone()) },
+    }
+}
+
+priv fn print_info(b: Book, args: Vec<str>, cwd: str) needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let name: str = ""
+    for i in 1..args.len() {
+        if args[i] == "--json" { continue }
+        if !name.is_empty() || args[i].starts_with("-") { fail unsupported("tasks info ${args[i]}") }
+        name = args[i].clone()
+    }
+    if name.is_empty() { fail invalid("tasks info expects a task name") }
+    let .Some(t) = b.tasks.get_view(canonical_name(b, name)) else { fail invalid("unknown task: $name") }
+    if args.contains("--json") {
+        output(std.json.encode_pretty(info(t, cwd)))?
+        output("\n")?
+        return
+    }
+    let result = "Task: ${t.name}\nDescription: ${t.description}\nSource: ${t.source}\n"
+    if !t.aliases.is_empty() { result.push("Aliases: ${std.text.join(t.aliases, ", ")}\n") }
+    if !t.depends.is_empty() { result.push("Depends on: ${std.text.join(t.depends, ", ")}\n") }
+    if !t.run.is_empty() { result.push("\nRun:\n  ${std.text.join(t.run, "\n  ")}\n") }
+    if !t.file.is_empty() { result.push("File: ${t.file}\n") }
+    output(result)?
+}
+
+priv fn pad(text: str, width: u64) -> str {
+    if text.len() >= width { return "$text  " }
+    "$text${std.text.repeat(" ", width - text.len() + 2)}"
+}
+
+priv fn list_tasks(b: Book, args: Vec<str>, cwd: str) needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let tags: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        match args[i] {
+            "ls" | "list" | "--name-only" | "--json" | "--global" | "--local" | "--no-global" |
+            "-g" | "-l" | "--include-global" | "--hidden" | "--no-header" | "--no-headers" |
+            "-x" | "--extended" => {}
+            "--tag" => tags.push(option_value(args, mut i)?)
+            _ => fail unsupported("tasks ${args[i]}")
+        }
+        i += 1
+    }
+    let json = args.contains("--json")
+    let extended = args.contains("--extended") || args.contains("-x")
+    let names_only = args.contains("--name-only")
+    if names_only && (extended || json) { fail invalid("--name-only conflicts with --json and --extended") }
+    let names: Vec<str> = []
+    let width: u64 = 0
+    let alias_width: u64 = 0
+    let path_width: u64 = 0
+    for t in b.tasks.values_view() {
+        if t.hidden && !args.contains("--hidden") { continue }
+        let matched = tags.is_empty()
+        for tag in tags { if t.tags.contains(tag) { matched = true } }
+        if !matched { continue }
+        width = std.num.max(width, t.name.len())
+        if extended {
+            alias_width = std.num.max(alias_width, std.text.join(t.aliases, ", ").len())
+            path_width = std.num.max(path_width, std.path.relative(cwd, t.source).len())
+        }
+        names.push(t.name.clone())
+    }
+    names.sort()
+    if names_only {
+        if !names.is_empty() { output("${std.text.join(names, "\n")}\n")? }
+        return
+    }
+    let rows: Vec<TaskInfo> = []
+    let text: str = ""
+    for name in names {
+        let .Some(t) = b.tasks.get_view(name) else { continue }
+        if json {
+            rows.push(info(t, cwd))
+        } else {
+            let line = pad(name, width)
+            if extended {
+                line.push(pad(std.text.join(t.aliases, ", "), alias_width))
+                line.push(pad(std.path.relative(cwd, t.source), path_width))
+            }
+            line.push(t.description)
+            text.push(std.text.trim_end(line))
+            text.push("\n")
+        }
+    }
+    if json {
+        output(std.json.encode_pretty(rows))?
+        output("\n")?
+    } else { output(text)? }
+}
+
+@derive(std.Json)
+priv struct SourceInfo {
+    path: str,
+    tools: Vec<str>,
+    override: bool = false,
+}
+
+priv fn show_sources(p: Project, args: Vec<str>) needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    for arg in args {
+        if arg != "ls" && arg != "list" && arg != "--json" && arg != "--no-header" {
+            fail unsupported("config $arg")
+        }
+    }
+    let rows: Vec<SourceInfo> = []
+    for f in p.files {
+        let names: Vec<str> = []
+        if f.doc.get_table("tools") is .Some(tool_table) {
+            if tool_table is .Table(entries) {
+                for entry in entries { names.push(entry.key.clone()) }
+            }
+        }
+        rows.push(SourceInfo { path: f.source.clone(), tools: names })
+    }
+    rows.reverse()
+    if args.contains("--json") {
+        output(std.json.encode_pretty(rows))?
+        output("\n")?
+    } else {
+        for row in rows {
+            let names = if row.tools.is_empty() { "(none)" } else { std.text.join(row.tools, ", ") }
+            output("${row.path}  $names\n")?
+        }
+    }
+}

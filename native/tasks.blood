@@ -1,0 +1,209 @@
+namespace mbl
+
+priv struct Task {
+    name: str,
+    root: str,
+    source: str,
+    global: bool,
+    spec: toml.Value,
+    file: str = "",
+    description: str = "",
+    aliases: Vec<str> = [],
+    depends: Vec<str> = [],
+    post: Vec<str> = [],
+    wait_for: Vec<str> = [],
+    run: Vec<str> = [],
+    sources: Vec<str> = [],
+    outputs: Vec<str> = [],
+    tags: Vec<str> = [],
+    hidden: bool = false,
+    usage: str = "",
+    blocked: str = "",
+}
+
+priv struct Book {
+    tasks: std.SecureMap<str, Task>,
+    aliases: std.SecureMap<str, str>,
+}
+
+priv fn as_list(value: toml.Value, label: str) -> Vec<str> fails { Problem } {
+    if value is .Str(s) { return [s.clone()] }
+    let .Array(items) = value else { fail unsupported("$label must be a string or an array of strings") }
+    let result: Vec<str> = []
+    for item in items {
+        let .Str(s) = item else { fail unsupported("structured $label entry") }
+        result.push(s.clone())
+    }
+    result
+}
+
+priv fn field_list(doc: toml.Value, field: str) -> Vec<str> fails { Problem } {
+    let .Some(value) = doc.get(field) else { return [] }
+    as_list(value, field)?
+}
+
+priv fn task_spec(name: str, raw: toml.Value, root: str, source: str, global: bool) -> Task fails { Problem } {
+    if name.is_empty() || name.contains("\n") { fail invalid("invalid task name in $source") }
+    let t = Task { name: name.clone(), source: source.clone(), root: root.clone(), global, spec: raw.clone() }
+    if raw is .Table(entries) {
+        t.description = raw.get_str("description") ?? ""
+        t.hidden = raw.get_bool("hide") ?? false
+        t.aliases = field_list(raw, "alias")?
+        t.tags = field_list(raw, "tags")?
+        t.depends = field_list(raw, "depends")?
+        t.post = field_list(raw, "depends_post")?
+        t.wait_for = field_list(raw, "wait_for")?
+        t.sources = field_list(raw, "sources")?
+        t.outputs = field_list(raw, "outputs")?
+        t.run = field_list(raw, "run")?
+        t.usage = raw.get_str("usage") ?? ""
+        if raw.get_str("file") is .Some(path) {
+            t.file = std.path.join(root, path)
+        }
+        for e in entries {
+            match e.key {
+                "description" | "hide" | "alias" | "tags" | "depends" | "depends_post" |
+                "wait_for" | "sources" | "outputs" | "run" | "dir" | "env" | "file" |
+                "quiet" | "silent" | "raw" | "interactive" | "shell" | "tools" |
+                "usage" | "raw_args" | "timeout" => {}
+                _ => t.blocked = "task $name uses ${e.key}"
+            }
+        }
+    } else {
+        t.run = as_list(raw, "run")?
+    }
+    t
+}
+
+priv fn insert_tasks(mut b: Book, entries: Vec<toml.Entry>, root: str, source: str, global: bool) fails { Problem } {
+    for e in entries {
+        let task = task_spec(e.key, e.value, root, source, global)?
+        b.tasks.insert(e.key.clone(), task)
+    }
+}
+
+priv fn file_name(name: str) -> str {
+    let extensions: Vec<str> = ["bash", "bat", "cjs", "cmd", "com", "exe", "fish", "js", "ksh", "lua",
+        "mjs", "mts", "nu", "php", "pl", "ps1", "py", "rb", "sh", "ts", "vbs", "zsh"]
+    let pair = std.text.rsplit_once(name, ".") ?? return name.clone()
+    if !pair.before.is_empty() && extensions.contains(std.text.ascii_lower_str(pair.after)) {
+        return pair.before
+    }
+    name.clone()
+}
+
+priv fn script_task(name: str, path: str, root: str, global: bool) -> Task needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let headers: str = ""
+    let usage: str = ""
+    for line in text_file(path)?.lines() {
+        let trimmed = line.trim()
+        for mark in ["#", "//", "::"] {
+            if !trimmed.starts_with(mark) { continue }
+            let body = trimmed[mark.len()..].trim()
+            if body.starts_with("MISE ") || body.starts_with("[MISE] ") {
+                let off: u64 = if body.starts_with("[") { 7 } else { 5 }
+                headers.push(body[off..])
+                headers.push("\n")
+            }
+            if body.starts_with("USAGE ") {
+                usage.push(body[6..])
+                usage.push("\n")
+            }
+            break
+        }
+    }
+    let t = task_spec(name, parsed(headers, path)?, root, path, global)?
+    t.file = path.clone()
+    t.usage = usage
+    t.hidden = t.hidden || (std.sys.Fs.stat(path)?.mode & 73) == 0
+    t
+}
+
+priv fn files_at(mut b: Book, path: str, prefix: str, root: str, global: bool, depth: u64) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if depth > 64 { fail invalid("task directories nested too deeply under $root") }
+    for entry in std.sys.Fs.list(path)? {
+        if entry.hidden || entry.name.starts_with(".") { continue }
+        let child = std.path.join(path, entry.name)
+        let leaf = entry.name.replace(":", "_")
+        if entry.kind is .Dir {
+            files_at(mut b, child, "$prefix$leaf:", root, global, depth + 1)?
+        } else if entry.kind is .File {
+            let short = file_name(leaf)
+            let name = if short == "_default" && !prefix.is_empty() {
+                std.text.strip_suffix(prefix, ":") ?? ""
+            } else { "$prefix$short" }
+            let t = script_task(name, child, root, global)?
+            b.tasks.insert(name.clone(), t)
+        }
+    }
+}
+
+priv fn include_tasks(mut b: Book, root: str, entry: str, global: bool) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if entry.contains("://") || entry.contains("*") { fail unsupported("task include $entry") }
+    let path = std.path.join(root, entry)
+    if !std.sys.Fs.exists(path)? { return }
+    let stat = std.sys.Fs.stat(path)?
+    if stat.kind is .Dir {
+        files_at(mut b, path, "", root, global, 0)?
+    } else if stat.kind is .File && path.ends_with(".toml") {
+        let doc = parsed(text_file(path)?, path)?
+        let data = doc.get_table("tasks") ?? doc.clone()
+        if data is .Table(entries) { insert_tasks(mut b, entries, root, path, global)? }
+    } else { fail unsupported("include file $path") }
+}
+
+priv fn tasks_at(mut b: Book, p: Project, root: str, global: bool) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let includes: Vec<str> = if global { [std.path.join(p.config_dir, "tasks")] } else {
+        ["mise-tasks", ".mise-tasks", ".mise/tasks", ".config/mise/tasks", "mise/tasks"]
+    }
+    for f in p.files {
+        if f.global != global || (!global && f.root != root) { continue }
+        if f.doc.get_table("task_config") is .Some(cfg) {
+            if cfg.get("includes").is_some() {
+                includes = field_list(cfg, "includes")?
+            }
+            if cfg.get("excludes").is_some() { fail unsupported("task_config.excludes") }
+        }
+    }
+    for path in includes { include_tasks(mut b, root, path, global)? }
+    for f in p.files {
+        if f.global != global || (!global && f.root != root) { continue }
+        if f.doc.get("tasks") is .Some(tasks) {
+            let .Table(entries) = tasks else { fail invalid("expected a tasks table in ${f.source}") }
+            insert_tasks(mut b, entries, f.root, f.source, global)?
+        }
+    }
+}
+
+priv fn task_book(p: Project, cli: Cli) -> Book needs { std.sys.Fs, std.sys.Random } fails { Problem, std.sys.IoError } {
+    let b = Book { tasks: std.SecureMap.new()?, aliases: std.SecureMap.new()? }
+    if !cli.local_only && !(cli.verb == "tasks" && (cli.rest.contains("-l") || cli.rest.contains("--local") || cli.rest.contains("--no-global"))) {
+        tasks_at(mut b, p, p.config_dir, true)?
+    }
+    for root in p.roots { tasks_at(mut b, p, root, false)? }
+    for t in b.tasks.values_view() {
+        for alias in t.aliases { b.aliases.insert(alias.clone(), t.name.clone()) }
+        if !t.file.is_empty() {
+            let leaf = std.path.file_name(t.file) ?? ""
+            if leaf != file_name(leaf) {
+                let full = std.text.strip_suffix(t.name, file_name(leaf)) ?? continue
+                b.aliases.insert("$full$leaf", t.name.clone())
+            }
+        }
+    }
+    b
+}
+
+priv fn canonical_name(b: Book, name: str) -> str {
+    if b.tasks.contains(name) { return name.clone() }
+    b.aliases.get_cloned(name) ?? name.clone()
+}
+
+test "short and long task definitions" {
+    let doc = parsed("alias = ['b']\nrun = ['one', 'two']\ndepends = 'fetch'", "test")?
+    let t = task_spec("build", doc, "/p", "/p/mise.toml", false)?
+    assert t.aliases == ["b"] && t.run == ["one", "two"] && t.depends == ["fetch"]
+    assert file_name("lint.sh") == "lint"
+    assert file_name("test.unit") == "test.unit"
+    assert task_spec("a", .Str("true"), "/", "/mise.toml", false)?.run == ["true"]
+}

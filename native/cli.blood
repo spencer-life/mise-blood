@@ -1,0 +1,118 @@
+namespace mbl
+
+priv const HELP: str = """
+mise-blood — task runner and environment manager
+Usage: mise-blood [-C DIR] [-E ENV] <command> [arguments]
+
+  tasks [ls] [--name-only | --json]      List available tasks
+  tasks info NAME [--json]               Inspect a task
+  tasks deps [NAME] [--dot]              Show dependencies
+  tasks validate                          Check tasks without running them
+  run [-qnf] [-j N] TASK [-- ARGS]       Run tasks and their dependencies
+  env [--json]                            Print the configured environment
+  exec [TOOL@VERSION ...] -- CMD [ARGS]  Run inside that environment
+  current | ls | bin-paths | which | where
+                                         Inspect installed tools
+  config ls [--json]                      List configuration sources
+
+Use MISE_TRUSTED_CONFIG_PATHS to authorize reviewed project directories.
+"""
+
+priv struct Cli {
+    verb: str = "",
+    dir: str = ".",
+    profile: str = "",
+    rest: Vec<str> = [],
+    quiet: bool = false,
+    silent: bool = false,
+    global_only: bool = false,
+    local_only: bool = false,
+    jobs: u64 = 4,
+    force: bool = false,
+    dry: bool = false,
+    skip_deps: bool = false,
+    skip_tools: bool = false,
+    keep_going: bool = false,
+    output_mode: str = "",
+    task_dir: str = "",
+    tools: Vec<str> = [],
+}
+
+priv fn option_value(a: Vec<str>, mut i: u64) -> str fails { Problem } {
+    if i + 1 >= a.len() {
+        fail invalid("missing value for ${a[i]}")
+    }
+    i += 1
+    a[i].clone()
+}
+
+priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
+    let c = Cli {}
+    c.profile = std.sys.Env.var("MISE_ENV") ?? ""
+    c.quiet = (std.sys.Env.var("MISE_QUIET") ?? "") == "1"
+    if std.sys.Env.var("MISE_JOBS") is .Some(n) {
+        c.jobs = numeric(n)?
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        let s = a[i]
+        if s == "--" {
+            if c.verb.is_empty() { c.verb = "run" }
+            i += 1
+            break
+        }
+        match s {
+            "-C" | "--cd" => c.dir = option_value(a, mut i)?
+            "-E" | "--env" => c.profile = option_value(a, mut i)?
+            "-q" | "--quiet" => c.quiet = true
+            "-s" | "--silent" => c.silent = true
+            "-j" | "--jobs" => c.jobs = numeric(option_value(a, mut i)?)?
+            "-h" | "--help" | "help" => c.verb = "help"
+            "-V" | "-v" | "--version" | "version" => c.verb = "version"
+            "--no-color" | "--offline" | "--no-config-warnings" => {}
+            "-g" | "--global" if c.verb.is_empty() => c.global_only = true
+            "-l" | "--local" if c.verb.is_empty() => c.local_only = true
+            "-n" | "--dry-run" if c.verb == "run" => c.dry = true
+            "-f" | "--force" if c.verb == "run" => c.force = true
+            "-c" | "--continue-on-error" if c.verb == "run" => c.keep_going = true
+            "--skip-deps" if c.verb == "run" => c.skip_deps = true
+            "--skip-tools" if c.verb == "run" => c.skip_tools = true
+            "-o" | "--output" if c.verb == "run" => c.output_mode = option_value(a, mut i)?
+            "-d" | "--dir" if c.verb == "run" => c.task_dir = option_value(a, mut i)?
+            "-t" | "--tool" if c.verb == "run" => c.tools.push(option_value(a, mut i)?)
+            _ => {
+                if !c.verb.is_empty() {
+                    if s.starts_with("-") && c.verb == "run" { fail unsupported(s) }
+                    break
+                }
+                c.verb = match s {
+                    "r" => "run"
+                    "x" => "exec"
+                    "e" => "env"
+                    "task" => "tasks"
+                    "cfg" | "toml" => "config"
+                    _ => s.clone()
+                }
+                if c.verb != "run" {
+                    i += 1
+                    break
+                }
+            }
+        }
+        i += 1
+    }
+    c.rest = a.slice(i, a.len())
+    if c.verb.is_empty() || c.rest.contains("--help") && c.verb != "run" && c.verb != "exec" {
+        c.verb = "help"
+    }
+    if c.jobs == 0 { c.jobs = 1 }
+    c
+}
+
+test "run options end at the task name" {
+    provide { std.sys.Env.Test } {
+        let c = options(["-C", "here", "r", "-q", "-j", "3", "echo", "-h", "--quiet"])?
+        assert c.dir == "here" && c.jobs == 3 && c.quiet
+        assert c.rest == ["echo", "-h", "--quiet"]
+    }
+}

@@ -1,0 +1,150 @@
+namespace mbl
+
+/// Each file retains its own root. Running with -C changes the invocation
+/// directory, not the meaning of paths in a parent configuration.
+priv struct Layer {
+    source: str,
+    root: str,
+    global: bool,
+    doc: toml.Value,
+    asdf: str = "",
+}
+
+priv struct Project {
+    cwd: str,
+    roots: Vec<str> = [],
+    files: Vec<Layer> = [],
+    trusted: Vec<str> = [],
+    config_dir: str,
+}
+
+priv fn below(path: str, root: str) -> bool {
+    !root.is_empty() && (root == "/" || path == root || path.starts_with("$root/"))
+}
+
+priv fn authorized(p: Project, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let resolved = std.path.resolve(path)?
+    for root in p.trusted {
+        if below(resolved, root) { return true }
+    }
+    false
+}
+
+priv fn require_trust(p: Project, file: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if !authorized(p, file)? {
+        fail invalid("untrusted configuration $file. After review, set MISE_TRUSTED_CONFIG_PATHS to its directory")
+    }
+}
+
+priv fn add_source(mut p: Project, path: str, root: str, global: bool, asdf: bool) needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    if !std.sys.Fs.exists(path)? { return }
+    for prev in p.files {
+        if prev.source == path { return }
+    }
+    if !(std.sys.Fs.stat(path)?.kind is .File) { return }
+    let text = text_file(path)?
+    let doc: toml.Value = if asdf { .Table([]) } else { parsed(text, path)? }
+    p.files.push(Layer {
+        source: path.clone(), root: root.clone(), global, doc,
+        asdf: if asdf { text } else { "" }
+    })
+}
+
+priv fn add_conf_dir(mut p: Project, dir: str, root: str, global: bool) needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    if !std.sys.Fs.exists(dir)? { return }
+    if !(std.sys.Fs.stat(dir)?.kind is .Dir) { return }
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(dir)? {
+        if entry.name.ends_with(".toml") && !entry.hidden { names.push(entry.name.clone()) }
+    }
+    names.sort()
+    for name in names { add_source(mut p, std.path.join(dir, name), root, global, false)? }
+}
+
+priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
+    let cwd = std.path.resolve(cli.dir)?
+    if !(std.sys.Fs.stat(cwd)?.kind is .Dir) { fail invalid("invalid directory: $cwd") }
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let xdg = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config"
+    let config_dir = std.sys.Env.var_non_empty("MISE_CONFIG_DIR") ?? "$xdg/mise"
+    let config_dir_abs = std.path.resolve(config_dir)?
+    let p = Project { cwd: cwd.clone(), config_dir: config_dir_abs.clone() }
+    let global = cli.global_only || (cli.verb == "tasks" && (cli.rest.contains("--global") || cli.rest.contains("-g")))
+    let local = cli.local_only || (cli.verb == "tasks" && (cli.rest.contains("--local") || cli.rest.contains("-l") || cli.rest.contains("--no-global")))
+    if global && local { fail invalid("select only one configuration scope") }
+    let trusted = std.sys.Env.var_non_empty("MISE_TRUSTED_CONFIG_PATHS") ?? ""
+    for value in trusted.split(":") {
+        if value.is_empty() { continue }
+        let path = if value.starts_with("~/") { "$home/${value[2..]}" } else { value.clone() }
+        if !path.starts_with("/") { fail invalid("trust paths must be absolute") }
+        p.trusted.push(std.path.resolve(path)?)
+    }
+    let profiles = cli.profile.split(",")
+    for name in profiles {
+        if name.contains("/") || name == ".." { fail invalid("invalid environment name") }
+    }
+    if !local {
+        let sys_dir = std.sys.Env.var_non_empty("MISE_SYSTEM_CONFIG_DIR") ?? "/etc/mise"
+        let sys_path = std.sys.Env.var_non_empty("MISE_SYSTEM_CONFIG_FILE") ?? "$sys_dir/config.toml"
+        let user_path = std.sys.Env.var_non_empty("MISE_GLOBAL_CONFIG_FILE") ?? "$config_dir_abs/config.toml"
+        let user_root = std.sys.Env.var_non_empty("MISE_GLOBAL_CONFIG_ROOT") ?? home.clone()
+        add_source(mut p, std.path.resolve(sys_path)?, sys_dir, true, false)?
+        add_source(mut p, std.path.resolve(user_path)?, user_root, true, false)?
+        add_conf_dir(mut p, "$config_dir_abs/conf.d", user_root, true)?
+        add_source(mut p, "$config_dir_abs/config.local.toml", user_root, true, false)?
+        for profile in profiles {
+            if !profile.is_empty() {
+                add_source(mut p, "$config_dir_abs/config.$profile.toml", user_root, true, false)?
+                add_source(mut p, "$config_dir_abs/config.$profile.local.toml", user_root, true, false)?
+            }
+        }
+    }
+    if !global {
+        let ceiling = (std.sys.Env.var("MISE_CEILING_PATHS") ?? "").split(":")
+        let dir = cwd.clone()
+        while !ceiling.contains(dir) {
+            p.roots.push(dir.clone())
+            let parent = std.path.parent(dir) ?? ""
+            if parent == dir || parent.is_empty() { break }
+            dir = parent
+        }
+        p.roots.reverse()
+        let custom = std.sys.Env.var_non_empty("MISE_OVERRIDE_CONFIG_FILENAMES")
+        for root in p.roots.clone() {
+            let versions = std.sys.Env.var_non_empty("MISE_OVERRIDE_TOOL_VERSIONS_FILENAMES") ?? ".tool-versions"
+            for file in versions.split(":") {
+                if !file.is_empty() { add_source(mut p, std.path.join(root, file), root, false, true)? }
+            }
+            if custom is .Some(names) {
+                for name in names.split(":") {
+                    if !name.is_empty() { add_source(mut p, std.path.join(root, name), root, false, false)? }
+                }
+                continue
+            }
+            let bases = [".config/mise/config", ".config/mise", ".mise/config", "mise/config", ".mise", "mise"]
+            for base in bases { add_source(mut p, std.path.join(root, "$base.toml"), root, false, false)? }
+            for base in [".config/mise", ".mise", "mise"] {
+                add_conf_dir(mut p, std.path.join(root, "$base/conf.d"), root, false)?
+            }
+            for base in bases { add_source(mut p, std.path.join(root, "$base.local.toml"), root, false, false)? }
+            for profile in profiles {
+                if profile.is_empty() { continue }
+                for base in bases {
+                    add_source(mut p, std.path.join(root, "$base.$profile.toml"), root, false, false)?
+                    add_source(mut p, std.path.join(root, "$base.$profile.local.toml"), root, false, false)?
+                }
+            }
+        }
+        if std.sys.Env.var_non_empty("MISE_CONFIG_FILE") is .Some(file) {
+            let abs = std.path.resolve(std.path.join(cwd, file))?
+            add_source(mut p, abs, std.path.parent(abs) ?? cwd.clone(), false, false)?
+        }
+    }
+    p
+}
+
+test "trust respects directory boundaries" {
+    assert below("/p/root/tasks/build", "/p/root")
+    assert !below("/p/root-other/run", "/p/root")
+    assert !below("/p/root", "")
+}

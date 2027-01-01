@@ -1,0 +1,79 @@
+namespace mbl
+
+pub struct Problem {
+    pub message: str,
+    pub unsupported: bool = false,
+}
+
+priv fn invalid(message: str) -> Problem {
+    Problem { message: message.clone() }
+}
+
+priv fn unsupported(feature: str) -> Problem {
+    Problem { message: "requires upstream mise: $feature", unsupported: true }
+}
+
+priv fn output(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(s)?
+}
+
+priv fn text_file(path: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    std.sys.Fs.read_text(path) catch {
+        std.Malformed { .. } => fail invalid("invalid UTF-8 in $path")
+        std.sys.IoError { kind, .. } => fail std.sys.IoError { kind, path: path.clone() }
+    }
+}
+
+priv fn parsed(text: str, source: str) -> toml.Value fails { Problem } {
+    toml.parse(text) catch {
+        toml.Error { line, col, .. } => fail invalid("$source:$line:$col: invalid TOML")
+    }
+}
+
+priv fn numeric(s: str) -> u64 fails { Problem } {
+    std.num.parse_u64(s) catch {
+        std.Malformed { .. } => fail invalid("expected a positive number")
+        std.Overflow { .. } => fail invalid("number out of range")
+    }
+}
+
+priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random } fails { Problem, std.sys.IoError } {
+    let cli = options(args)?
+    if cli.verb == "version" {
+        output("mise-blood 0.1.0 (mise 2026.12.19 compatibility target)\n")?
+        return 0
+    }
+    if cli.verb == "help" {
+        output(HELP)?
+        return 0
+    }
+    let p = discover(cli)?
+    if cli.verb == "config" {
+        show_sources(p, cli.rest)?
+        return 0
+    }
+    let b = task_book(p, cli)?
+    if cli.verb != "tasks" { fail unsupported(cli.verb) }
+    if (cli.rest.get_cloned(0) ?? "") == "info" {
+        print_info(b, cli.rest, p.cwd)?
+    } else {
+        list_tasks(b, cli.rest, p.cwd)?
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        dispatch(std.os.args()) catch {
+            Problem { message, .. } => {
+                std.sys.Stdio.eprintln("mise-blood: $message")
+                1
+            }
+            std.sys.IoError { kind: .BrokenPipe, .. } => 0
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("mise-blood: I/O error: $path")
+                1
+            }
+        }
+    }
+}
