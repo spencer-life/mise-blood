@@ -3,7 +3,7 @@ namespace mbl.tools
 // Tool management is limited to configurations that require no backend
 // hooks, plugins, package graphs or additional lockfile writes.
 priv fn local_config(doc: toml.Value, retiring: bool = false, locked: bool = false) -> bool {
-    for key in ["plugins", "hooks", "alias", "packages", "skills", "bootstrap", "flake"] {
+    for key in ["plugins", "hooks", "alias", "tool_alias", "packages", "skills", "bootstrap", "flake"] {
         if locked && (key == "bootstrap" || key == "skills") { continue }
         if doc.get(key).is_some() { return false }
     }

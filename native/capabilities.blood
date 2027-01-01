@@ -49,6 +49,7 @@ priv fn command_name(word: str) -> str {
         "v" => "version"
         "rm" | "remove" => "unuse"
         "u" => "use"
+        "alias" | "aliases" => "tool-alias"
         "skill" => "skills"
         "up" => "upgrade"
         "x" => "exec"
@@ -123,6 +124,8 @@ priv fn capabilities(command: str = "") -> Capabilities {
             example("where TOOL"),
             example("current TOOL"),
             example("tool-stub FILE", ["execute"]),
+            example("tool-alias ls"),
+            example("tool-alias get node lts"),
             example("test-tool TOOL", ["execute"]),
             example("registry --json"),
             example("plugins ls"),
