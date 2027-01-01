@@ -49,6 +49,20 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
     if (args.get_cloned(0) ?? "") == "--_shim" { return run_shim(args)? }
     if (args.get_cloned(0) ?? "") == "--complete-line" { return complete_line(args)? }
     let cli = options(args) catch { problem => return doctor_option_error(args, move problem)? }
+    // Keep prefix policy flags scoped to this invocation. The parser never
+    // scans a child argument vector for installation or confirmation flags.
+    let flags = std.sys.EnvPatch.new()
+    if cli.locked { flags = std.sys.EnvPatch.set(move flags, "MISE_LOCKED", "1") ?? fail invalid("locked mode") }
+    if cli.no_hooks { flags = std.sys.EnvPatch.set(move flags, "MISE_NO_HOOKS", "1") ?? fail invalid("no hooks") }
+    if cli.verb == "en" || cli.verb == "exec" { prepare_shell_command(mut cli)? }
+    if flags.is_empty() { return dispatch_cli(move cli, inherited)? }
+    provide { std.sys.Env.Overlay(move flags) } {
+        dispatch_cli(move cli, inherited)?
+    }
+}
+
+priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random,
+    std.sys.Process, std.sys.ProcSys, ExecDir, mbl.tools.Publish, std.sys.Signals, std.os.EpollSys, std.os.Libc, std.sys.Clock } fails { Problem, std.sys.IoError } {
     if cli.verb == "version" { return show_version(cli.rest)? }
     if cli.verb == "capabilities" { print_capabilities(cli.rest)?; return 0 }
     if cli.verb == "dirs" { print_dirs(cli.rest)?; return 0 }

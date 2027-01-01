@@ -8,6 +8,9 @@ priv struct Cli {
     explicit_profile: bool = false,
     rest: Vec<str> = [],
     quiet: bool = false,
+    yes: bool = false,
+    locked: bool = false,
+    no_hooks: bool = false,
     verbose: bool = false,
     offline: bool = false,
     timeout: Option<str> = .None,
@@ -90,6 +93,7 @@ priv fn task_settings(mut cli: Cli, p: Project)
 priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
     let c = Cli {}
     let profiles: Vec<str> = []
+    c.yes = flag_env("MISE_YES")?
     c.no_env = flag_env("MISE_NO_ENV")?
     c.no_config = flag_env("MISE_NO_CONFIG")?
     // These two flags affect discovery even after a task name. Only the
@@ -121,6 +125,12 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
         }
         match s {
             "-C" | "--cd" => c.dir = option_value(a, mut i)?
+            _ if s.starts_with("--cd=") => c.dir = s[5..].clone()
+            _ if s.starts_with("-C=") => c.dir = s[3..].clone()
+            _ if s.starts_with("-C") => c.dir = s[2..].clone()
+            "-y" | "--yes" => c.yes = true
+            "--locked" => c.locked = true
+            "--no-hooks" => c.no_hooks = true
             "-E" | "--env" | "-P" | "--profile" => profiles.push(option_value(a, mut i)?)
             _ if s.starts_with("--env=") => profiles.push(s[6..].clone())
             _ if s.starts_with("--profile=") => profiles.push(s[10..].clone())
@@ -192,6 +202,8 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
                     "task" | "t" => "tasks"
                     "env-vars" | "ev" => "set"
                     "v" => "version"
+                    "rm" | "remove" => "unuse"
+                    "u" => "use"
                     "cfg" | "toml" => "config"
                     _ => s.clone()
                 }
@@ -207,6 +219,7 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
         }
         i += 1
     }
+    if c.dir.is_empty() { fail invalid("expected a directory") }
     let selected: Vec<str> = []
     for flags in profiles {
         for name in flags.split(",") { if !name.is_empty() { selected.push(name.clone()) } }
@@ -271,6 +284,8 @@ priv fn reserved(verb: str) -> bool {
         "shell" | "sh" | "shell-alias" | "skills" | "skill" | "sponsors" | "ssh" | "status" |
         "sync" | "test-tool" | "token" | "tool-alias" | "tool-stub" | "trust" | "untrust" |
         "uninstall" | "unset" | "unuse" | "upgrade" | "use" | "vars" | "watch" | "hook-env" |
+        "global" | "local" | "l" | "direnv" | "asdf" | "github" | "usage" |
+        "__tool-update" | "__publish-system-install" | "w" | "alias" | "aliases" |
         "hook-not-found" | "exec-remote" | "cache-clear" => true
         _ => verb.starts_with("-")
     }

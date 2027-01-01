@@ -20,7 +20,7 @@ Tools
 Projects and shells
   trust, untrust                  Review or change directory approvals
   config, settings, fmt           Read or edit project configuration
-  env, exec                       Build an environment or run a program in it
+  en, env, exec                   Build an environment or run a program in it
   vars, set, unset                Read variables and edit the local environment
   activate, hook-env, deactivate  Refresh a Bash or Zsh environment
   shell, sh                      Select installed tools for this session
@@ -39,6 +39,9 @@ Options
   -E PROFILE    Layer an environment profile (repeatable)
   --offline     Disable downloads
   --no-config   Skip configuration discovery
+  --no-hooks    Disable project hooks for this invocation
+  --locked      Require lockfile bindings for installs
+  -y, --yes     Confirm requests that accept noninteractive approval
   -V, --version Print the version
   -h, --help    Show help
 
@@ -119,7 +122,7 @@ link TOOL@VERSION PATH
 Register a trusted directory in an unused local slot. Set MISEBLOOD_DATA_DIR
 and MISEBLOOD_CACHE_DIR explicitly. Existing installations are never replaced.
 """
-        "use" => """
+        "use" | "u" => """
 use [OPTIONS] TOOL[@VERSION] ...
 Select stable core versions in the local mise.toml. Supported missing releases
 can be installed. Bare names prefer the newest installed version.
@@ -132,7 +135,7 @@ can be installed. Bare names prefer the newest installed version.
 
 Example: miseblood use --pin node@26
 """
-        "unuse" => """
+        "unuse" | "rm" | "remove" => """
 unuse [--global|-g] --no-prune TOOL ...
 Remove selections from the project or your approved global config.toml.
 Installed files are preserved.
@@ -196,6 +199,12 @@ env [--json | --dotenv | --paths | --shell bash|sh|zsh]
 Print project environment changes. Output can contain sensitive values.
 Example: miseblood -E test env --json
 """
+        "en" => """
+en [-s SHELL] [DIR]
+Open a shell with the selected directory's tools and environment.
+Use --shell 'bash --norc' or --shell 'zsh -f' to skip startup files.
+The environment stays fixed when you change directories in this shell.
+"""
         "exec" | "x" => """
 exec [TOOL@VERSION ...] -- COMMAND [ARGS ...]
 Replace the CLI with a program in the project environment. Arguments after
@@ -204,6 +213,9 @@ Replace the CLI with a program in the project environment. Arguments after
 Examples:
   miseblood exec -- python -V
   miseblood exec node@26 -- node --version
+  miseblood exec -c 'printf "%s" "hello"'
+
+Use -c or --command to run a script through the login shell.
 """
         "shell" | "sh" => """
 shell TOOL@VERSION [TOOL@VERSION ...]

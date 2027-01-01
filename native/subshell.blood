@@ -1,0 +1,45 @@
+namespace mbl
+
+// Convert both forms to the normal exec path before project discovery.
+// Only the explicit -c form interprets its value as shell source.
+priv fn prepare_shell_command(mut cli: Cli) needs { std.sys.Env } fails { Problem } {
+    let shell = std.sys.Env.var_non_empty("SHELL") ?? "/bin/sh"
+    let i: u64 = 0
+    if cli.verb == "exec" {
+        while i < cli.rest.len() {
+            let arg = cli.rest[i]
+            if arg == "--" { return }
+            let start = i
+            if arg == "-c" || arg == "--command" || arg.starts_with("--command=") {
+                let script = if arg.starts_with("--command=") { arg[10..].clone() } else { option_value(cli.rest, mut i)? }
+                if i + 1 != cli.rest.len() { fail invalid("expected one shell command or -- and an argument list") }
+                let argv = cli.rest.slice(0, start)
+                argv.push("--")
+                argv.push(shell)
+                argv.push("-c")
+                argv.push(script)
+                cli.rest = move argv
+                return
+            }
+            i += 1
+        }
+        return
+    }
+    let explicit: Option<str> = .None
+    let target: Option<str> = .None
+    while i < cli.rest.len() {
+        let arg = cli.rest[i]
+        if (arg == "-s" || arg == "--shell" || arg.starts_with("--shell=")) && explicit.is_none() {
+            explicit = .Some(if arg.starts_with("--shell=") { arg[8..].clone() } else { option_value(cli.rest, mut i)? })
+        } else if !arg.starts_with("-") && !arg.is_empty() && target.is_none() {
+            target = .Some(arg.clone())
+        } else { fail invalid("expected en [-s SHELL] [DIR]") }
+        i += 1
+    }
+    if target is .Some(dir) { cli.dir = std.path.join(cli.dir, dir) }
+    let words = split_words(explicit ?? shell)?
+    if words.is_empty() || words[0].is_empty() || words[0].starts_with("-") { fail invalid("expected a shell program") }
+    cli.verb = "exec"
+    cli.rest = ["--"]
+    for word in words { cli.rest.push(word.clone()) }
+}

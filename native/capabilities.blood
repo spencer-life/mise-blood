@@ -44,6 +44,8 @@ priv fn command_name(word: str) -> str {
         "task" | "t" => "tasks"
         "ev" | "env-vars" => "set"
         "v" => "version"
+        "rm" | "remove" => "unuse"
+        "u" => "use"
         "up" => "upgrade"
         "x" => "exec"
         _ => word.clone()
@@ -87,6 +89,8 @@ priv fn capabilities(command: str = "") -> Capabilities {
             example("run --dry-run --json TASK"),
             example("run TASK", ["execute", "write_state"]),
             example("exec -- PROGRAM", ["execute"]),
+            example("exec -c SCRIPT", ["execute"]),
+            example("en DIR", ["execute"]),
             example("ls --current --json"),
             example("tool TOOL --json"),
             example("which PROGRAM"),

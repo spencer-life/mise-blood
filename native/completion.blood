@@ -4,13 +4,13 @@ namespace mbl
 // versions, command execution, environment expansion or argument completers.
 priv const COMPLETE_COMMANDS: str = """
 activate backends backend backend-list b bin-paths capabilities complete completion completions config cfg toml
-current deactivate dirs doctor dr env e exec x fmt help hook-env install i latest link ln
+current deactivate dirs doctor dr en env e exec x fmt help hook-env install i latest link ln
 list ls list-all list-remote ls-remote outdated registry reshim run r search set ev env-vars settings shell sh status tasks task t
-tool trust untrust uninstall upgrade up unuse unset use vars version v where which plugins p plugin plugin-list
+tool trust untrust uninstall upgrade up unuse rm remove unset use u vars version v where which plugins p plugin plugin-list
 """
 
 priv const COMPLETE_GLOBALS: str = """
--C --cd -E --env -P --profile -j --jobs -g --global -l --local --no-config --no-env
+-C --cd -E --env -P --profile -j --jobs -g --global -l --local --no-config --no-env --no-hooks --locked -y --yes
 --offline --no-color --quiet -q --verbose -v --silent -S --help -h --version -V
 """
 
@@ -50,7 +50,8 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         "hook-env" => "--shell -s --shell-pid --reason --force -f --quiet -q"
         "complete" | "completion" | "completions" => "--no-config"
         "env" => "--json --paths --dotenv --shell -s"
-        "exec" => "--"
+        "exec" => "-c --command --"
+        "en" => "-s --shell"
         "ls" | "list" => "--json -J --current -c --installed -i --missing -m --backend -b --prefix --no-header --offline --global -g --local -l --no-global --project"
         "which" => "--tool -t --version --plugin --complete"
         "tool" => "--json -J --backend --installed --active --requested --config-source --description --url --tool-options"

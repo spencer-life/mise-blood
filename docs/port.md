@@ -252,6 +252,13 @@ even if it is outside PATH.
   shell exports are also available. Supported inputs include literal values,
   removals, dotenv files, relative PATH entries and selected expressions such
   as `{{ config_root }}`, `{{ cwd }}`, `{{ env.NAME }}` and `{{ vars.name }}`.
+- Use `en [DIR]` to open a subshell in another project. For a shell without
+  user startup scripts, try `miseblood en --shell "bash --norc" ./client`.
+  The selection stays fixed for this session. Use [dynamic activation](shell-parity.md)
+  to refresh on directory changes.
+- `exec -c SCRIPT` and `exec --command=SCRIPT` use `$SHELL` or `/bin/sh` to
+  run shell source. Pass untrusted argument values individually after `--`.
+  Prefix `--no-hooks` to skip project hooks. Sandbox and trust checks still apply.
 - `exec [TOOL@VERSION ...] -- CMD [ARGS]` replaces the CLI process, including
   when `-C` changes directory. A supervisor can signal the same process ID.
 - `activate bash` and `activate zsh` print a dynamic prompt hook. It reads
@@ -458,6 +465,10 @@ shell variables, typed targets, project lifecycle hooks and automatic
 installation are outside its scope.
 
 ## Tools and writes
+
+`u` selects `use`. The shortcuts `rm` and `remove` select `unuse`, including
+its pruning restrictions. See [tool plugins](plugins.md) for discovery and
+support limits.
 
 `registry`, `search` and `backends` use a bundled snapshot. `latest -i` checks
 installed tools. `latest` and `ls-remote` can query release metadata for selected

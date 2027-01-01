@@ -169,7 +169,7 @@ priv fn project_env(p: Project) -> Changes needs { std.sys.Env, std.sys.Fs, std.
     // child's vars, while vars never see earlier project env assignments.
     for layer in p.files {
         let doc = layer.doc
-        if doc.get("hooks").is_some() || doc.get("secrets").is_some() || doc.get("redactions").is_some() {
+        if (doc.get("hooks").is_some() && !flag_env("MISE_NO_HOOKS")?) || doc.get("secrets").is_some() || doc.get("redactions").is_some() {
             fail unsupported("hooks, secrets or redactions")
         }
         if doc.get_table("vars") is .Some(vars) {
