@@ -8,6 +8,7 @@ pub struct Pin {
     pub graph: str = "",
     pub digest: str = "",
     pub uv_file: str = "",
+    pub release: Release = Release {},
 }
 
 priv fn roots() -> Roots needs { std.sys.Env } {
@@ -43,6 +44,7 @@ priv fn lock_scope(source: str) -> str {
 }
 
 priv fn invocation_locked(c: Catalog) -> bool needs { std.sys.Env } {
+    if c.require_lock { return true }
     let .Some(raw) = std.sys.Env.var_non_empty("MISE_LOCKED") else { return c.locked }
     match std.text.ascii_lower_str(raw) {
         "0" | "no" | "false" | "off" => false,
@@ -113,7 +115,7 @@ priv fn pins(path: str, trusted: Vec<str>) -> Map<str, Vec<Pin>> needs { std.sys
                     if revision > 0 { specs.push(s.clone()) }
                 }
             }
-            let pin = Pin { version: v, backend, specs, versioned: revision > 0 }
+            let pin = Pin { version: v, backend, specs, versioned: revision > 0, release: pinned_release(item) }
             for kind in ["aube", "uv"] {
                 if item.get(kind) is .Some(graph) {
                     let .Table(fields) = graph else { fail std.sys.io(.Invalid, path) }
@@ -513,6 +515,7 @@ pub fn resolve(c: Catalog) -> Resolved needs { std.sys.Fs, std.sys.Env } fails {
                 r.unsupported.push("unsupported version request for $key")
                 continue
             }
+            if pinned is .Some(pin) { v.release = .Some(pin.release.clone()) }
             if !v.installed && pinned.is_none() && spec.starts_with("prefix:") {
                 r.missing.push("$key@$spec")
                 r.inactive.insert(key.clone(), req.clone())

@@ -2,12 +2,14 @@ Package {
     name: "mbl"
     version: "0.1.0"
     entry: "mbl.main"
-    ffi: Ffi { symbols: ["chdir"] }
+    ffi: Ffi { symbols: ["chdir", "renameat2"] }
     deps: [
         Dep { name: "toml", source: .Blood },
         Dep { name: "semver", source: .Blood },
         Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true },
         Dep { name: "config", source: .Blood, caps: [.Env, .Fs] },
-        Dep { name: "graph", source: .Blood }
+        Dep { name: "graph", source: .Blood },
+        Dep { name: "tar", source: .Blood },
+        Dep { name: "zip", source: .Blood }
     ]
 }

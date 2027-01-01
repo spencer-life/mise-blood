@@ -2,7 +2,7 @@
 
 **mise-blood is a standalone rewrite of [mise](https://github.com/jdx/mise) in
 [Blood](https://github.com/anomalyco/blood).** It reads existing mise projects,
-selects tool versions, builds environments and runs tasks. The goal is to spend
+selects and installs tools, builds environments and runs tasks. The goal is to spend
 less time starting the CLI and preparing work, especially on commands you run
 many times a day.
 
@@ -52,6 +52,8 @@ a project run with your account's permissions.
 
 | Workflow | Examples |
 | --- | --- |
+| Install from a lockfile | `install --dry-run`, `install --locked`, `install --locked --archive FILE node` |
+| Activate a shell | `activate bash`, `activate zsh`, `hook-env -s bash`, `deactivate` |
 | Select installed tools | `current`, `ls --current --json`, `where node`, `which python`, `bin-paths` |
 | Update a project | `use --pin node@26.15.0`, `unuse --no-prune node`, `config set env.MODE dev` |
 | Inspect configuration | `config ls --json`, `vars --json`, `settings ls --local --json`, `fmt --check` |
@@ -59,9 +61,14 @@ a project run with your account's permissions.
 | Inspect and run tasks | `tasks deps build --dot`, `tasks info build --json`, `run -j 4 --timings build` |
 
 Use `mise-blood` as the command name in front of each example. The CLI leaves
-shell startup files and your existing `mise` command alone. For operations
-outside the [supported set](docs/port.md), use upstream mise directly.
-Blood never retries failed work through Rust.
+shell startup files and your existing `mise` command alone. See the
+[shell instructions](docs/port.md#interactive-shells) before evaluating
+shell output. By default, an explicit install writes to the same tool store
+as regular mise. See [installation and isolation](docs/port.md#installing-releases)
+for supported releases and how to choose a separate store.
+
+For operations outside the [supported set](docs/port.md), use upstream mise
+directly. Blood never retries failed work through Rust.
 
 ## Compare with regular mise
 

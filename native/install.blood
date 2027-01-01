@@ -1,0 +1,100 @@
+namespace mbl
+
+priv struct Installation {
+    specs: Vec<str> = [],
+    dry: bool = false,
+    status: bool = false,
+    quiet: bool = false,
+    locked: bool = false,
+    offline: bool = false,
+    local: str = "",
+}
+
+priv fn install_options(p: Project, cli: Cli) -> Installation needs { std.sys.Env } fails { Problem } {
+    let opts = Installation { quiet: cli.quiet || cli.silent, offline: cli.offline || flag_env("MISE_OFFLINE")? }
+    let i: u64 = 0
+    while i < cli.rest.len() {
+        let arg = cli.rest[i]
+        match arg {
+            "--dry-run" | "-n" => opts.dry = true
+            "--dry-run-code" => opts.status = true
+            "--quiet" | "-q" | "--silent" | "-S" => opts.quiet = true
+            "--locked" => opts.locked = true
+            "--offline" => opts.offline = true
+            "--archive" => {
+                if !opts.local.is_empty() { fail invalid("specify one archive per install") }
+                let file = option_value(cli.rest, mut i)?
+                if file.is_empty() || file.starts_with("-") { fail invalid("expected a path after --archive") }
+                opts.local = std.path.join(p.cwd, file)
+            }
+            _ if arg.starts_with("-") => fail unsupported("install option $arg")
+            _ => opts.specs.push(arg.clone())
+        }
+        i += 1
+    }
+    for layer in settings_layers(p) {
+        let .Some(settings) = layer.doc.get_table("settings") else { continue }
+        if settings.get("offline").is_some() && (settings.get_bool("offline") ?? fail invalid("invalid offline setting")) {
+            opts.offline = true
+        }
+    }
+    for key in ["MISE_FORCE", "MISE_LOCKFILE", "MISE_GENERATE_LOCKFILES"] {
+        if flag_env(key)? { fail unsupported("install with $key") }
+    }
+    opts
+}
+
+// A checksum in a project lock is a trust decision. Only use the trusted
+// layout, without redirecting an existing policy to a different mirror.
+priv fn check_download_policy(p: Project) needs { std.sys.Env } fails { Problem } {
+    for (key, _) in std.sys.Env.vars() {
+        for prefix in ["MISE_NODE_", "MISE_GO_", "MISE_PYTHON_", "MISE_AQUA_", "MISE_BUN_", "MISE_DENO_",
+            "MISE_GITHUB_", "MISE_LOCKFILE_", "MISE_URL_REPLACEMENTS", "MISE_ALWAYS_KEEP_", "MISE_VERIFY_"] {
+            if key.starts_with(prefix) && !key.ends_with("_VERSION") { fail unsupported("install with $key") }
+        }
+    }
+    for layer in settings_layers(p) {
+        let .Some(settings) = layer.doc.get_table("settings") else { continue }
+        for key in ["url_replacements", "node", "go", "python", "bun", "deno", "aqua", "github", "verify",
+            "always_keep_install", "always_keep_download", "lockfile_mode", "generate_lockfiles"] {
+            if settings.get(key).is_some() { fail unsupported("install with settings.$key") }
+        }
+    }
+}
+
+priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let opts = install_options(p, cli)?
+    let catalog = c.clone()
+    catalog.require_lock = opts.locked
+    let versions = mbl.tools.install_selection(catalog, opts.specs)?
+    let missing: Vec<mbl.tools.Version> = []
+    for v in versions {
+        if !v.installed { missing.push(v.clone()) }
+        if opts.quiet { continue }
+        if !v.installed && (opts.dry || opts.status) {
+            std.sys.Stdio.eprintln("mise ${v.name}@${v.version}  ⇢ would install")
+        } else if v.installed && !opts.specs.is_empty() {
+            std.sys.Stdio.eprintln("mise ${v.name}@${v.version}  ⇢ already installed")
+        }
+    }
+    if missing.is_empty() {
+        if !opts.quiet && opts.specs.is_empty() { std.sys.Stdio.eprintln("mise all tools are installed") }
+        return 0
+    }
+    if opts.status { return 1 }
+    if opts.dry { return 0 }
+    check_download_policy(p)?
+    if opts.offline && opts.local.is_empty() { fail invalid("offline: supply a locked local release with --archive PATH") }
+    let pending: Vec<mbl.tools.Pending> = []
+    for v in missing {
+        let id = "${v.name}@${v.version}"
+        let release = v.release ?? fail invalid("$id needs a matching release in mise.lock")
+        if !release.reason.is_empty() { fail invalid("$id: ${release.reason}") }
+        let asset = mbl.tools.plan_asset(v, release) ?? fail invalid("$id: unsupported release or URL mismatch")
+        pending.push(mbl.tools.Pending { version: v.clone(), asset })
+    }
+    mbl.tools.install_all(pending, opts.local, opts.quiet)?
+    0
+}

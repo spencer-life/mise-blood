@@ -41,7 +41,7 @@ priv fn args_for(cli: Cli) -> Vec<str> {
 }
 
 priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random,
-    std.sys.Process, std.sys.ProcSys, ExecDir, std.sys.Signals, std.os.EpollSys, std.os.Libc, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    std.sys.Process, std.sys.ProcSys, ExecDir, mbl.tools.Publish, std.sys.Signals, std.os.EpollSys, std.os.Libc, std.sys.Clock } fails { Problem, std.sys.IoError } {
     let cli = options(args)?
     if cli.verb == "version" {
         output("mise-blood 0.1.0 (mise 2026.12.19 compatibility target)\n")?
@@ -120,12 +120,10 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
             if !p.unfiltered.is_empty() { fail invalid("tool management needs the full configuration view") }
             for layer in p.files { require_trust(p, layer.source)? }
             let catalog = tool_catalog(p)?
-            let result = mbl.tools.manage(catalog, args_for(cli), p.cwd, p.trusted)?
+            if cli.verb == "install" || cli.verb == "i" { return install_tools(p, cli, catalog)? }
+            let result = mbl.tools.manage(catalog, args_for(cli), p.cwd, p.trusted)
             if result is .Some(code) { return code }
-            if cli.verb == "link" || cli.verb == "ln" {
-                fail invalid("unsupported link request. Use --upstream explicitly for other forms")
-            }
-            fail unsupported("${cli.verb} with this request or installation layout")
+            fail invalid("unsupported link request. Use --upstream explicitly for other forms")
         }
         "env" | "exec" | "bin-paths" | "where" | "current" | "which" | "ls" | "list" | "tool" => {
             return with_environment(p, cli)?
@@ -154,7 +152,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.ProcSys, ExecDir, std.os.EpollSys, std.os.Libc } {
+    provide { std.sys.Host, std.sys.ProcSys, ExecDir, mbl.tools.Publish, std.os.EpollSys, std.os.Libc } {
         let args = std.os.args()
         if (args.get_cloned(0) ?? "") == "--upstream" {
             let fallback = std.sys.Env.var_non_empty("MISE_BLOOD_FALLBACK") ?? ""

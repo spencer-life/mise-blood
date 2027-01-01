@@ -97,16 +97,41 @@ Do not rely on it for projects whose correctness depends on those features.
   as `{{ config_root }}`, `{{ cwd }}`, `{{ env.NAME }}` and `{{ vars.name }}`.
 - `exec [TOOL@VERSION ...] -- CMD [ARGS]` replaces the CLI process, including
   when `-C` changes directory. A supervisor can signal the same process ID.
-- `activate bash --shims` and `activate zsh --shims` print a static user-shim
-  PATH change for Bash 4.2+ or Zsh. Inspect the text before using it. The
-  `deactivate bash` and `deactivate zsh` extensions print a reversal for that
-  session and refuse to overwrite later PATH edits. The CLI creates no shims
-  and changes no startup files. Keep Rust for dynamic prompt hooks.
+- `activate bash` and `activate zsh` print a dynamic prompt hook. It reads
+  trusted projects, updates variables and prepends tool directories as you
+  change directories. Leaving the project restores inherited values and
+  preserves edits you made in the shell. `hook-env -s bash` and
+  `hook-env -s zsh` print a one-time refresh.
+- For the static alternative, `activate bash --shims` and `activate zsh --shims`
+  add an existing shims directory to PATH. `deactivate` prints the commands to
+  restore the session. The CLI leaves startup files alone.
 
 Use upstream for automatic platform profiles, `.miserc.toml` controls,
 arbitrary Tera, shell evaluation, redaction and hooks. The port rejects
 recognized restrictions that it cannot enforce. It cannot guarantee that
 every new upstream setting will be recognized.
+
+## Interactive shells
+
+In a fresh interactive Bash 5.1+ session on Linux, set `mb` to the absolute
+path of the binary you built. Inspect the generated text before evaluating it.
+Substitute `zsh` for `bash` if you use Zsh.
+
+```sh
+mb="$PWD/build/mise-blood"
+"$mb" activate bash
+eval "$("$mb" activate bash)"
+# Change to a trusted project, then leave it.
+eval "$("$mb" deactivate)"
+```
+
+Bash refreshes before a prompt. Zsh also refreshes after `cd`. The hook
+uses the executable's absolute path from `/proc/self/exe` and rechecks the
+configuration on every refresh. An untrusted or unsupported project unloads
+the previous project. The hook keeps preexisting PATH entries in place.
+Use `env._.path` to add directories. Direct PATH assignment, protected
+shell variables, typed targets, project lifecycle hooks and automatic
+installation are outside its scope.
 
 ## Tools and writes
 
@@ -125,7 +150,8 @@ for other providers, toolchain layouts and installations.
 
 | Operation | Boundary |
 | --- | --- |
-| `install`, `install --dry-run`, `install --dry-run-code` | Check supported local installations. Network fetches and changes to installation contents need Rust. |
+| `install`, `install --locked` | Resolve local requests, verify supported locked releases and install missing tools. |
+| `install --dry-run`, `install --dry-run-code` | Check for missing versions without network access or writes. The latter exits 1 when something is missing. |
 | `use --pin TOOL@X.Y.Z` | Select an installed stable core version in one local `mise.toml`. |
 | `unuse --no-prune TOOL` | Remove a local pin without removing the installation. |
 | `link TOOL@VERSION PATH` | Register a trusted directory in an unused local slot with explicit data and cache directories. |
@@ -133,11 +159,43 @@ for other providers, toolchain layouts and installations.
 | `set NAME=VALUE`, `unset NAME`, `fmt --check`, `fmt --stdin` | Edit simple local variables or format TOML. |
 
 Pinning and linking are limited to Node, Python, Go, Ruby, Bun, Deno and Zig.
-Use upstream for ambiguous or global writes, managed installation changes,
-nonstandard layouts, plugin lifecycle operations, lock generation and upgrades.
+Use upstream for ambiguous or global edits, nonstandard layouts, plugin
+lifecycle operations, lock generation and upgrades.
 The editor checks its target before replacing it and preserves ordinary
 permission bits. An atomic replacement can lose extended attributes or ACLs.
 Avoid editing files that depend on them or that other programs are changing.
+
+## Installing releases
+
+An explicit `install` can create new versions in the regular mise layout.
+To keep the stores separate, set `MISE_DATA_DIR`, `MISE_CACHE_DIR` and
+`MISE_STATE_DIR` to absolute directories for this CLI. Each must be under a
+directory you own. Data and cache directories must be free of symlinks and
+must not be writable by other users. These settings also control which
+existing installations the resolver can see.
+
+A trusted `mise.lock` can provide a Linux x64 asset for Node, Go, Bun, Deno,
+standalone Python and selected Aqua or GitHub releases. The release URL must
+match the supported host, repository, version and layout. The platform entry
+must have a SHA-256 digest. A missing digest, unsupported provenance requirement
+or package graph stops the installation. Keep using regular mise for those
+entries. The installer never runs downloaded scripts or postinstall hooks.
+
+Use `install --locked --archive FILE TOOL` to verify and install one matching
+archive without network access. `--offline`, `MISE_OFFLINE=1` or
+`settings.offline = true` blocks downloads. Network installs use system
+`/usr/bin/curl` over HTTPS. System `/usr/bin/sha256sum` checks the private
+staged copy before Blood extracts any files. A checksum is only as trustworthy
+as the lockfile you reviewed.
+
+Each input can be up to 256 MiB, with up to 512 MiB expanded. The installer
+accepts the supported runtime tarballs and named release binaries in tar,
+gzip and ZIP archives or as raw files. It drops set-id permissions and
+rejects escaping paths, missing executables and conflicting entries. All
+requested releases are staged before publication. Each version is installed
+with a no-replace rename under a per-version lock. A conflict during the
+last step can leave earlier versions installed. Existing slots are never
+overwritten. This operation creates neither shims nor version aliases.
 
 ## Trust and delegation
 

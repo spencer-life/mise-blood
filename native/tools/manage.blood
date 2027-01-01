@@ -1,13 +1,13 @@
 namespace mbl.tools
 
-// A successful local install only confirms that the requested tools exist.
-// Delegate operations with additional work before opening any file for write.
+// Tool management is limited to configurations that require no backend
+// hooks, plugins, package graphs or additional lockfile writes.
 priv fn local_config(doc: toml.Value) -> bool {
     for key in ["plugins", "hooks", "alias", "packages", "skills", "bootstrap", "flake"] {
         if doc.get(key).is_some() { return false }
     }
     if doc.get_table("settings") is .Some(s) {
-        if (s.get_bool("locked") ?? false) || (s.get_bool("lockfile") ?? false) { return false }
+        if s.get_bool("lockfile") ?? false { return false }
         if (s.get_str("install_layout") ?? "legacy") != "legacy" { return false }
     }
     true
@@ -25,52 +25,40 @@ priv fn local_spec(item: toml.Value) -> bool {
     false
 }
 
-priv fn local_install(c: Catalog, args: Vec<str>) -> Option<u8>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
-    let dry = false
-    let check = false
-    let specs: Vec<str> = []
-    for i in 1..args.len() {
-        let arg = args[i].clone()
-        if arg == "--dry-run" || arg == "-n" { dry = true }
-        else if arg == "--dry-run-code" { check = true }
-        else if arg.starts_with("-") { return .None }
-        else { specs.push(arg) }
+pub fn install_selection(c: Catalog, specs: Vec<str>) -> Vec<Version>
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if !std.os.linux() || c.identity || c.management_unsupported || !c.unsupported.is_empty() ||
+        (std.sys.Env.var_non_empty("MISE_INSTALL_LAYOUT") ?? "legacy") != "legacy" {
+        fail std.sys.io(.Invalid, "unsupported install layout, backend option or hook")
     }
     let selected: Vec<Version> = []
     if specs.is_empty() {
         let r = resolve(c)?
-        if !r.unsupported.is_empty() || (r.missing.any { item => item.contains("@prefix:") }) { return .None }
-        selected = r.selected
-    } else {
-        // Keep the file's lock owner and let repeated, explicit versions of a
-        // tool coexist. Unrelated missing tools must not block a named check.
-        for spec in specs {
-            let (name, _) = split_spec(spec)
-            let requested = c.clone()
-            requested.requests = Map.new()
-            if c.requests.lookup(name) is .Some(req) {
-                if req.versions.is_empty() { return .Some(reject("tool excluded on this platform")) }
-                requested.requests.insert(name.clone(), req)
-            }
-            if !set_request(mut requested, spec) { return .Some(reject("invalid tool request")) }
-            let r = resolve(requested)?
-            if !r.unsupported.is_empty() { return .None }
-            let before = selected.len()
-            for v in r.selected {
-                if v.name == name { selected.push(v.clone()) }
-            }
-            if selected.len() == before { return .None }
+        if !r.unsupported.is_empty() || (r.missing.any { item => item.contains("@prefix:") }) {
+            fail std.sys.io(.Invalid, "unsupported install selection")
         }
+        return r.selected
     }
-    let missing = selected.any { v => !v.installed }
-    if missing && !dry && !check { return .None }
-    if !missing && specs.is_empty() { std.sys.Stdio.eprintln("mise all tools are installed") }
-    for v in selected {
-        if !v.installed { std.sys.Stdio.eprintln("mise ${v.name}@${v.version}  ⇢ would install") }
-        else if !specs.is_empty() { std.sys.Stdio.eprintln("mise ${v.name}@${v.version}  ⇢ already installed") }
+    // Each explicit specifier retains its own lock owner. Unrelated missing
+    // tools must not block a named install or a dry run.
+    for spec in specs {
+        let (name, _) = split_spec(spec)
+        let requested = c.clone()
+        requested.requests = Map.new()
+        if c.requests.lookup(name) is .Some(req) {
+            if req.versions.is_empty() { fail std.sys.io(.Invalid, "tool excluded on this platform") }
+            requested.requests.insert(name.clone(), req)
+        }
+        if !set_request(mut requested, spec) { fail std.sys.io(.Invalid, "invalid tool request") }
+        let r = resolve(requested)?
+        if !r.unsupported.is_empty() { fail std.sys.io(.Invalid, "unsupported install request") }
+        let before = selected.len()
+        for v in r.selected {
+            if v.name == name { selected.push(v.clone()) }
+        }
+        if selected.len() == before { fail std.sys.io(.Invalid, "no matching tool to install") }
     }
-    if missing && check { .Some(1) } else { .Some(0) }
+    selected
 }
 
 // Match 64-bit Linux std::path::Path::hash and mise-util's hash_to_str.
@@ -161,6 +149,10 @@ priv fn clean_slot(dirs: Roots, tool: str, version: str) -> bool needs { std.sys
 // Refuse legacy slots that another backend owns. A new user link has no
 // sidecar. Existing Rust manifests are only read and are never rewritten.
 priv fn core_slot(installs: str, tool: str) -> bool needs { std.sys.Fs } {
+    compatible_slot(installs, tool, InstalledTool { name: tool.clone(), backend: "core:$tool" })
+}
+
+priv fn compatible_slot(installs: str, tool: str, expected: InstalledTool) -> bool needs { std.sys.Fs } {
     for path in [installs.clone(), "$installs/$tool"] {
         if !absent(path) && !canonical(path) { return false }
     }
@@ -175,7 +167,7 @@ priv fn core_slot(installs: str, tool: str) -> bool needs { std.sys.Fs } {
         let doc = read_toml(path) catch { std.sys.IoError { .. } => return false }
         let entry: Option<toml.Value> = if path == sidecar { .Some(doc) } else { doc.get(tool) }
         if entry is .Some(meta) {
-            if (meta.get_str("short") ?? "") != tool || (meta.get_str("full") ?? "core:$tool") != "core:$tool" {
+            if (meta.get_str("short") ?? "") != expected.name || (meta.get_str("full") ?? "core:$tool") != expected.backend {
                 return false
             }
             if meta.get("opts").is_some() { return false }
@@ -202,13 +194,8 @@ priv struct Link {
     pub source: str,
 }
 
-priv fn create_link(dirs: Roots, data: str, link: Link) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.os.Errno } {
-    let tool = link.tool.clone()
-    let version = link.version.clone()
-    let source = link.source.clone()
-    let store = pinned_root(data)?
-    defer std.os.DirFd.close_quiet(move store)
+priv fn slot_lock(dirs: Roots, tool: str, version: str) -> std.os.Fd
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
     let cache = pinned_root(dirs.cache)?
     defer std.os.DirFd.close_quiet(move cache)
     let locks = subdir(cache, "lockfiles")?
@@ -216,10 +203,22 @@ priv fn create_link(dirs: Roots, data: str, link: Link) -> u8
     let id = lock_name("${dirs.cache}/$tool/$version/incomplete")
     let flags = std.sys.open_flags(.ReadWriteCreateNoFollow) | std.os.O_NONBLOCK | std.os.O_CLOEXEC
     let lock = locks.open_at_bytes(id, flags, 0o600)?
-    defer std.os.close_quiet(move lock)
+    errdefer std.os.close_quiet(move lock)
     let info = std.sys.stat_meta(lock.fstat()?)
-    if !(info.kind is .File) || info.nlink != 1 { return reject("unsafe tool lock file") }
+    if !(info.kind is .File) || info.nlink != 1 { fail std.os.Errno { code: std.os.EPERM } }
     std.os.flock(lock, .ExclusiveNonBlocking)?
+    lock
+}
+
+priv fn create_link(dirs: Roots, data: str, link: Link) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.os.Errno } {
+    let tool = link.tool.clone()
+    let version = link.version.clone()
+    let source = link.source.clone()
+    let store = pinned_root(data)?
+    defer std.os.DirFd.close_quiet(move store)
+    let lock = slot_lock(dirs, tool, version)?
+    defer std.os.close_quiet(move lock)
     if !clean_slot(dirs, tool, version) { return reject("installation is incomplete or busy") }
     let installs = subdir(store, "installs")?
     defer std.os.DirFd.close_quiet(move installs)
@@ -286,8 +285,8 @@ priv fn local_link(c: Catalog, args: Vec<str>, cwd: str, trusted: Vec<str>) -> O
 
 // None means an upstream operation. It is never returned after a write.
 pub fn manage(c: Catalog, args: Vec<str>, cwd: str, trusted: Vec<str>) -> Option<u8>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
-    if args.is_empty() || !std.os.linux() || c.identity || c.management_unsupported || !c.unsupported.is_empty() {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    if args.is_empty() || !std.os.linux() || c.identity || c.locked || c.management_unsupported || !c.unsupported.is_empty() {
         return .None
     }
     if (std.sys.Env.var_non_empty("MISE_INSTALL_LAYOUT") ?? "legacy") != "legacy" { return .None }
@@ -297,7 +296,6 @@ pub fn manage(c: Catalog, args: Vec<str>, cwd: str, trusted: Vec<str>) -> Option
     }
     match args[0] {
         "link" | "ln" => local_link(c, args, cwd, trusted),
-        "install" | "i" => local_install(c, args)?,
         _ => .None,
     }
 }

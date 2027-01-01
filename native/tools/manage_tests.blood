@@ -6,13 +6,13 @@ test "install checks all configured requests or only the named subset" {
         std.sys.Fs.make_dir_all("/data/installs/node/26.15.0/bin")?
         let c = Catalog {}
         asdf(mut c, "nodejs 26\npython 3.13.9", "/project/.tool-versions")
-        assert local_install(c, ["install"])?.is_none()
+        let all = install_selection(c, [])?
+        assert all.len() == 2 && (all.any { v => !v.installed && v.name == "python" })
+        let named = install_selection(c, ["node"])?
+        assert named.len() == 1 && named[0].installed && named[0].version == "26.15.0"
+        let both = install_selection(c, ["node@26.15.0", "node@24.0.0"])?
+        assert both.len() == 2 && both[0].installed && !both[1].installed
         assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
-        assert local_install(c, ["install", "node"])? == .Some(0)
-        assert local_install(c, ["i", "node@26.15.0", "node@24.0.0"])?.is_none()
-        assert local_install(c, ["install", "--dry-run-code"])? == .Some(1)
-        assert local_install(c, ["install", "--dry-run"])? == .Some(0)
-        assert std.sys.Stdio.Capture.stderr_text()?.contains("python@3.13.9  ⇢ would install")
         assert !std.sys.Fs.exists("/data/installs/python")?
         assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
     }
@@ -23,10 +23,10 @@ test "force, aliases, plugins and postinstall work remain upstream operations" {
         std.sys.Env.Test.set("MISE_DATA_DIR", "/data")
         std.sys.Fs.make_dir_all("/data")?
         let c = Catalog {}
-        assert manage(c, ["link", "node@26.0.0", "/project", "--force"], "/project", [])?.is_none()
-        assert manage(c, ["install", "-f"], "/project", [])?.is_none()
-        assert manage(c, ["plugins", "install"], "/project", [])?.is_none()
-        assert manage(c, ["link", "node@latest", "/project"], "/project", [])?.is_none()
+        assert manage(c, ["link", "node@26.0.0", "/project", "--force"], "/project", []).is_none()
+        assert manage(c, ["install", "-f"], "/project", []).is_none()
+        assert manage(c, ["plugins", "install"], "/project", []).is_none()
+        assert manage(c, ["link", "node@latest", "/project"], "/project", []).is_none()
         for config in [
             "[tools]\nnode = { version = \"26\", postinstall = \"true\" }",
             "[alias.node.versions]\nlocal = \"24\"",
@@ -35,7 +35,7 @@ test "force, aliases, plugins and postinstall work remain upstream operations" {
         ] {
             let catalog = Catalog {}
             load(mut catalog, toml.parse(config)?, "/project/mise.toml")
-            assert manage(catalog, ["install"], "/project", [])?.is_none()
+            assert (try install_selection(catalog, [])).is_err()
         }
         assert std.sys.Fs.list("/data")?.is_empty()
     }
@@ -81,15 +81,15 @@ test "a trusted native link is idempotent and cannot replace a version" {
             let c = Catalog {}
             let link: Vec<str> = ["link", "node@26.15.0", "./vendor"]
             let trusted: Vec<str> = [project.clone()]
-            assert manage(c, link, project, trusted)? == .Some(1)
+            assert manage(c, link, project, trusted) == .Some(1)
             assert std.sys.Stdio.Capture.stderr_text()?.contains("MISE_CACHE_DIR")
             assert std.sys.Fs.list("$root/default-cache/mise")?.is_empty()
             std.sys.Env.Test.set("MISE_CACHE_DIR", "$root/cache")
-            assert manage(c, link, project, [])? == .Some(1)
+            assert manage(c, link, project, []) == .Some(1)
             assert !std.sys.Fs.exists("$root/data/installs")?
-            assert manage(c, link, project, trusted)? == .Some(0)
-            assert manage(c, link, project, trusted)? == .Some(0)
-            assert manage(c, ["ln", "node@26.15.0", "./other"], project, trusted)? == .Some(1)
+            assert manage(c, link, project, trusted) == .Some(0)
+            assert manage(c, link, project, trusted) == .Some(0)
+            assert manage(c, ["ln", "node@26.15.0", "./other"], project, trusted) == .Some(1)
             let path = "$root/data/installs/node/26.15.0"
             assert std.sys.Fs.read_link(path)? == "$project/vendor"
             assert set_request(mut c, "node@26.15.0")

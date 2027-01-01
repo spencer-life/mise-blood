@@ -21,6 +21,7 @@ pub struct Catalog {
     pub trusted_lock_roots: Vec<str> = [],
     pub locked_roots: Vec<str> = [],
     pub locked: bool = false,
+    pub require_lock: bool = false,
 }
 
 pub struct Version {
@@ -35,6 +36,7 @@ pub struct Version {
     pub bins: Vec<str> = [],
     pub linked: bool = false,
     pub graph_pin: bool = false,
+    pub release: Option<Release> = .None,
 }
 
 pub struct Roots {

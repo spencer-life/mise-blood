@@ -1,0 +1,109 @@
+namespace mbl.tools
+
+// Blood's regular rename can replace an existing directory. Use the Linux
+// no-replace operation with both directories pinned, including in races.
+pub extern service Publish {
+    fn put(old: i32, name: std.ffi.CStr, dir: i32, target: std.ffi.CStr, flags: u32) -> i32 = "renameat2"
+}
+
+priv fn owned_dir(dir: std.os.DirFd) needs { std.os.Libc } fails { std.os.Errno } {
+    let st = dir.borrow().fstat()?
+    if (std.sys.stat_meta(st).mode & 0o022) != 0 || std.os.current_euid() != .Some(std.sys.stat_uid(st)) {
+        fail std.os.Errno { code: std.os.EPERM }
+    }
+}
+
+// Only create missing path components beneath a pre-existing directory
+// owned by this user. Reject relative paths, links and shared write access.
+priv fn ensure_store(path: str) needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    if !std.path.is_abs(path) || !std.path.is_normalized(path) || path.contains(":") || path == "/" {
+        fail bad_archive()
+    }
+    let base = path.clone()
+    while absent(base) {
+        base = std.path.parent(base) ?? fail bad_archive()
+    }
+    if !canonical(base) { fail bad_archive() }
+    let dir = pinned_root(base)?
+    defer std.os.DirFd.close_quiet(move dir)
+    owned_dir(dir)?
+    if path != base {
+        let rel = std.text.strip_prefix(path, "$base/") ?? fail bad_archive()
+        let child = member_parent(dir, rel, true)?
+        defer std.os.DirFd.close_quiet(move child)
+        owned_dir(child)?
+    }
+}
+
+pub struct Pending {
+    pub version: Version,
+    pub asset: Asset,
+}
+
+priv fn valid_slot(dirs: Roots, v: Version) -> bool needs { std.sys.Fs } {
+    let dir = folder(v.name)
+    if dir.is_empty() || !asset_label(dir) || !asset_label(v.version) || v.installed ||
+        v.install_path != "${dirs.installs}/$dir/${v.version}" { return false }
+    absent(v.install_path) && absent("${dirs.installs}/.mise") &&
+        clean_slot(dirs, dir, v.version) && compatible_slot(dirs.installs, dir,
+            InstalledTool { name: v.name.clone(), backend: v.backend.clone() })
+}
+
+priv fn publish(dirs: Roots, data: str, stage: str, name: str, v: Version)
+    needs { std.sys.Fs, std.os.Libc, Publish } fails { std.os.Errno } {
+    let folder_name = folder(v.name)
+    let lock = slot_lock(dirs, folder_name, v.version)?
+    defer std.os.close_quiet(move lock)
+    if !valid_slot(dirs, v) { fail std.os.Errno { code: std.os.EEXIST } }
+    let store = pinned_root(data)?
+    defer std.os.DirFd.close_quiet(move store)
+    owned_dir(store)?
+    let installs = subdir(store, "installs")?
+    defer std.os.DirFd.close_quiet(move installs)
+    owned_dir(installs)?
+    let dest = subdir(installs, folder_name)?
+    defer std.os.DirFd.close_quiet(move dest)
+    owned_dir(dest)?
+    let source = pinned_root(stage)?
+    defer std.os.DirFd.close_quiet(move source)
+    owned_dir(source)?
+    provide { std.mem.Arena } {
+        let old = std.ffi.CStr.from_str(name) ?? fail bad_archive()
+        let new = std.ffi.CStr.from_str(v.version) ?? fail bad_archive()
+        if Publish.put(source.raw_fd(), old, dest.raw_fd(), new, std.os.RENAME_NOREPLACE) != 0 {
+            fail std.os.Errno { code: std.os.EIO }
+        }
+    }
+}
+
+// Inspect the format without executing anything from a downloaded archive.
+// A runtime tree may use an internal versioned link, e.g. python3 -> python3.15.
+priv fn program_format(raw: [u8]) -> bool {
+    if raw.len() >= 3 && raw[0] == '#' && raw[1] == '!' && raw[2] == '/' { return true }
+    raw.len() >= 20 && raw[0] == 127 && raw[1] == 'E' && raw[2] == 'L' && raw[3] == 'F' &&
+        raw[4] == 2 && raw[5] == 1 && (raw[16] == 2 || raw[16] == 3) && raw[17] == 0 &&
+        raw[18] == 62 && raw[19] == 0
+}
+
+priv fn verify_program(tree: str, name: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let path = std.sys.Fs.resolve("$tree/bin/$name") ?? return false
+    if !nested(tree, path) { return false }
+    let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return false
+    defer std.sys.Fs.close_quiet(move file)
+    let info = std.sys.Fs.stat_fd(file) ?? return false
+    if !(info.kind is .File) || info.nlink != 1 || (info.mode & 0o100) == 0 { return false }
+    let header = Vec.filled<u8>(20, 0)
+    let size = std.os.read(file, mut header.items.slice_mut(0, 20)) ?? return false
+    program_format(header.slice(0, size))
+}
+
+priv fn write_marker(tree: str, pending: Pending)
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let root = pinned_root(tree)?
+    defer std.os.DirFd.close_quiet(move root)
+    let marker = new_member(root, ".mise-blood.toml", false)?
+    defer std.os.close_quiet(move marker)
+    let v = pending.version
+    let text = "short = \"${v.name}\"\nfull = \"${v.backend}\"\nversion = \"${v.version}\"\nsha256 = \"${pending.asset.checksum}\"\n"
+    std.os.write_all(marker, text)?
+}
