@@ -79,8 +79,8 @@ priv fn publish(dirs: Roots, data: str, stage: str, name: str, v: Version)
 // Inspect the format without executing anything from a downloaded archive.
 // A runtime tree may use an internal versioned link, e.g. python3 -> python3.15.
 priv fn program_format(raw: [u8]) -> bool {
-    if raw.len() >= 3 && raw[0] == '#' && raw[1] == '!' && raw[2] == '/' { return true }
-    raw.len() >= 20 && raw[0] == 127 && raw[1] == 'E' && raw[2] == 'L' && raw[3] == 'F' &&
+    if raw.len() >= 4 && raw[0] == '#' && raw[1] == '!' && raw[2] == '/' && raw[3] > 32 && raw[3] < 127 { return true }
+    raw.len() >= 64 && raw[0] == 127 && raw[1] == 'E' && raw[2] == 'L' && raw[3] == 'F' &&
         raw[4] == 2 && raw[5] == 1 && (raw[16] == 2 || raw[16] == 3) && raw[17] == 0 &&
         raw[18] == 62 && raw[19] == 0
 }
@@ -92,8 +92,8 @@ priv fn verify_program(tree: str, name: str) -> bool needs { std.sys.Fs, std.os.
     defer std.sys.Fs.close_quiet(move file)
     let info = std.sys.Fs.stat_fd(file) ?? return false
     if !(info.kind is .File) || info.nlink != 1 || (info.mode & 0o100) == 0 { return false }
-    let header = Vec.filled<u8>(20, 0)
-    let size = std.os.read(file, mut header.items.slice_mut(0, 20)) ?? return false
+    let header = Vec.filled<u8>(64, 0)
+    let size = std.os.read(file, mut header.items.slice_mut(0, 64)) ?? return false
     program_format(header.slice(0, size))
 }
 

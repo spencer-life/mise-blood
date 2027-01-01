@@ -85,11 +85,43 @@ priv fn inventory(r: Resolved, filtered: bool) -> Vec<InstalledTool> needs { std
             found.push(tool)
         } else {
             let backend = guess_backend(dir.name)
-            if backend.is_empty() { continue }
+            if backend.is_empty() {
+                if native_record(r.roots, dir.name) is .Some(owner) { found.push(owner) }
+                continue
+            }
             if backend.starts_with("core:") || filtered || (r.selected.any { v => v.name == dir.name }) {
                 found.push(InstalledTool { name: dir.name.clone(), backend })
             }
         }
     }
     found
+}
+
+// An archive installed by this CLI has an immutable provenance label. Use
+// the full tool ID as well as the path slug so two different IDs cannot
+// silently reuse the same slot. The label describes the input archive,
+// not the integrity of an existing, potentially user-modified installation.
+priv fn verify_record(v: Version) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "${v.install_path}/.mise-blood.toml"
+    if absent(path) { return }
+    let meta = read_toml(path)?
+    let digest = meta.get_str("sha256") ?? ""
+    if (meta.get_str("short") ?? "") != v.name || (meta.get_str("full") ?? "") != v.backend ||
+        (meta.get_str("version") ?? "") != v.version || !valid_sha256(digest) {
+        fail std.sys.io(.Denied, "installation metadata does not match the requested tool")
+    }
+    if v.release is .Some(pin) && !pin.sha256.is_empty() && pin.sha256 != digest {
+        fail std.sys.io(.Denied, "installation checksum does not match the lockfile")
+    }
+}
+
+priv fn native_record(dirs: Roots, dir: str) -> Option<InstalledTool> needs { std.sys.Fs } {
+    let path = "${dirs.installs}/$dir"
+    for version in std.sys.Fs.list(path) ?? [] {
+        if !(version.kind is .Dir) || !asset_label(version.name) { continue }
+        let meta = read_toml("$path/${version.name}/.mise-blood.toml") ?? continue
+        if (meta.get_str("version") ?? "") != version.name || !valid_sha256(meta.get_str("sha256") ?? "") { continue }
+        if recorded_toml(dir, meta) is .Some(owner) { return .Some(owner) }
+    }
+    .None
 }

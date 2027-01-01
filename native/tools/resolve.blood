@@ -88,7 +88,7 @@ priv fn pins(path: str, trusted: Vec<str>) -> Map<str, Vec<Pin>> needs { std.sys
         },
     }
     let physical = std.sys.Fs.resolve(path)?
-    if (info.kind is .Symlink || physical != path) && !trusted_path(physical, trusted) {
+    if !(info.kind is .File || info.kind is .Symlink) || !trusted_path(path, trusted) || !trusted_path(physical, trusted) {
         fail std.sys.io(.Denied, path)
     }
     let doc = read_toml(physical)?
@@ -474,6 +474,16 @@ pub fn resolve(c: Catalog) -> Resolved needs { std.sys.Fs, std.sys.Env } fails {
     let locks: Map<str, Map<str, Vec<Pin>>> = Map.new()
     let requests = effective_requests(c)
     let locked = invocation_locked(c)
+    let use_lock = if std.sys.Env.var_non_empty("MISE_LOCKFILE") is .Some(setting) {
+        match std.text.ascii_lower_str(setting) {
+            "1" | "true" | "yes" | "on" => true
+            "0" | "false" | "no" | "off" => false
+            _ => fail std.sys.io(.Invalid, "invalid MISE_LOCKFILE")
+        }
+    } else { c.use_lockfile }
+    if !use_lock && (locked || !c.locked_roots.is_empty()) {
+        fail std.sys.io(.Invalid, "locked mode requires lockfiles")
+    }
     for key in requests.keys_view() {
         if disabled.contains(key) { continue }
         let .Some(req) = requests.lookup(key) else { continue }
@@ -485,7 +495,7 @@ pub fn resolve(c: Catalog) -> Resolved needs { std.sys.Fs, std.sys.Env } fails {
             r.inactive.insert(key.clone(), req)
             continue
         }
-        if std.path.is_abs(source) {
+        if use_lock && std.path.is_abs(source) {
             let path = lock_path(source)
             if !locks.contains(path) { locks.insert(path.clone(), pins(path, c.trusted_lock_roots)?) }
             if locks.get_view(path) is .Some(lock) {
@@ -515,7 +525,17 @@ pub fn resolve(c: Catalog) -> Resolved needs { std.sys.Fs, std.sys.Env } fails {
                 r.unsupported.push("unsupported version request for $key")
                 continue
             }
-            if pinned is .Some(pin) { v.release = .Some(pin.release.clone()) }
+            if pinned is .Some(pin) {
+                let release = pin.release.clone()
+                if !valid_name(pin.backend) || pin.backend != v.backend || !pin.versioned ||
+                    (!pin.specs.contains(spec) && spec != pin.version) {
+                    release.reason = "install requires an explicit backend and matching locked version or specifier"
+                }
+                v.release = .Some(release)
+            }
+            if v.installed && !v.linked && v.version != "system" && !spec.starts_with("path:") {
+                verify_record(v)?
+            }
             if !v.installed && pinned.is_none() && spec.starts_with("prefix:") {
                 r.missing.push("$key@$spec")
                 r.inactive.insert(key.clone(), req.clone())

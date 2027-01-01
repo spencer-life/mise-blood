@@ -37,9 +37,8 @@ test "graph identities require an adjacent trusted uv lock with a matching label
         let pointer = "uv = { path = \".mise/locks/pipx-demo\", digest = \"$digest\" }\n"
         let lock = "lockfile_version = 3\n[[tools.\"pipx:demo\"]]\nversion = \"4.1.0\"\n$pointer"
         std.sys.write_text("/project/mise.lock", lock)?
-        let untrusted = pins("/project/mise.lock", [])?.get("pipx:demo")?
-        assert untrusted[0].uv_file.is_empty()
-        assert uv_label(dirs, untrusted[0]) == digest
+        assert (try pins("/project/mise.lock", [])).is_err()
+        assert (try pins("/project/mise.lock", ["/project/.mise"])).is_err()
         let pinned = pins("/project/mise.lock", ["/project"])?.get("pipx:demo")?
         assert pinned[0].uv_file == file
         assert uv_label(dirs, pinned[0]) == graph_label("$head$tail")

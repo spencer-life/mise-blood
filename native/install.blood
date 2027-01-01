@@ -38,7 +38,7 @@ priv fn install_options(p: Project, cli: Cli) -> Installation needs { std.sys.En
             opts.offline = true
         }
     }
-    for key in ["MISE_FORCE", "MISE_LOCKFILE", "MISE_GENERATE_LOCKFILES"] {
+    for key in ["MISE_FORCE", "MISE_GENERATE_LOCKFILES", "MISE_LOCKED_VERIFY_PROVENANCE"] {
         if flag_env(key)? { fail unsupported("install with $key") }
     }
     opts
@@ -48,14 +48,19 @@ priv fn install_options(p: Project, cli: Cli) -> Installation needs { std.sys.En
 // layout, without redirecting an existing policy to a different mirror.
 priv fn check_download_policy(p: Project) needs { std.sys.Env } fails { Problem } {
     for (key, _) in std.sys.Env.vars() {
-        for prefix in ["MISE_NODE_", "MISE_GO_", "MISE_PYTHON_", "MISE_AQUA_", "MISE_BUN_", "MISE_DENO_",
+        for override in ["MISE_OS", "MISE_ARCH", "MISE_LIBC", "MISE_PLATFORM", "MISE_LOCKED_SCOPES",
+            "MISE_GPG_VERIFY", "MISE_ALL_COMPILE", "MISE_TRUST_LOCKFILES", "MISE_PROVENANCE_API_FAILURES_FATAL"] {
+            if key == override { fail unsupported("install with $key") }
+        }
+        for prefix in ["MISE_BACKENDS_", "MISE_NODE_", "MISE_GO_", "MISE_PYTHON_", "MISE_AQUA_", "MISE_BUN_", "MISE_DENO_",
             "MISE_GITHUB_", "MISE_LOCKFILE_", "MISE_URL_REPLACEMENTS", "MISE_ALWAYS_KEEP_", "MISE_VERIFY_"] {
             if key.starts_with(prefix) && !key.ends_with("_VERSION") { fail unsupported("install with $key") }
         }
     }
     for layer in settings_layers(p) {
         let .Some(settings) = layer.doc.get_table("settings") else { continue }
-        for key in ["url_replacements", "node", "go", "python", "bun", "deno", "aqua", "github", "verify",
+        for key in ["arch", "os", "libc", "platform", "locked_verify_provenance", "locked_scopes", "gpg_verify",
+            "all_compile", "trust_lockfiles", "provenance_api_failures_fatal", "github_attestations", "url_replacements", "node", "go", "python", "bun", "deno", "aqua", "github", "verify",
             "always_keep_install", "always_keep_download", "lockfile_mode", "generate_lockfiles"] {
             if settings.get(key).is_some() { fail unsupported("install with settings.$key") }
         }

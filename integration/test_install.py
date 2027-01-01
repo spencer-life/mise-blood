@@ -161,6 +161,15 @@ class Install(unittest.TestCase):
         for bad in (
             original.replace('specifiers = ["1"]', 'specifiers = ["2"]'),
             original.replace("1.2.3-linux", "1.2.4-linux"),
+            original.replace('specifiers = ["1"]', ""),
+            original.replace("core:node", "core:node[flavor=other]"),
+            original.replace("core:node", "core:python"),
+            original.replace(
+                "specifiers =", 'options = { bin = "other" }\nspecifiers ='
+            ),
+            original.replace(
+                "specifiers =", 'unsupported_platforms = "linux-x64"\nspecifiers ='
+            ),
             original.replace('linux-x64"]', 'linux-arm64"]'),
             original.replace("https://nodejs.org", "http://nodejs.org"),
             original.replace("https://nodejs.org", "https://nodejs.org@host"),
@@ -187,6 +196,7 @@ class Install(unittest.TestCase):
             (NODE, PROGRAM),
             ("other/file", PROGRAM),
             (f"{TREE}/.mise-blood.toml", b"forged"),
+            (f"{TREE}/.mise-bins/README", b"invalid bin override"),
         ]:
             with self.subTest(member=entry[0]):
                 self.release(tar([(NODE, PROGRAM), entry]))
@@ -195,6 +205,7 @@ class Install(unittest.TestCase):
                 self.assertFalse((self.data / "outside").exists())
         for bad in (
             tar([(NODE, b"<html>")]),
+            tar([(NODE, b"#!/")]),
             tar([(f"{TREE}/README", b"only docs")]),
             tar(
                 [
@@ -263,6 +274,110 @@ class Install(unittest.TestCase):
         alias = self.archive.with_suffix(".link")
         alias.symlink_to(self.archive)
         self.invoke("install", "--archive", alias, status=1)
+        self.assertFalse(self.installs.exists())
+
+    def test_conf_d_lock_must_also_be_trusted(self):
+        self.release(tar([(NODE, PROGRAM)]))
+        fragment = self.f.project / ".mise/conf.d"
+        fragment.mkdir(parents=True)
+        self.config.rename(fragment / "tools.toml")
+        self.lock.rename(fragment.parent / "mise.lock")
+        self.f.env["MISE_TRUSTED_CONFIG_PATHS"] = str(fragment)
+        self.install(1)
+        self.assertFalse(self.installs.exists())
+        self.f.env["MISE_TRUSTED_CONFIG_PATHS"] = str(fragment.parent)
+        self.install()
+
+    def test_release_settings_cannot_be_ignored(self):
+        self.release(tar([(NODE, PROGRAM)]))
+        for key, value in (
+            ("MISE_LOCKFILE", "0"),
+            ("MISE_ARCH", "arm64"),
+            ("MISE_OS", "darwin"),
+            ("MISE_LIBC", "musl"),
+            ("MISE_LOCKED_VERIFY_PROVENANCE", "1"),
+            ("MISE_PROVENANCE_API_FAILURES_FATAL", "1"),
+            ("MISE_NODE_MIRROR_URL", "local"),
+            ("MISE_CACHE_DIR", str(self.version)),
+        ):
+            with self.subTest(name=key):
+                before = self.f.env.copy()
+                self.f.env[key] = value
+                self.install(1)
+                self.assertFalse(self.installs.exists())
+                self.f.env = before
+        original = self.config.read_text()
+        for setting in (
+            "lockfile=false",
+            'arch="arm64"',
+            "locked_verify_provenance=true",
+        ):
+            self.config.write_text(original + "[settings]\n" + setting + "\n")
+            self.install(1)
+            self.assertFalse(self.installs.exists())
+
+    def test_platform_filter_and_unsupported_overrides_cannot_install(self):
+        self.release(tar([(NODE, PROGRAM)]))
+        original = self.config.read_text()
+        for macos in ('"macos"', '["macos"]'):
+            self.config.write_text(
+                '[tools]\nnode = { version="1", os=' + macos + " }\n"
+            )
+            self.install()
+            self.assertFalse(self.installs.exists())
+            self.invoke("install", "--archive", "release", "node", status=1)
+        for fields in (
+            'version="1", path="."',
+            'version="1", prefix="1"',
+            'version="1", os=42',
+        ):
+            self.config.write_text("[tools]\nnode = { " + fields + " }\n")
+            self.install(1)
+        for prefix in (
+            'include=["other.toml"]\n',
+            '[tool_alias.node]\nbackend="github:acme/example"\n',
+            '[wrappers]\nnode="wrapper"\n',
+            '[settings]\nlocked="yes"\n',
+            '[settings]\ndisable_tools="node"\n',
+        ):
+            self.config.write_text(prefix + original)
+            self.install(1)
+            self.assertFalse(self.installs.exists())
+
+    def test_same_version_different_archive_is_not_reused(self):
+        self.release(tar([(NODE, PROGRAM)]))
+        self.install()
+        self.release(tar([(NODE, PROGRAM + b"# changed\n")]))
+        self.assertIn("checksum", self.install(1).stderr)
+        self.invoke("exec", "--", "node", "bad", status=1)
+        self.assertEqual((self.version / "bin/node").read_bytes(), PROGRAM)
+
+    def test_backend_slug_collision_does_not_reuse_another_repository(self):
+        for owner, status in (("AcmeTeam", 0), ("acme-team", 1)):
+            self.release(
+                PROGRAM,
+                tool=f"github:{owner}/example",
+                url=f"https://github.com/{owner}/example/releases/download/v1.2.3/example",
+            )
+            self.install(status)
+        self.invoke("which", "example", status=1)
+        self.config.write_text("")
+        inventory = self.invoke("ls", "--installed", "--json").stdout
+        self.assertIn("github:AcmeTeam/example", inventory)
+        self.assertNotIn("github:acme-team/example", inventory)
+
+    def test_rejects_non_regular_zip_entry(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            info = zipfile.ZipInfo("example")
+            info.external_attr = (stat.S_IFIFO | 0o755) << 16
+            archive.writestr(info, PROGRAM)
+        self.release(
+            buf.getvalue(),
+            tool=SINGLE,
+            url="https://github.com/acme/example/releases/download/v1.2.3/linux.zip",
+        )
+        self.install(1)
         self.assertFalse(self.installs.exists())
 
     def test_offline_is_honored_in_every_position(self):

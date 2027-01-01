@@ -62,7 +62,9 @@ priv fn output_path(layout: Layout, path: str) -> str fails { std.os.Errno } {
     if !checked_name(value) { fail bad_archive() }
     if !layout.tree.is_empty() {
         if value == layout.tree { return "" }
-        return std.text.strip_prefix(value, "${layout.tree}/") ?? fail bad_archive()
+        let child = std.text.strip_prefix(value, "${layout.tree}/") ?? fail bad_archive()
+        if child.starts_with(".mise") || child == "incomplete" || child == "postinstall-token" { fail bad_archive() }
+        return child
     }
     let name = std.path.file_name(value) ?? fail bad_archive()
     if layout.programs.contains(name) { "bin/$name" } else { "" }
@@ -168,6 +170,8 @@ priv fn unpack_zip(root: std.os.DirFd, layout: Layout, raw: [u8])
         let path = output_path(layout, entry.path)?
         if path.is_empty() || entry.path.ends_with("/") { continue }
         let mode = entry.external_attrs >> 16
+        let kind = mode & 0o170000
+        if kind != 0 && kind != 0o100000 { fail bad_archive() }
         let file = new_member(root, path, layout.tree.is_empty() || (mode & 0o111) != 0)?
         defer std.os.close_quiet(move file)
         let bytes = archive.bytes_at(i, opts) ?? fail bad_archive()

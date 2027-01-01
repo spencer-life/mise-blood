@@ -22,6 +22,7 @@ pub struct Catalog {
     pub locked_roots: Vec<str> = [],
     pub locked: bool = false,
     pub require_lock: bool = false,
+    pub use_lockfile: bool = true,
 }
 
 pub struct Version {
@@ -122,7 +123,25 @@ priv fn spec_from(v: toml.Value) -> str {
     ""
 }
 
+priv fn valid_request_shape(item: toml.Value) -> bool {
+    if item is .Str(_) { return true }
+    if !(item is .Table(_)) { return false }
+    let selectors: u64 = 0
+    for field in ["version", "prefix", "path"] {
+        if item.get(field).is_none() { continue }
+        if item.get_str(field).is_none() { return false }
+        selectors += 1
+    }
+    if selectors != 1 { return false }
+    let .Some(os) = item.get("os") else { return true }
+    if os is .Str(_) { return true }
+    let .Array(entries) = os else { return false }
+    for value in entries { if !(value is .Str(_)) { return false } }
+    true
+}
+
 priv fn include_version(v: toml.Value) -> bool {
+    if v.get_str("os") is .Some(name) { return name == "linux" }
     let .Some(os) = v.get_array("os") else { return true }
     for item in os {
         if item is .Str(s) {
@@ -134,11 +153,25 @@ priv fn include_version(v: toml.Value) -> bool {
 
 pub fn load(mut c: Catalog, doc: toml.Value, source: str, root: str = "") {
     if !local_config(doc) { c.management_unsupported = true }
+    for key in ["include", "tool_alias", "wrappers"] {
+        if doc.get(key).is_some() { c.unsupported.push("unsupported tool configuration: $key") }
+    }
     if doc.get_table("tool_config") is .Some(config) {
+        if config.get("locked").is_some() && config.get_bool("locked").is_none() {
+            c.unsupported.push("invalid tool_config.locked setting")
+        }
         if config.get_bool("locked") ?? false { c.locked_roots.push(lock_scope(source)) }
     }
     if doc.get_table("settings") is .Some(settings) {
         if settings.get_bool("locked") is .Some(locked) { c.locked = locked }
+        else if settings.get("locked").is_some() { c.unsupported.push("invalid locked setting") }
+        if settings.get("disable_tools").is_some() && settings.get_array("disable_tools").is_none() {
+            c.unsupported.push("unsupported disable_tools setting")
+        }
+        if settings.get("lockfile").is_some() {
+            if settings.get_bool("lockfile") is .Some(enable) { c.use_lockfile = enable }
+            else { c.unsupported.push("invalid lockfile setting") }
+        }
         if settings.get_str("install_layout") is .Some(layout) { c.identity = layout == "identity" }
         if settings.get_array("disable_tools") is .Some(disabled) {
             c.disabled.clear()
@@ -163,10 +196,13 @@ pub fn load(mut c: Catalog, doc: toml.Value, source: str, root: str = "") {
         let excluded: Vec<str> = []
         if entry.value is .Array(items) {
             for item in items {
+                if !valid_request_shape(item) { c.unsupported.push("invalid tool selectors for $key") }
                 if !local_spec(item) { c.management_unsupported = true }
                 if include_version(item) { versions.push(spec_from(item)) }
                 else { excluded.push(spec_from(item)) }
             }
+        } else if !valid_request_shape(entry.value) {
+            c.unsupported.push("invalid tool selectors for $key")
         } else if include_version(entry.value) {
             if !local_spec(entry.value) { c.management_unsupported = true }
             versions.push(spec_from(entry.value))

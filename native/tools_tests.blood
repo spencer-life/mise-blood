@@ -37,7 +37,7 @@ test "a lock pins a missing install and never silently falls back" {
         std.sys.Fs.make_dir_all("/tools/node/26.18.1/bin")?
         std.sys.Fs.make_dir_all("/project")?
         std.sys.write_text("/project/mise.lock", "lockfile_version = 3\n[[tools.node]]\nversion = \"26.15.0\"\nbackend = \"core:node\"\nspecifiers = [\"26\"]\n")?
-        let c = Catalog {}
+        let c = Catalog { trusted_lock_roots: ["/project"] }
         load(mut c, toml.parse("[tools]\nnode = \"26\"")?, "/project/mise.toml")
         let missing = resolve(c)?
         assert missing.paths.is_empty()
@@ -143,7 +143,7 @@ test "invalid lock metadata and unsupported install layouts cannot select a tool
         std.sys.Fs.make_dir_all("/tools/node/24.0.0/bin")?
         std.sys.Fs.make_dir_all("/project")?
         std.sys.write_text("/project/mise.lock", "[[tools.node]]\nbackend = \"core:node\"\n")?
-        let c = Catalog {}
+        let c = Catalog { trusted_lock_roots: ["/project"] }
         load(mut c, toml.parse("[tools]\nnode = \"24\"")?, "/project/mise.toml")
         assert (try resolve(c)).is_err()
         std.sys.Env.Test.set("MISE_INSTALL_LAYOUT", "identity")
@@ -161,7 +161,7 @@ test "a locked npm graph selects its own directory, never the plain sibling" {
         let lock = "[[tools.\"npm:prettier\"]]\nversion = \"3.7.1\"\nbackend = \"npm:prettier\"\n"
         lock.push("aube = { digest = \"sha256:$digest\", path = \".mise/locks/npm-prettier/3.7.1\" }\n")
         std.sys.write_text("/project/mise.lock", lock)?
-        let c = Catalog {}
+        let c = Catalog { trusted_lock_roots: ["/project"] }
         load(mut c, toml.parse("[tools]\n\"npm:prettier\" = \"3.7.1\"")?, "/project/mise.toml")
         std.sys.Fs.make_dir_all("/tools/npm-prettier/3.7.1/bin")?
         let missing = resolve(c)?
@@ -198,7 +198,7 @@ test "only supported positive lock revisions honor request bindings" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
         std.sys.Fs.make_dir_all("/project")?
-        let c = Catalog {}
+        let c = Catalog { trusted_lock_roots: ["/project"] }
         asdf(mut c, "node 26.15.0", "/project/.tool-versions")
         let lock = "[[tools.node]]\nversion = \"24.9.0\"\nspecifiers = [\"26.15.0\"]\n"
         for header in ["", "lockfile_version = 0\n"] {
@@ -222,7 +222,7 @@ test "unbound lock entries use version ordering and explicit prefix boundaries" 
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
         std.sys.Fs.make_dir_all("/project")?
-        let c = Catalog {}
+        let c = Catalog { trusted_lock_roots: ["/project"] }
         asdf(mut c, "node 26", "/project/.tool-versions")
         let lock = "[tools]\nnode = [\"26.9.9\", \"26.10.0\"]\n"
         std.sys.write_text("/project/mise.lock", lock)?
@@ -239,7 +239,7 @@ test "lock revisions reject incompatible metadata and escaping graph pointers" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
         std.sys.Fs.make_dir_all("/project")?
-        let c = Catalog {}
+        let c = Catalog { trusted_lock_roots: ["/project"] }
         asdf(mut c, "node 26", "/project/.tool-versions")
         let lock = "lockfile_version = 2\n[[tools.node]]\nversion = \"26.0.0\"\n"
         let digest = std.text.repeat("c", 64)
@@ -266,7 +266,7 @@ test "explicit tool overrides never dispatch an unbound installed version under 
         let lock = "lockfile_version = 3\n[[tools.node]]\nversion = \"26.15.0\"\nbackend = \"core:node\"\nspecifiers = [\"26\"]\n"
         std.sys.write_text("/project/mise.lock", lock)?
         for policy in ["[tool_config]\nlocked = true\n", "[settings]\nlocked = true\n", ""] {
-            let c = Catalog {}
+            let c = Catalog { trusted_lock_roots: ["/project"] }
             std.sys.Env.Test.unset("MISE_LOCKED")
             if policy.is_empty() { std.sys.Env.Test.set("MISE_LOCKED", "1") }
             load(mut c, toml.parse("${policy}[tools]\nnode = \"26\"")?, "/project/mise.toml")
