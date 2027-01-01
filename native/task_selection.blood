@@ -44,6 +44,7 @@ priv struct TaskListOptions {
     ls: bool = false,
     custom: bool = false,
     complete: bool = false,
+    usage: bool = false,
     word: str = "",
     all: bool = false,
     scope: bool = false,
@@ -66,6 +67,7 @@ priv fn task_list_options(args: Vec<str>) -> TaskListOptions fails { Problem } {
             "-x" | "--extended" => opts.extended = true
             "-a" | "--all" => opts.all = true
             "--complete" => opts.complete = true
+            "--usage" => opts.usage = true
             "--complete-word" => opts.word = option_value(args, mut i)?
             "--tag" => opts.tags.push(option_value(args, mut i)?)
             "--sort" => opts.column = option_value(args, mut i)?
@@ -85,15 +87,15 @@ priv fn task_list_options(args: Vec<str>) -> TaskListOptions fails { Problem } {
         "name" | "source" | "alias" | "description" => {}
         _ => fail invalid("expected --sort name, source, alias or description")
     }
-    if opts.names_only && (opts.extended || opts.json) {
-        fail invalid("--name-only conflicts with --json and --extended")
+    if opts.names_only && (opts.extended || opts.json || opts.usage) {
+        fail invalid("--name-only conflicts with --json, --extended and --usage")
     }
     opts
 }
 
 priv fn list_globals(opts: TaskListOptions, p: Project) -> bool
     needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
-    if opts.scope || opts.complete { return true }
+    if opts.scope || opts.complete || opts.usage { return true }
     if std.sys.Env.var("MISE_TASK_LS_GLOBAL").is_some() { return flag_env("MISE_TASK_LS_GLOBAL")? }
     let listed = true
     for layer in settings_layers(p) {

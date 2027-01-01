@@ -20,6 +20,12 @@ See [task execution](port.md#tasks) for the base scheduler and trust rules.
   `--global` to list only global tasks, or `--no-global` to exclude them.
   This setting changes listing only. The shell can still complete and run global tasks.
 
+`miseblood tasks --usage` exports declarative KDL metadata, including flags,
+arguments, defaults, choices, aliases and dependency hints. It uses the same
+bounded parser as `tasks info` and rejects executable completions. Arguments
+after `--` go to every selected root. A following `:::` is literal. See the
+[usage export tests](../integration/test_task_usage_export.py) for examples.
+
 The [selection tests](../integration/test_task_selection.py) compare names, JSON and execution
 with the reference CLI. Remote task files and full monorepo discovery remain unsupported.
 

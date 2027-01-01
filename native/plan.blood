@@ -39,7 +39,10 @@ priv fn requests(rest: Vec<str>) -> Vec<Call> fails { Problem } {
         while i < rest.len() && rest[i] != ":::" {
             if rest[i] == "--" {
                 i += 1
+                // Arguments following -- apply to every selected root. A
+                // literal ::: after this delimiter is an ordinary argument.
                 while i < rest.len() {
+                    for root in mut result { root.args.push(rest[i].clone()) }
                     request.args.push(rest[i].clone())
                     i += 1
                 }

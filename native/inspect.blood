@@ -230,6 +230,7 @@ priv fn list_tasks(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, s
         print_task_candidates(b, names, opts.word)?
         return
     }
+    if opts.usage { export_task_usage(b, names, p)?; return }
     let names_only = opts.names_only
     let extended = opts.extended
     let json = opts.json
