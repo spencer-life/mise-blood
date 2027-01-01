@@ -138,7 +138,8 @@ class ShellCompletion(unittest.TestCase):
         try:
             read_prompt(fd)
             if shell == "zsh":
-                os.write(fd, b"autoload -Uz compinit; compinit -D; unsetopt beep\n")
+                # Omit unsafe host fpath entries without accepting a prompt in CI.
+                os.write(fd, b"autoload -Uz compinit; compinit -D -i; unsetopt beep\n")
                 read_prompt(fd)
             setup = (
                 r"""mise-blood() { builtin printf 'ARG'; """
@@ -243,8 +244,12 @@ class ShellCompletion(unittest.TestCase):
         script = r"""
         if eval "$("$1" completion zsh)"; then exit 3; fi
         if (( $+functions[__mise_blood_complete] )); then exit 4; fi
+        mkdir -m 777 "$HOME/unsafe" || exit 6
+        fpath+=("$HOME/unsafe")
         autoload -Uz compinit
-        compinit -D
+        compinit -D -i || exit 7
+        (( ! ${fpath[(Ie)$HOME/unsafe]} )) || exit 8
+        rmdir "$HOME/unsafe" || exit 9
         compdef existing mise
         eval "$("$1" completions zsh)"
         [[ "$_comps[mise]" == existing ]] || exit 5
