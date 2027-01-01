@@ -88,7 +88,7 @@ pub fn install_all(items: Vec<Pending>, local: str, quiet: bool)
             fail std.sys.io(.Denied, "unsafe, occupied or incomplete installation slot")
         }
     }
-    for root in [data.clone(), dirs.cache.clone()] {
+    for root in [data.clone(), dirs.cache.clone(), dirs.state.clone()] {
         ensure_store(root) catch {
             std.os.Errno { .. } => fail std.sys.io(.Denied, "expected user-owned, canonical data and cache directories")
         }

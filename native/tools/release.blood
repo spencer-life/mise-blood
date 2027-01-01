@@ -38,6 +38,11 @@ priv fn pinned_release(item: toml.Value) -> Release {
     for field in fields {
         match field.key {
             "url" | "url_api" | "checksum" => {}
+            // A trusted lock may record a GitHub attestation together with
+            // its verified digest. Re-verification policies are rejected in
+            // check_download_policy. No online attestation check is implied.
+            "provenance" if (record.get_str("provenance") ?? "") == "github-attestations" &&
+                (record.get_str("url") ?? "").starts_with("https://github.com/") => {}
             "provenance" | "repository_ids" => return Release { reason: "additional verification is required" }
             _ => return Release { reason: "unsupported linux-x64 metadata" }
         }

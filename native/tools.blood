@@ -23,6 +23,7 @@ pub struct Catalog {
     pub locked: bool = false,
     pub require_lock: bool = false,
     pub use_lockfile: bool = true,
+    pub installing: bool = false,
 }
 
 pub struct Version {
@@ -38,6 +39,7 @@ pub struct Version {
     pub linked: bool = false,
     pub graph_pin: bool = false,
     pub release: Option<Release> = .None,
+    pub may_fetch: bool = false,
 }
 
 pub struct Roots {

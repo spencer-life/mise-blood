@@ -67,12 +67,27 @@ priv fn check_download_policy(p: Project) needs { std.sys.Env } fails { Problem 
     }
 }
 
+priv fn direct_request(v: mbl.tools.Version) -> bool {
+    if !v.may_fetch || v.backend != "core:${v.name}" || v.linked || v.graph_pin ||
+        (v.name != "node" && v.name != "go") { return false }
+    if v.version == "latest" || v.version == "*" || mbl.tools.stable_triple(v.version) { return true }
+    if v.version.len() > 20 { return false }
+    let parts = v.version.split(".")
+    if parts.len() > 2 { return false }
+    for part in parts {
+        if part.is_empty() { return false }
+        for i in 0..part.len() { if !std.text.is_ascii_digit(part.byte(i)) { return false } }
+    }
+    true
+}
+
 priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, mbl.tools.Publish }
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
     fails { Problem, std.sys.IoError } {
     let opts = install_options(p, cli)?
     let catalog = c.clone()
     catalog.require_lock = opts.locked
+    catalog.installing = true
     let versions = mbl.tools.install_selection(catalog, opts.specs)?
     let missing: Vec<mbl.tools.Version> = []
     for v in versions {
@@ -92,13 +107,33 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
     if opts.dry { return 0 }
     check_download_policy(p)?
     if opts.offline && opts.local.is_empty() { fail invalid("offline: supply a locked local release with --archive PATH") }
+    if opts.local.is_empty() && (flag_env("MISE_PREFER_OFFLINE")? ||
+        (settings_layers(p).any { layer => layer.doc.get_table("settings") is .Some(s) && (s.get_bool("prefer_offline") ?? false) })) {
+        fail invalid("prefer_offline: specify a locked local archive")
+    }
     let pending: Vec<mbl.tools.Pending> = []
+    // Refuse unsupported requests in the whole batch before any network IO.
     for v in missing {
         let id = "${v.name}@${v.version}"
-        let release = v.release ?? fail invalid("$id needs a matching release in mise.lock")
-        if !release.reason.is_empty() { fail invalid("$id: ${release.reason}") }
-        let asset = mbl.tools.plan_asset(v, release) ?? fail invalid("$id: unsupported release or URL mismatch")
-        pending.push(mbl.tools.Pending { version: v.clone(), asset })
+        if v.release is .Some(locked) {
+            if !locked.reason.is_empty() { fail invalid("$id: ${locked.reason}") }
+            if mbl.tools.plan_asset(v, locked).is_none() { fail invalid("$id: unsupported release or URL mismatch") }
+        } else if !v.may_fetch || !opts.local.is_empty() || !direct_request(v) {
+            fail invalid("$id needs a matching release in mise.lock")
+        }
+    }
+    for item in missing {
+        let v = item.clone()
+        let release = if item.release is .Some(pin) { pin.clone() } else {
+            if !mbl.tools.stable_triple(item.version) {
+                let version = latest_release(p, item.name, item.version, opts.offline)? ??
+                    fail invalid("no matching stable release for ${item.name}@${item.version}")
+                v = mbl.tools.direct_version(item, version)?
+            }
+            mbl.tools.official_release(v.name, v.version)?
+        }
+        let asset = mbl.tools.plan_asset(v, release) ?? fail invalid("unsupported release or URL mismatch")
+        pending.push(mbl.tools.Pending { version: v, asset })
     }
     mbl.tools.install_all(pending, opts.local, opts.quiet)?
     0

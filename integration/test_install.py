@@ -149,6 +149,35 @@ class Install(unittest.TestCase):
                 )
                 self.assertFalse((slot / "LICENSE").exists())
 
+    def test_direct_requests_respect_lock_and_network_policy(self):
+        self.config.write_text('[tools]\nnode="26"\ngo={prefix="1.26"}\n')
+        self.invoke("install", "--dry-run")
+        self.invoke("install", "--dry-run-code", status=1)
+        self.assertIn("offline", self.invoke("install", status=1).stderr)
+        self.f.env.pop("MISE_OFFLINE")
+        self.invoke("install", "--locked", status=1)
+        self.invoke("install", "--locked", "node@26.1.2", status=1)
+        self.invoke("install", "--archive", "file", "node@26.1.2", status=1)
+        self.invoke("install", "node@26", "other@1.2.3", status=1)
+        self.invoke("install", "node@1.2.3-rc", status=1)
+        self.f.env["MISE_PREFER_OFFLINE"] = "1"
+        self.invoke("install", "node@26.1.2", status=1)
+        self.assertFalse(self.installs.exists())
+
+    def test_recorded_github_attestation_never_relaxes_a_reverification_policy(self):
+        self.release(
+            PROGRAM,
+            tool=SINGLE,
+            url="https://github.com/acme/example/releases/download/1.2.3/example",
+            extra='provenance = "github-attestations"\n',
+        )
+        self.f.env["MISE_LOCKED_VERIFY_PROVENANCE"] = "1"
+        self.install(1)
+        self.assertFalse(self.installs.exists())
+        self.f.env.pop("MISE_LOCKED_VERIFY_PROVENANCE")
+        self.install()
+        self.assertEqual(self.invoke("exec", "--", "example", "ok").stdout, "tool:ok\n")
+
     def test_checksum_is_required_before_extraction_or_execution(self):
         self.release(tar([(NODE, PROGRAM)]))
         self.archive.write_bytes(b"not even an archive")

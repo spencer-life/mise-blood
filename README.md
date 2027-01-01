@@ -48,11 +48,32 @@ The last command runs the prerequisite first, printing `Ready` and then
 `Hello, Blood CLI`. Only trust directories you have reviewed. Programs in
 a project run with your account's permissions.
 
+## Install a tool in a separate store
+
+This example downloads Node.js and verifies its signed checksum list.
+It requires `/usr/bin/curl`, `/usr/bin/gpgv` and `/usr/bin/sha256sum`.
+Run it from this checkout. The subshell keeps the tool store, cache and
+state separate from regular mise, and leaves the new files under `build/`.
+
+```sh
+(
+  mb="$PWD/build/mise-blood"
+  mkdir -p build/playground
+  cd build/playground || exit
+  export MISE_DATA_DIR="$PWD/data" MISE_CACHE_DIR="$PWD/cache"
+  export MISE_STATE_DIR="$PWD/state" MISE_CONFIG_DIR="$PWD/config"
+  export MISE_CEILING_PATHS="$(dirname "$PWD")" MISE_TRUSTED_CONFIG_PATHS="$PWD"
+  "$mb" install node@26
+  "$mb" exec node@26 -- node --version
+)
+```
+
 ## What you can do
 
 | Workflow | Examples |
 | --- | --- |
 | Find tools and versions | `search jq`, `registry node`, `latest -i node`, `ls-remote node@26 --json` |
+| Install a runtime | `install node@26`, `install go@1.26`, `exec node@26 -- node --version` |
 | Install from a lockfile | `install --dry-run`, `install --locked`, `install --locked --archive FILE node` |
 | Activate a shell | `activate bash`, `activate zsh`, `hook-env -s bash`, `deactivate` |
 | Select installed tools | `current`, `ls --current --json`, `where node`, `which python`, `bin-paths` |

@@ -26,7 +26,7 @@ Usage: mise-blood [-C DIR] [-E ENV] [--no-config] <command> [arguments]
                                          Inspect installed tools
   use [--pin] TOOL@X.Y.Z                 Pin an installed core version
   unuse --no-prune TOOL                   Remove a local pin only
-  install [--locked] [TOOL@VERSION]       Install supported locked releases
+  install [--locked] [TOOL@VERSION]       Install Node, Go or a locked release
   install --archive FILE TOOL             Verify and install a local release
   install --dry-run [TOOL@VERSION]        Check for missing installations
   link TOOL@VERSION PATH                  Register a trusted local tool

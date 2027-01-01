@@ -1,0 +1,162 @@
+namespace mbl.tools
+
+// Only stable triples can reach URL construction. Selectors such as "22"
+// are resolved through the same public feed and policy as the latest command.
+pub fn stable_triple(version: str) -> bool {
+    if version.len() > 32 || version.split(".").len() != 3 { return false }
+    for i in 0..version.len() {
+        let b = version.byte(i)
+        if b != '.' && !std.text.is_ascii_digit(b) { return false }
+    }
+    (try semver.Version.parse(version)).is_ok()
+}
+
+priv fn manifest_entry(body: str, filename: str) -> Option<str> {
+    let match_digest: Option<str> = .None
+    for row in body.lines() {
+        let fields = std.text.split_whitespace(row)
+        if fields.len() < 2 || (fields[1] != filename && fields[1] != "*$filename") { continue }
+        if fields.len() != 2 || match_digest.is_some() || !valid_sha256(fields[0]) { return .None }
+        match_digest = .Some(std.text.ascii_lower_str(fields[0]))
+    }
+    match_digest
+}
+
+// Pin the upstream *active* keyring, not a user's GnuPG trust database.
+// Updating the pin requires reviewing the Node project release keys again.
+priv const NODE_KEYS: str = "https://raw.githubusercontent.com/nodejs/release-keys/aa9c60e03ede6da1e133786ee621a6083b3a5e71/gpg-only-active-keys/pubring.kbx"
+priv const NODE_KEY_DIGEST: str = "1a27df3b391ebb75841536d27cc649c2baca2b8ad6588eb035b42e492c7bfab7"
+
+priv fn valid_signature_report(text: str) -> bool {
+    let verified = false
+    for row in text.lines() {
+        let fields = std.text.split_whitespace(row)
+        if fields.len() < 2 || fields[0] != "[GNUPG:]" { return false }
+        match fields[1] {
+            "VALIDSIG" => {
+                if verified || fields.len() < 11 { return false }
+                // Accept SHA-256, SHA-384 or SHA-512 in a binary or text signature.
+                if fields[9] != "8" && fields[9] != "9" && fields[9] != "10" { return false }
+                if fields[10] != "00" && fields[10] != "01" { return false }
+                verified = true
+            }
+            "BADSIG" | "ERRSIG" | "EXPSIG" | "REVKEYSIG" | "EXPKEYSIG" |
+            "KEYREVOKED" | "KEYEXPIRED" | "NO_PUBKEY" | "FAILURE" => return false
+            _ => {}
+        }
+    }
+    verified
+}
+
+priv fn node_release(version: str) -> Release
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("mise-blood-node-")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let cwd = dir.path()
+    let base = "https://nodejs.org/dist/v$version"
+    let file = "node-v$version-linux-x64.tar.gz"
+    let _ = fetch_https(NODE_KEYS, cwd, "node.kbx", 1048576)?
+    if checksum(cwd, "node.kbx")? != NODE_KEY_DIGEST {
+        fail std.sys.io(.Denied, "wrong Node.js release keyring checksum")
+    }
+    let _ = fetch_https("$base/SHASUMS256.txt", cwd, "sums", 1048576)?
+    let _ = fetch_https("$base/SHASUMS256.txt.sig", cwd, "sums.sig", 65536)?
+    let cmd = std.sys.command("/usr/bin/gpgv")
+    cmd.env = .Some(["PATH=/usr/bin:/bin", "LC_ALL=C", "GNUPGHOME=$cwd"])
+    cmd.cwd = cwd.clone()
+    cmd.args = ["--keyring", "./node.kbx", "--status-fd", "1", "--", "sums.sig", "sums"]
+    cmd.timeout_ns = 15000000000
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { .. } => fail std.sys.io(.Denied, "cannot verify Node.js checksums with the pinned active release keys")
+        std.sys.IoError { kind, .. } => fail std.sys.io(kind, "/usr/bin/gpgv")
+    }
+    if !valid_signature_report(out.stdout) { fail std.sys.io(.Denied, "unsupported Node.js release signature") }
+    let data = std.sys.Fs.read_regular_bounded_nofollow("$cwd/sums", 1048576)?
+    let manifest = data.to_str() ?? fail std.sys.io(.Invalid, "malformed Node.js checksum list")
+    let sha256 = manifest_entry(manifest, file) ?? fail std.sys.io(.Invalid, "no unique Node.js checksum")
+    Release { url: "$base/$file", sha256 }
+}
+
+priv fn go_digest(body: str, version: str, file: str) -> Option<str> fails { std.json.Bad } {
+    let releases = std.json.Cursor.new(body)
+    let digest: Option<str> = .None
+    loop {
+        let .Some(item) = releases.next_elem()? else { break }
+        if item.field("version")?.as_str()? != "go$version" || !item.field("stable")?.as_bool()? { continue }
+        let files = item.field("files")?
+        loop {
+            let .Some(entry) = files.next_elem()? else { break }
+            if entry.field("filename")?.as_str()? != file { continue }
+            if entry.field("os")?.as_str()? != "linux" || entry.field("arch")?.as_str()? != "amd64" ||
+                entry.field("version")?.as_str()? != "go$version" || entry.field("kind")?.as_str()? != "archive" ||
+                digest.is_some() { return .None }
+            let hex = entry.field("sha256")?.as_str()?
+            if !valid_sha256(hex) { return .None }
+            digest = .Some(std.text.ascii_lower_str(hex))
+        }
+    }
+    if !releases.at_end() { return .None }
+    digest
+}
+
+priv fn go_release(version: str) -> Release needs { std.sys.Process } fails { std.sys.IoError } {
+    let file = "go$version.linux-amd64.tar.gz"
+    let body = fetch_https("https://go.dev/dl/?mode=json&include=all", "/", "", 16777216)?
+    let digest = go_digest(body, version, file) catch {
+        std.json.Bad { .. } => fail std.sys.io(.Invalid, "unexpected Go release metadata")
+    }
+    let sha256 = digest ?? fail std.sys.io(.Invalid, "no unique Go checksum")
+    Release { url: "https://go.dev/dl/$file", sha256 }
+}
+
+pub fn official_release(name: str, version: str) -> Release
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    if !stable_triple(version) { fail std.sys.io(.Invalid, "expected a stable release version") }
+    match name {
+        "node" => node_release(version)?
+        "go" => go_release(version)?
+        _ => fail std.sys.io(.Invalid, "this tool requires a locked release")
+    }
+}
+
+test "only exact stable releases and a single matching checksum are accepted" {
+    assert stable_triple("26.15.1")
+    for value in ["26", "v26.1.2", "26.x.y", "26.0.1-rc", "26.0.1/other", "1.0.0+1", "1..0"] {
+        assert !stable_triple(value)
+    }
+    let digest = NODE_KEY_DIGEST
+    let row = "$digest  item.tar.gz\n"
+    assert manifest_entry("$row$digest  other.tar.gz\n", "item.tar.gz") == .Some(digest.clone())
+    assert manifest_entry("$row$row", "item.tar.gz").is_none()
+    assert manifest_entry(row, "item").is_none()
+    assert manifest_entry("short item.tar.gz", "item.tar.gz").is_none()
+}
+
+test "signature status needs one valid release signature without errors or weak hashes" {
+    let ok = "[GNUPG:] VALIDSIG KEY DATE TS 0 4 0 1 8 00 PRIMARY\n"
+    assert valid_signature_report(ok)
+    assert !valid_signature_report("$ok$ok")
+    assert !valid_signature_report("${ok}[GNUPG:] BADSIG KEY\n")
+    assert !valid_signature_report(ok.replace(" 8 ", " 2 "))
+    assert !valid_signature_report("[GNUPG:] GOODSIG KEY\n")
+}
+
+test "Go metadata binds the release, file, platform and checksum" {
+    let row = r#"[{"version":"go1.2.3","stable":true,"files":[{"filename":"x","version":"go1.2.3","os":"linux","arch":"amd64","kind":"archive","sha256":"HASH"}]}]"#
+    let body = row.replace("HASH", NODE_KEY_DIGEST)
+    assert go_digest(body, "1.2.3", "x")? == .Some(NODE_KEY_DIGEST)
+    assert go_digest(body, "1.2.3", "wrong")?.is_none()
+    assert go_digest(body.replace("amd64", "arm64"), "1.2.3", "x")?.is_none()
+    assert go_digest(body.replace("true", "false"), "1.2.3", "x")?.is_none()
+}
+
+pub fn direct_version(proposed: Version, version: str) -> Version
+    needs { std.sys.Env } fails { std.sys.IoError } {
+    if !proposed.may_fetch || !stable_triple(version) || !matches(proposed.version, version) {
+        fail std.sys.io(.Invalid, "mismatched release version")
+    }
+    let v = proposed.clone()
+    v.install_path = "${roots().installs}/${folder(v.name)}/$version"
+    v.version = version.clone()
+    v
+}

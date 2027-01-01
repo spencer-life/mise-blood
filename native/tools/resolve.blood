@@ -525,6 +525,7 @@ pub fn resolve(c: Catalog) -> Resolved needs { std.sys.Fs, std.sys.Env } fails {
                 r.unsupported.push("unsupported version request for $key")
                 continue
             }
+            v.may_fetch = c.installing && !locked && !strict && table.is_empty() && !req.source.starts_with("MISE_")
             if pinned is .Some(pin) {
                 let release = pin.release.clone()
                 if !valid_name(pin.backend) || pin.backend != v.backend || !pin.versioned ||
@@ -536,7 +537,7 @@ pub fn resolve(c: Catalog) -> Resolved needs { std.sys.Fs, std.sys.Env } fails {
             if v.installed && !v.linked && v.version != "system" && !spec.starts_with("path:") {
                 verify_record(v)?
             }
-            if !v.installed && pinned.is_none() && spec.starts_with("prefix:") {
+            if !v.installed && !c.installing && pinned.is_none() && spec.starts_with("prefix:") {
                 r.missing.push("$key@$spec")
                 r.inactive.insert(key.clone(), req.clone())
                 continue

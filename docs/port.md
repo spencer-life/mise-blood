@@ -165,7 +165,7 @@ for other providers, toolchain layouts and installations.
 
 | Operation | Boundary |
 | --- | --- |
-| `install`, `install --locked` | Resolve local requests, verify supported locked releases and install missing tools. |
+| `install`, `install --locked` | Install missing releases. Direct Node and Go downloads are available without a lock. The locked form requires matching pins for missing releases. |
 | `install --dry-run`, `install --dry-run-code` | Check for missing versions without network access or writes. The latter exits 1 when something is missing. |
 | `use --pin TOOL@X.Y.Z` | Select an installed stable core version in one local `mise.toml`. |
 | `unuse --no-prune TOOL` | Remove a local pin without removing the installation. |
@@ -189,12 +189,37 @@ directory you own. Data and cache directories must be free of symlinks and
 must not be writable by other users. These settings also control which
 existing installations the resolver can see.
 
+### Direct Node and Go releases
+
+Use `install node@26`, `install go@1.26` or an exact stable version. Without a
+matching local installation or lock, a prefix or `latest` uses the public
+version feed and its configured release-age cutoff. An exact version skips
+this lookup. A lock entry with an incompatible version or missing checksum
+blocks the direct download. `--locked` never chooses a new release.
+
+- For Node, the CLI downloads the project’s [active public keyring](https://github.com/nodejs/release-keys/tree/aa9c60e03ede6da1e133786ee621a6083b3a5e71/gpg-only-active-keys).
+  It verifies the pinned SHA-256 of the keyring, uses `/usr/bin/gpgv` to verify
+  the detached signature on `SHASUMS256.txt` and requires a unique digest
+  for the selected Linux x64 tarball. See the [Node verification guide](https://github.com/nodejs/node#verifying-binaries).
+  Releases signed by other keys fail. Updating the trusted keyring is a
+  deliberate source change. [GnuPG’s verifier](https://www.gnupg.org/documentation/manuals/gnupg/gpgv.html)
+  trusts its explicit keyring and does not refresh revocations.
+- For Go, the CLI matches the version, platform and filename in the
+  [Go download service](https://go.dev/dl/) release metadata and checks the
+  published SHA-256. The metadata and archive rely on the publisher’s HTTPS
+  service. This flow has no independent signature check.
+
+### Releases from a lockfile
+
 A trusted `mise.lock` can provide a Linux x64 asset for Node, Go, Bun, Deno,
 standalone Python and selected Aqua or GitHub releases. The release URL must
 match the supported host, repository, version and layout. The platform entry
-must have a SHA-256 digest. A missing digest, unsupported provenance requirement
-or package graph stops the installation. Keep using regular mise for those
-entries. The installer never runs downloaded scripts or postinstall hooks.
+must have a SHA-256 digest. As with [mise's default attestation policy](https://github.com/jdx/mise/blob/0390ac454c75d81dcb838089254506834998da1c/settings.toml#L2388-L2399),
+a trusted lockfile can vouch for a GitHub attestation recorded alongside
+the digest. The installer checks the archive digest without fetching the
+attestation again. It refuses required re-verification, other provenance
+types, missing checksums and package graphs. The installer never runs a
+downloaded script or a postinstall hook.
 
 Use `install --locked --archive FILE TOOL` to verify and install one matching
 archive without network access. `--offline`, `MISE_OFFLINE=1` or
