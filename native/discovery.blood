@@ -16,8 +16,7 @@ priv fn public_backend(value: str) -> bool {
 priv fn discover_tools(p: Project, cli: Cli) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError, Problem } {
     let catalog = tool_catalog(p)?
-    let opts = mbl.registry.Options { disabled: catalog.disabled.clone() }
-    if std.sys.Env.var_non_empty("MISE_DISABLE_TOOLS") is .Some(s) { opts.disabled = s.split(",") }
+    let opts = mbl.registry.Options { disabled: mbl.tools.disabled_names(catalog.disabled) }
     for (key, value) in std.sys.Env.vars() {
         if !key.starts_with("MISE_BACKENDS_") { continue }
         if !public_backend(value) { fail invalid("unsupported backend override") }

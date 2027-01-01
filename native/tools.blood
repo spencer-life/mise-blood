@@ -81,6 +81,15 @@ priv fn unalias(name: str) -> str {
     }
 }
 
+// The environment replaces the configured list. Normalize it the same
+// way as tool requests before resolving, displaying or installing a tool.
+pub fn disabled_names(configured: Vec<str>) -> Vec<str> needs { std.sys.Env } {
+    let .Some(value) = std.sys.Env.var_non_empty("MISE_DISABLE_TOOLS") else {
+        return configured.map { name => unalias(name.trim()) }
+    }
+    value.split(",").map { name => unalias(name.trim()) }
+}
+
 // Never interpret a backend URL, embedded options, control bytes, or a
 // filesystem path as an install directory. Use an explicit path: request.
 priv fn valid_name(name: str) -> bool {
@@ -188,7 +197,8 @@ pub fn load(mut c: Catalog, doc: toml.Value, source: str, root: str = "") {
         if settings.get_array("disable_tools") is .Some(disabled) {
             c.disabled.clear()
             for item in disabled {
-                if item is .Str(name) { c.disabled.push(unalias(name)) }
+                if item is .Str(name) { c.disabled.push(unalias(name.trim())) }
+                else { c.unsupported.push("expected a tool name in disable_tools") }
             }
         }
     }

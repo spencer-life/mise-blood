@@ -473,9 +473,7 @@ pub fn resolve(c: Catalog, use_environment: bool = true) -> Resolved needs { std
         r.unsupported.push("MISE_INSTALLS_DIR must be one absolute directory")
         return r
     }
-    let disabled = if std.sys.Env.var_non_empty("MISE_DISABLE_TOOLS") is .Some(value) {
-        value.split(",")
-    } else { c.disabled.clone() }
+    let disabled = disabled_names(c.disabled)
     let locks: Map<str, Map<str, Vec<Pin>>> = Map.new()
     let requests = if use_environment { effective_requests(c) } else { c.requests.clone() }
     let locked = invocation_locked(c)

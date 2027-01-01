@@ -42,6 +42,10 @@ This port does not persist source snapshots, so replacing inputs while preservin
 older timestamps can change the result relative to Rust. Use `--force` when
 timestamps are unreliable. Content hashing requires upstream mise.
 
+Inline commands become shell source after template expansion. In shared or
+global tasks, quote `"$MISE_ORIGINAL_CWD"` or `"$PWD"` instead of interpolating
+`{{ cwd }}` into shell commands. A directory name can contain shell syntax.
+
 Named templates can supply task defaults. For arguments, use a TOML `usage`
 string or `#USAGE` declarations in a task file. The parser handles required and
 optional positionals, short and long flags, option values, defaults, environment
@@ -298,6 +302,11 @@ directory you own. Data and cache directories must be free of symlinks and
 must not be writable by other users. These settings also control which
 existing installations the resolver can see.
 
+Archive checks cover the bytes supplied at installation time. The port cannot
+verify an existing installation tree. With `MISE_VERIFY_INSTALLS=1` or
+`settings.verify_installs = true`, `install` and `use` stop even if the version
+is already present. Use upstream mise for that policy.
+
 ### Direct Node and Go releases
 
 Use `install node@26`, `install go@1.26` or an exact stable version. Without a
@@ -352,8 +361,11 @@ Review project files, task scripts, executable directories and PATH as code.
 A child runs with your permissions. Use `mise-blood trust --show` to check the
 current directory. After review, `mise-blood trust` authorizes that directory
 and **all current and future descendants**. Supply a directory as an argument
-to select a different project. This approval covers future edits. A symlink
-target outside that tree requires its own approval. Use `mise-blood untrust`
+to select a different project. This approval covers future edits. For configuration,
+task directories, project-local `env._.path` directories and `path:` tools,
+a linked target outside the approved tree requires its own approval. Explicit
+external PATH entries and programs within each PATH directory remain part of
+the code you must review. Use `mise-blood untrust`
 or `mise-blood trust --untrust DIR` to remove an exact grant. A trusted
 ancestor still applies. Check with `trust --show` after removal.
 

@@ -848,6 +848,44 @@ set_gobin=false
         self.env["MISE_TRUSTED_CONFIG_PATHS"] += os.pathsep + str(outside)
         self.assertEqual(self.compare("exec", "--", "node", "ok"), "ok\n")
 
+    def test_link_requires_owned_directories_and_a_protected_lockfile(self):
+        path = self.vendor()
+        args = ("link", "node@26.22.0", str(path))
+        cache = Path(self.env["MISE_CACHE_DIR"])
+        data = Path(self.env["MISE_DATA_DIR"])
+        locks = cache / "lockfiles"
+        locks.mkdir()
+        slot = self.installs / "node/26.22.0"
+        for directory in (data, cache, locks, self.installs, slot.parent):
+            with self.subTest(directory=directory):
+                mode = directory.stat().st_mode
+                directory.chmod(0o777)
+                try:
+                    self.assert_refused(*args)
+                    self.assertFalse(slot.is_symlink())
+                finally:
+                    directory.chmod(mode)
+        (lock,) = locks.iterdir()
+        lock.chmod(0o666)
+        self.assert_refused(*args)
+        self.assertFalse(slot.is_symlink())
+        lock.chmod(0o600)
+        self.assertEqual(self.invoke(self.blood, *args).returncode, 0)
+        self.assertEqual(slot.readlink(), path)
+
+    def test_project_path_directory_link_needs_separate_approval(self):
+        outside = self.project.with_name("outside")
+        outside.mkdir()
+        script(outside / "fixture-path", ECHO)
+        (self.project / "bin").symlink_to(outside)
+        self.config.write_text('[env]\n_.path=["bin"]\n')
+        self.assert_refused("exec", "--", "fixture-path", "outside")
+        self.assert_refused("hook-env", "-s", "bash", "--_snapshot")
+        self.env["MISE_TRUSTED_CONFIG_PATHS"] += f":{outside}"
+        approved = self.invoke(self.blood, "exec", "--", "fixture-path", "ok")
+        self.assertEqual(approved.returncode, 0, approved.stderr)
+        self.assertEqual(approved.stdout, "ok\n")
+
     def test_link_honors_the_original_version_lock(self):
         # Rust derives its lock name from the cache and version, independent
         # of the installation root. Hold its actual files across a second store.

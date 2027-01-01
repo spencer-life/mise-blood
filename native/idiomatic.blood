@@ -49,9 +49,7 @@ priv fn version_settings(p: Project) -> VersionSettings
     if std.sys.Env.var("MISE_IDIOMATIC_VERSION_FILE_DISABLE_FILES") is .Some(entries) {
         cfg.excluded = entries.split(",").map { name => name.trim() }
     }
-    if std.sys.Env.var("MISE_DISABLE_TOOLS") is .Some(entries) {
-        cfg.disabled = entries.split(",").map { name => name.trim() }
-    }
+    cfg.disabled = mbl.tools.disabled_names(cfg.disabled)
     if std.sys.Env.var("MISE_LOCKFILE_IDIOMATIC_VERSION_FILES").is_some() {
         cfg.use_lock = flag_env("MISE_LOCKFILE_IDIOMATIC_VERSION_FILES")?
     }

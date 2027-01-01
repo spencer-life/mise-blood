@@ -30,9 +30,7 @@ priv fn inspection(p: Project, verb: str, catalog: mbl.tools.Catalog) -> mbl.too
                 info.nearest.push(f.source.clone())
             }
         }
-        info.disabled = if std.sys.Env.var_non_empty("MISE_DISABLE_TOOLS") is .Some(names) {
-            names.split(",").map { name => name.trim() }
-        } else { catalog.disabled.clone() }
+        info.disabled = mbl.tools.disabled_names(catalog.disabled)
     }
     info
 }

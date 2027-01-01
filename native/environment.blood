@@ -111,6 +111,9 @@ priv fn env_directives(mut changes: Changes, value: toml.Value, p: Project, root
                 dotenv(mut changes, p, path)?
             } else {
                 if path.contains(":") { fail invalid("a PATH entry contains a colon") }
+                // A project-relative directory may redirect to another tree.
+                // Explicit external PATH entries remain part of the reviewed configuration.
+                if below(path, root) { require_trust(p, path)? }
                 if !paths.contains(path) { paths.push(path) }
             }
         }

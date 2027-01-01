@@ -17,6 +17,7 @@ priv fn use_tools(p: Project, cli: Cli, args: Vec<str>) -> u8
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
     fails { Problem, std.sys.IoError } {
     use_scope(p)?
+    check_tree_policy(p)?
     let offline = flag_env("MISE_OFFLINE")? || flag_env("MISE_PREFER_OFFLINE")?
     let plan = mbl.editor.Selection { prepare: true, offline: cli.offline || offline }
     if std.sys.Env.var_non_empty("MISE_PIN").is_some() { plan.pin = .Some(flag_env("MISE_PIN")?) }

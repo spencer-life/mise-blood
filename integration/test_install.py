@@ -178,6 +178,47 @@ class Install(unittest.TestCase):
         self.install()
         self.assertEqual(self.invoke("exec", "--", "example", "ok").stdout, "tool:ok\n")
 
+    def test_install_tree_verification_is_never_silently_skipped(self):
+        self.release(tar([(NODE, PROGRAM)]))
+        original = self.config.read_text()
+        for value in ("true", '"bad"'):
+            self.config.write_text(
+                original + f"[settings]\nexperimental=true\nverify_installs={value}\n"
+            )
+            self.assertIn("verify_installs", self.install(1).stderr)
+            self.assertFalse(self.installs.exists())
+        self.config.write_text(original)
+        self.f.env["MISE_VERIFY_INSTALLS"] = "0"
+        self.install()
+        (self.version / "bin/node").write_bytes(b"modified")
+        for value in ("1", "invalid"):
+            self.f.env["MISE_VERIFY_INSTALLS"] = value
+            for args in (("install", "--dry-run"), ("install",), ("use", "node@1")):
+                self.assertIn(
+                    "MISE_VERIFY_INSTALLS", self.invoke(*args, status=1).stderr
+                )
+            self.assertIn("MISE_VERIFY_INSTALLS", self.install(1).stderr)
+        self.f.env.pop("MISE_VERIFY_INSTALLS")
+        self.config.write_text(original + "[settings]\nverify_installs=true\n")
+        self.assertIn("verify_installs", self.install(1).stderr)
+        self.assertEqual((self.version / "bin/node").read_bytes(), b"modified")
+
+    def test_disabled_names_cover_aliases_spaces_and_explicit_core_backend(self):
+        self.release(tar([(NODE, PROGRAM)]))
+        for disabled in ("nodejs", "core:node", "python, node", "core:nodejs"):
+            with self.subTest(disabled=disabled):
+                self.f.env["MISE_DISABLE_TOOLS"] = disabled
+                self.invoke("install", "--dry-run-code")
+                self.install()
+                self.assertFalse(self.installs.exists())
+                self.invoke("install", "--archive", "release", "node", status=1)
+        self.f.env.pop("MISE_DISABLE_TOOLS")
+        self.install()
+        for disabled in ("nodejs", "core:node", "python, node"):
+            self.f.env["MISE_DISABLE_TOOLS"] = disabled
+            self.invoke("which", "node", status=1)
+            self.assertEqual(self.invoke("bin-paths", "--json").stdout.strip(), "[]")
+
     def test_checksum_is_required_before_extraction_or_execution(self):
         self.release(tar([(NODE, PROGRAM)]))
         self.archive.write_bytes(b"not even an archive")

@@ -10,7 +10,21 @@ priv struct Installation {
     local: str = "",
 }
 
+// A release archive checksum does not verify a tree that may have changed
+// since installation. Respect this policy even for an already populated slot.
+priv fn check_tree_policy(p: Project) needs { std.sys.Env } fails { Problem } {
+    if flag_env("MISE_VERIFY_INSTALLS")? { fail unsupported("install with MISE_VERIFY_INSTALLS") }
+    for layer in settings_layers(p) {
+        let .Some(settings) = layer.doc.get_table("settings") else { continue }
+        if settings.get("verify_installs").is_some() &&
+            (settings.get_bool("verify_installs") ?? fail invalid("invalid verify_installs setting")) {
+            fail unsupported("install with settings.verify_installs")
+        }
+    }
+}
+
 priv fn install_options(p: Project, cli: Cli) -> Installation needs { std.sys.Env } fails { Problem } {
+    check_tree_policy(p)?
     let opts = Installation { quiet: cli.quiet || cli.silent, offline: cli.offline || flag_env("MISE_OFFLINE")? }
     let i: u64 = 0
     while i < cli.rest.len() {
@@ -48,6 +62,7 @@ priv fn install_options(p: Project, cli: Cli) -> Installation needs { std.sys.En
 // layout, without redirecting an existing policy to a different mirror.
 priv fn check_download_policy(p: Project) needs { std.sys.Env } fails { Problem } {
     for (key, _) in std.sys.Env.vars() {
+        if key == "MISE_VERIFY_INSTALLS" { continue } // Parsed before selection in install_options.
         for override in ["MISE_OS", "MISE_ARCH", "MISE_LIBC", "MISE_PLATFORM", "MISE_LOCKED_SCOPES",
             "MISE_GPG_VERIFY", "MISE_ALL_COMPILE", "MISE_TRUST_LOCKFILES", "MISE_PROVENANCE_API_FAILURES_FATAL"] {
             if key == override { fail unsupported("install with $key") }

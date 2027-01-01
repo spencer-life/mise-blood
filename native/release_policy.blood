@@ -68,7 +68,7 @@ priv fn release_policy(p: Project, name: str, offline: bool) -> Listing
             }
         }
         for item in settings.get_array("disable_tools") ?? [] {
-            if item is .Str(key) && names.contains(key) { policy.mirror = false }
+            if item is .Str(key) && names.contains(key.trim()) { policy.mirror = false }
         }
     }
     if flag_env("MISE_PREFER_OFFLINE")? { policy.mirror = false }
@@ -76,7 +76,7 @@ priv fn release_policy(p: Project, name: str, offline: bool) -> Listing
     if std.sys.Env.var("MISE_PRERELEASES").is_some() { policy.prerelease = flag_env("MISE_PRERELEASES")? }
     if std.sys.Env.var("MISE_MINIMUM_RELEASE_AGE") is .Some(age) { policy.age = age }
     if !tool_age.is_empty() { policy.age = tool_age }
-    for key in (std.sys.Env.var("MISE_DISABLE_TOOLS") ?? "").split(",") {
+    for key in mbl.tools.disabled_names([]) {
         if names.contains(key) { policy.mirror = false }
     }
     for key in ["MISE_VERSIONS_HOST_EXCLUDE", "MISE_URL_REPLACEMENTS", "MISE_MINIMUM_RELEASE_AGE_EXCLUDES",

@@ -198,14 +198,20 @@ priv fn slot_lock(dirs: Roots, tool: str, version: str) -> std.os.Fd
     needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
     let cache = pinned_root(dirs.cache)?
     defer std.os.DirFd.close_quiet(move cache)
+    owned_dir(cache)?
     let locks = subdir(cache, "lockfiles")?
     defer std.os.DirFd.close_quiet(move locks)
+    owned_dir(locks)?
     let id = lock_name("${dirs.cache}/$tool/$version/incomplete")
     let flags = std.sys.open_flags(.ReadWriteCreateNoFollow) | std.os.O_NONBLOCK | std.os.O_CLOEXEC
     let lock = locks.open_at_bytes(id, flags, 0o600)?
     errdefer std.os.close_quiet(move lock)
-    let info = std.sys.stat_meta(lock.fstat()?)
-    if !(info.kind is .File) || info.nlink != 1 { fail std.os.Errno { code: std.os.EPERM } }
+    let st = lock.fstat()?
+    let info = std.sys.stat_meta(st)
+    if !(info.kind is .File) || info.nlink != 1 || (info.mode & 0o022) != 0 ||
+        std.os.current_euid() != .Some(std.sys.stat_uid(st)) {
+        fail std.os.Errno { code: std.os.EPERM }
+    }
     std.os.flock(lock, .ExclusiveNonBlocking)?
     lock
 }
@@ -217,13 +223,16 @@ priv fn create_link(dirs: Roots, data: str, link: Link) -> u8
     let source = link.source.clone()
     let store = pinned_root(data)?
     defer std.os.DirFd.close_quiet(move store)
+    owned_dir(store)?
     let lock = slot_lock(dirs, tool, version)?
     defer std.os.close_quiet(move lock)
     if !clean_slot(dirs, tool, version) { return reject("installation is incomplete or busy") }
     let installs = subdir(store, "installs")?
     defer std.os.DirFd.close_quiet(move installs)
+    owned_dir(installs)?
     let dir = subdir(installs, tool)?
     defer std.os.DirFd.close_quiet(move dir)
+    owned_dir(dir)?
     if !safe_link_source(dirs, source) { return reject("link source or executable target changed") }
     // symlinkat is the no-replace operation. Never delete a slot, including
     // dangling links. A repeat of the exact same absolute link is harmless.
