@@ -108,6 +108,7 @@ class Vfox(unittest.TestCase):
         for settings in [
             {"MISEBLOOD_TRUSTED_CONFIG_PATHS": ""},
             {"MISE_DISABLE_TOOLS": "vfox:moonbeam"},
+            {"MISE_VFOX_PLUGIN_PATH": str(c.root)},
             {"MISE_MINIMUM_RELEASE_AGE": "2d"},
         ]:
             c.active("latest", "moonbeam", code=1, **settings)
@@ -347,3 +348,82 @@ end
         c.call("use", "--pin", "moonbeam@1", code=1)
         c.call("uninstall", "moonbeam@1.5.0", code=1)
         self.assertTrue(self.slot.exists())
+
+    def freeze(self):
+        self.installer(".tar.gz")
+        c = self.case
+        self.url = (
+            "https://github.com/demo/moonbeam/releases/download/v1.5.0/demo.tar.gz"
+        )
+        self.specification = self.specification.replace(self.asset.as_uri(), self.url)
+        self.download.write_text(self.specification)
+        self.lock = c.project / "mise.lock"
+        self.lock.write_text(f"""\
+lockfile_version = 5
+[[tools.moonbeam]]
+version = "1.5.0"
+backend = "vfox:moonbeam"
+specifiers = ["1.5.0"]
+[tools.moonbeam."platforms.linux-x64"]
+checksum = "sha256:{self.digest}"
+url = "{self.url}"
+""")
+        self.args = ["install", "--locked", "--archive", str(self.asset), "moonbeam"]
+
+    def test_offline_archive_uses_exact_project_lock(self):
+        c = self.case
+        self.freeze()
+        self.available.write_text("error('no version lookup')")
+        c.call("install", "--locked", "moonbeam", code=1)
+        c.call(*self.args, code=1, MISEBLOOD_TRUSTED_CONFIG_PATHS="")
+        self.assertFalse(self.folder.exists())
+        before = self.lock.read_bytes()
+        c.call(*self.args)
+        self.assertEqual(
+            c.call("exec", "--", "moonbeam", "pinned").stdout, "moonbeam pinned\n"
+        )
+        self.assertEqual(self.lock.read_bytes(), before)
+        self.download.write_text("error('already installed')")
+        c.call("install", "--locked")
+        self.lock.write_text(self.lock.read_text().replace(self.digest, "a" * 64))
+        c.call("exec", "--", "moonbeam", code=1)
+
+    def test_locked_checksum_can_supply_a_missing_provider_digest(self):
+        self.freeze()
+        self.download.write_text(
+            self.specification.replace(f'sha256 = "{self.digest}"', "")
+        )
+        self.case.call(*self.args)
+        self.assertEqual(
+            self.case.call("exec", "--", "moonbeam", "pinned").stdout,
+            "moonbeam pinned\n",
+        )
+
+    def test_lock_provider_and_archive_must_agree(self):
+        c = self.case
+        self.freeze()
+        original = self.lock.read_text()
+        for old, new in [
+            ("vfox:moonbeam", "asdf:moonbeam"),
+            ("vfox:moonbeam", "vfox:other"),
+            ("demo.tar.gz", "other.tar.gz"),
+            ("sha256:", "md5:"),
+            (self.digest, "f" * 64),
+            (self.url, self.asset.as_uri()),
+        ]:
+            with self.subTest(new=new):
+                self.lock.write_text(original.replace(old, new))
+                c.call(*self.args, code=1)
+                self.assertFalse(self.folder.exists())
+        self.lock.write_text(original)
+        for old, new in [
+            (self.digest, "f" * 64),
+            ("demo.tar.gz", "other.tar.gz"),
+            ("url =", 'headers = {test = "private"}, url ='),
+        ]:
+            self.download.write_text(self.specification.replace(old, new))
+            c.call(*self.args, code=1)
+        self.download.write_text(self.specification)
+        self.asset.write_text("different")
+        self.assertIn("SHA-256", c.call(*self.args, code=1).stderr)
+        self.assertFalse(self.folder.exists())

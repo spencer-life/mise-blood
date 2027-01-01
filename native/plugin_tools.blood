@@ -52,12 +52,21 @@ priv fn refresh_plugin_tool(p: Project, cli: Cli, opts: Installation, v: mbl.too
         plugin_present(v.name)? && !plugin_offline(p, cli)?
 }
 
-priv fn plugin_tool(p: Project, cli: Cli, v: mbl.tools.Version) -> PluginTool
+priv fn plugin_tool(p: Project, cli: Cli, v: mbl.tools.Version, local: bool) -> PluginTool
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let slot = approved_plugin(p, cli, v.name)?
     let policy = plugin_version_policy(p, cli, v.name, "")?
-    if policy.offline { fail invalid("offline: cannot run plugin installation hooks") }
-    let target = if v.installed { v.clone() } else { mbl.tools.plugin_request(v, v.version, slot.record.kind)? }
+    if policy.offline && !local {
+        if slot.record.kind == "asdf" { fail invalid("offline: cannot run asdf installation scripts") }
+        fail invalid("offline: supply a locked Vfox archive")
+    }
+    let target = if v.release.is_some() {
+        if slot.record.kind != "vfox" { fail invalid("locked asdf scripts are unsupported") }
+        mbl.tools.check_vfox_request(v)?
+        v.clone()
+    } else if v.installed { v.clone() } else {
+        mbl.tools.plugin_request(v, v.version, slot.record.kind)?
+    }
     if target.backend != "${slot.record.kind}:${v.name}" { fail invalid("installed backend differs from plugin") }
     if slot.record.kind == "vfox" {
         return PluginTool { slot, target, prerelease: policy.prerelease, download: false, bins: false }
@@ -76,7 +85,7 @@ priv fn plugin_tool(p: Project, cli: Cli, v: mbl.tools.Version) -> PluginTool
 priv fn resolve_plugin_tool(p: Project, cli: Cli, item: PluginTool) -> mbl.tools.Version
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Problem, std.sys.IoError } {
     let v = item.target.clone()
-    if !plugin_selector(v.requested) { return v }
+    if v.release.is_some() || !plugin_selector(v.requested) { return v }
     let spec = std.text.strip_prefix(v.requested, "prefix:") ?? v.requested.clone()
     let versions = list_plugin_versions(p, cli, item.slot, item.prerelease)?
     let selected = plugin_newest(versions, spec) ?? fail invalid("no plugin release for ${v.name}@$spec")
@@ -112,8 +121,11 @@ priv fn install_plugin_tools(p: Project, cli: Cli, opts: Installation, missing: 
     let plugins: u64 = 0
     for v in missing { if plugin_present(v.name)? { plugins += 1 } }
     if plugins == 0 { return false }
-    if opts.locked || opts.offline || !opts.local.is_empty() || plugins != missing.len() {
-        fail invalid("install missing plugin tools separately without --locked, --offline or --archive")
+    if plugins != missing.len() { fail invalid("install missing plugin tools in a separate operation") }
+    let local = !opts.local.is_empty()
+    if (local && plugins != 1) || (opts.offline && !local) ||
+        ((opts.locked || local) && (missing.any { item => item.release.is_none() })) {
+        fail invalid("offline plugin installs require one locked Vfox tool with --archive")
     }
     check_download_policy(p)?
     let data = plugin_store(p, cli)?
@@ -121,7 +133,7 @@ priv fn install_plugin_tools(p: Project, cli: Cli, opts: Installation, missing: 
         fail invalid("plugin installation requires separate miseblood data, cache and state directories")
     }
     let tools: Vec<PluginTool> = []
-    for v in missing { tools.push(plugin_tool(p, cli, v)?) }
+    for v in missing { tools.push(plugin_tool(p, cli, v, local)?) }
     if (tools.any { item => item.slot.record.kind != tools[0].slot.record.kind }) {
         fail invalid("install asdf and Vfox tools in separate operations")
     }
@@ -151,7 +163,7 @@ priv fn install_plugin_tools(p: Project, cli: Cli, opts: Installation, missing: 
             if approved_plugin(p, cli, item.target.name)? != item.slot { fail invalid("Vfox plugin changed") }
             let root = item.slot.record.identity.path
             let source = vfox_download(root, versions[i])?
-            let selected = mbl.tools.stage_vfox(work, root, versions[i], source)?
+            let selected = mbl.tools.stage_vfox(work, root, versions[i], source, opts.local)?
             versions[i] = selected
         } else {
             let paths = stage_plugin_tool(p, cli, item, versions[i], work)?

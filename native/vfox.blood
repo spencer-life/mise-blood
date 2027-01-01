@@ -60,8 +60,8 @@ os = { getenv = function(_) return nil end }
     let call = match hook {
         "available" => "return PLUGIN:Available({})"
         "pre_install" => """
-if PLUGIN.PostInstall or PLUGIN.PreUse or PLUGIN.PreUninstall or PLUGIN.downloads == false
-    or PLUGIN.systemDependencies then error("unsupported Vfox actions") end
+if PLUGIN.PostInstall or PLUGIN.PreUse or PLUGIN.PreUninstall or PLUGIN.systemDependencies
+    or (PLUGIN.downloads ~= nil and PLUGIN.downloads ~= true) then error("unsupported Vfox actions") end
 return PLUGIN:PreInstall({ version = requested_version, args = {} })
 """
         "env_keys" => """
@@ -132,5 +132,8 @@ priv fn vfox_download(root: str, v: mbl.tools.Version) -> mbl.tools.Release
         fail unsupported("Vfox environment other than the tool bin directory")
     }
     if keys[0] is .Table(entry) && entry.len() != 2 { fail unsupported("Vfox PATH modifiers") }
-    mbl.tools.Release { url: vfox_field(info, "url")?, sha256: vfox_field(info, "sha256")? }
+    let digest = if info.get_view("sha256").is_none() && v.release is .Some(pin) {
+        pin.sha256.clone()
+    } else { vfox_field(info, "sha256")? }
+    mbl.tools.Release { url: vfox_field(info, "url")?, sha256: digest }
 }

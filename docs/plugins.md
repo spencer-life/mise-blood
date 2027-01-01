@@ -169,10 +169,10 @@ interpreters. Trees containing links, special files, reserved metadata or
 shared write permissions are rejected. Plugins requiring `bin/exec-env`
 or a fixed installation prefix are unsupported.
 
-Plugin installs require online mode because trusted scripts may perform
+Asdf installs require online mode because trusted scripts may perform
 their own downloads. Install missing plugin tools separately from missing
-archive tools. Locked installs and local archive verification use the
-archive path and never run plugin scripts. The CLI stages and checks all
+archive tools. Locked installs and local archive verification never run
+asdf scripts. The CLI stages and checks all
 plugin tools before publishing any. Each version then moves atomically.
 If another writer wins a later slot, earlier publications remain.
 
@@ -204,6 +204,18 @@ on PATH. Plugins that require other environment changes, setup or removal
 hooks, system dependencies, HTTP headers or extra verification steps are
 unsupported. Install Vfox and asdf tools in separate operations. Installed
 programs work without running Lua again.
+
+A trusted project lock can supply the digest. The lock must select the exact
+`vfox:demo` backend, version and public GitHub release URL. An approved
+plugin must agree with the URL and any digest it supplies must match.
+Neither command below queries `Available`. With a local archive, only the
+restricted Lua hooks run to check the selected download and PATH. There is
+no network request.
+
+```sh
+miseblood install --locked demo
+miseblood install --locked --offline --archive ./demo.tar.gz demo
+```
 
 ## Retiring one installed tool version
 

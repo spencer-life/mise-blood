@@ -23,12 +23,25 @@ priv fn vfox_asset(v: Version, source: Release, root: str) -> Asset fails { std.
         checksum: std.text.ascii_lower_str(source.sha256) }
 }
 
+// A project lock can only select a public, versioned asset. A trusted
+// provider must still describe that exact source before we read any bytes.
+pub fn check_vfox_request(v: Version) fails { std.sys.IoError } {
+    let .Some(pin) = v.release else { fail std.sys.io(.Invalid, "missing Vfox release") }
+    let _ = vfox_asset(v, pin, "")?
+}
+
 // Always publish our ordinary SHA-256 archive receipt. Only asdf uses a
 // script-based receipt. Enforce a single binary under bin for this profile.
-pub fn stage_vfox(work: str, root: str, v: Version, source: Release) -> Version
+pub fn stage_vfox(work: str, root: str, v: Version, source: Release, archive: str) -> Version
     needs { std.sys.Fs, std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
     let asset = vfox_asset(v, source, root)?
-    let local = ""
+    let local = archive.clone()
+    if v.release is .Some(pin) {
+        check_vfox_request(v)?
+        if pin.url != asset.url || pin.sha256 != asset.checksum {
+            fail std.sys.io(.Denied, "Vfox source or checksum differs from the project lock")
+        }
+    } else if !local.is_empty() { fail std.sys.io(.Denied, "expected a locked Vfox release") }
     if asset.url.starts_with("file://") {
         let dir = pinned_root(root) ?? fail std.sys.io(.Denied, "invalid Vfox source directory")
         defer std.os.DirFd.close_quiet(move dir)

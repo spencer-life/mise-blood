@@ -37,6 +37,16 @@ priv fn approved_plugin(p: Project, cli: Cli, name: str) -> PluginSlot
         fail invalid("untrusted plugin $name. Review and trust this directory before running scripts: ${identity.path}")
     }
     if plugin_kind(identity.path)? != slot.record.kind { fail invalid("plugin type changed. Review and relink $name") }
+    if slot.record.kind == "vfox" {
+        for (key, _) in std.sys.Env.vars() {
+            if key.starts_with("MISE_VFOX_") { fail unsupported("Vfox environment overrides") }
+        }
+        for layer in settings_layers(p) {
+            if layer.doc.get_table("settings") is .Some(s) && s.get("vfox").is_some() {
+                fail unsupported("custom Vfox settings")
+            }
+        }
+    }
     if plugin_declarations(p)?.lookup(name) is .Some(url) {
         let required = declared_plugin_kind(p, name)
         if !required.is_empty() && required != slot.record.kind { fail invalid("plugin type differs from its declaration") }
