@@ -1,0 +1,125 @@
+namespace mbl
+
+priv const MAX_ARTIFACT_PATHS: u64 = 8192
+priv const MAX_ARTIFACT_INPUTS: u64 = 128 * 1024 * 1024
+
+priv fn file_at(dir: std.os.DirFd, name: str) -> Option<std.sys.Stat>
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return .None,
+        e => fail e,
+    }
+    .Some(std.sys.stat_meta(raw))
+}
+
+// Walk by pinned descriptor and reject links, FIFOs and devices. Empty
+// directories matter for outputs even when there are no files below them.
+priv fn cache_tree(root: str, relative: str, directories: bool) -> Option<Vec<str>>
+    needs { std.sys.Fs, std.os.Libc } {
+    let pending: Vec<str> = [relative.clone()]
+    let paths: Vec<str> = []
+    while !pending.is_empty() {
+        let path = pending.pop() ?? break
+        if !relative_artifact(path) { return .None }
+        let full = std.path.join(root, path)
+        let info = std.sys.Fs.stat(full) ?? return .None
+        if info.kind is .Dir {
+            let dir = walk_directory(full, false) ?? return .None
+            defer std.os.DirFd.close_quiet(move dir)
+            let contents = std.sys.Fs.list_lossless("/proc/self/fd/${dir.borrow().raw_fd()}") ?? return .None
+            if !contents.invalid.is_empty() { return .None }
+            if directories { paths.push(path.clone()) }
+            for item in contents.entries { pending.push(std.path.join(path, item.name)) }
+        } else if info.kind is .File && info.nlink == 1 {
+            paths.push(path.clone())
+        } else { return .None }
+        if paths.len() + pending.len() > MAX_ARTIFACT_PATHS { return .None }
+    }
+    paths.sort()
+    .Some(paths)
+}
+
+priv fn cache_input_paths(job: mbl.runner.Job) -> Option<Vec<str>> needs { std.sys.Fs, std.os.Libc } {
+    let paths: Vec<str> = []
+    for path in job.definitions { paths.push(path.clone()) }
+    for pattern in job.sources {
+        if pattern.contains("*") || pattern.contains("?") || pattern.contains("[") || pattern.contains("{") {
+            let .Some(files) = mbl.runner.artifact_matches(job.cwd, pattern) else { return .None }
+            for file in files {
+                let rel = std.path.relative(job.cwd, file)
+                if !relative_artifact(rel) || configured_output(job, rel) { return .None }
+                if (std.sys.Fs.stat(file) ?? return .None).kind is .File { paths.push(file.clone()) }
+            }
+        } else {
+            let .Some(files) = cache_tree(job.cwd, pattern, false) else { return .None }
+            for file in files {
+                if configured_output(job, file) { return .None }
+                paths.push(std.path.join(job.cwd, file))
+            }
+        }
+        if paths.len() > MAX_ARTIFACT_PATHS { return .None }
+    }
+    paths.sort()
+    paths.dedup()
+    .Some(paths)
+}
+
+priv fn artifact_input_key(job: mbl.runner.Job, seed: str) -> Option<str>
+    needs { std.sys.Fs, std.os.Libc } {
+    let .Some(paths) = cache_input_paths(job) else { return .None }
+    let budget = MAX_ARTIFACT_INPUTS
+    let material: Vec<str> = [seed.clone()]
+    for path in paths {
+        let base = std.path.parent(path) ?? return .None
+        let name = std.path.file_name(path) ?? return .None
+        let dir = walk_directory(base, false) ?? return .None
+        defer std.os.DirFd.close_quiet(move dir)
+        let .Some(info) = file_at(dir, name) ?? return .None else { return .None }
+        let .Some(bytes) = state_bytes(dir, name, false, budget) ?? return .None else { return .None }
+        let current = file_at(dir, name) ?? return .None
+        if current != .Some(info) { return .None }
+        budget -= bytes.len()
+        material.push(path.clone())
+        material.push("${info.mode}")
+        material.push(std.enc.hex_str(std.crypto.sha256(bytes)))
+    }
+    .Some(artifact_hash(std.json.encode(material)))
+}
+
+priv fn saved_output(root: str, path: str, mut budget: u64) -> Option<StoredOutput>
+    needs { std.sys.Fs, std.os.Libc } {
+    let full = std.path.join(root, path)
+    let base = std.path.parent(full) ?? return .None
+    let name = std.path.file_name(full) ?? return .None
+    let dir = walk_directory(base, false) ?? return .None
+    defer std.os.DirFd.close_quiet(move dir)
+    let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) ?? return .None
+    if std.os.current_euid() != .Some(std.sys.stat_uid(raw)) { return .None }
+    let info = std.sys.stat_meta(raw)
+    if (info.mode & 0o7022u16) != 0 { return .None }
+    let file = StoredOutput { path: path.clone(), mode: (info.mode & 0o777u16).to_u64(), directory: info.kind is .Dir }
+    if !file.directory {
+        let .Some(bytes) = state_bytes(dir, name, false, budget) ?? return .None else { return .None }
+        if (file_at(dir, name) ?? return .None) != .Some(info) { return .None }
+        budget -= bytes.len()
+        file.content = std.enc.base64_str(bytes, .Standard)
+    }
+    .Some(file)
+}
+
+priv fn collect_outputs(job: mbl.runner.Job) -> Option<Vec<StoredOutput>>
+    needs { std.sys.Fs, std.os.Libc } {
+    let files: Vec<StoredOutput> = []
+    let seen: Set<str> = Set.new()
+    let budget = MAX_OUTPUTS
+    for path in job.outputs {
+        let .Some(entries) = cache_tree(job.cwd, path, true) else { return .None }
+        for file in entries {
+            if !seen.insert(file.clone()) { continue }
+            if files.len() >= MAX_ARTIFACT_PATHS { return .None }
+            let .Some(item) = saved_output(job.cwd, file, mut budget) else { return .None }
+            files.push(item)
+        }
+    }
+    .Some(files)
+}

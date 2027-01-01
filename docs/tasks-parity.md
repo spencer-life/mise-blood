@@ -125,3 +125,46 @@ On a command failure, the scheduler stops unrelated processes and runs cleanup f
 parents that started. A cleanup task still needs successful prerequisites. The first
 failure sets the exit code. A run-wide timeout or an interrupt stops the entire run.
 See the [cleanup tests](../integration/test_task_cleanup.py) for examples.
+
+## Cache local task artifacts
+
+```toml
+[settings]
+experimental = true
+
+[tasks.bundle]
+run = "npm run build"
+sources = ["src/**/*.ts", "package-lock.json"]
+outputs = ["dist"]
+cache = { enabled = true, env = ["NODE_ENV"] }
+```
+
+On a successful run, miseblood stores the declared outputs and task output in a
+private directory under its cache root. A hit can restore missing files, executable
+permissions and empty directories, and replay both output streams. Only cache
+deterministic tasks whose logs and outputs are suitable for local storage.
+Include every input that can change the result in `sources` or `cache.env`.
+
+`[task_config.cache]` sets defaults for tasks that already have sources and explicit
+outputs. `task_config.global_env` supplies additional environment names. Use `outputs = []`
+for a task that only produces console output. The cache considers file contents,
+definitions, the command and arguments, selected environment values, and the keys
+of cached prerequisites. Failed runs and tasks whose sources changed during the
+run do not publish entries.
+
+- `miseblood cache task -J bundle` lists keys, sizes, times and output names.
+  It omits command lines, log contents, and environment values.
+- `miseblood cache clear --task bundle` removes only the selected task's entries.
+- `miseblood run --task-cache read-only bundle` permits restores without publishing.
+  The other modes are `read-write`, `write-only`, `local-only` and `off`.
+  Set `MISE_TASK_CACHE` to supply a default. `--force` bypasses reads.
+- `miseblood run -n --json bundle` validates the declaration without restoring or writing.
+
+The local format uses checksummed records in `miseblood-artifacts-v1` and has separate
+keys for each task directory. Sources are local files, directories or positive glob
+patterns. Outputs are literal relative file or directory paths. The store limits each
+entry to 128 MiB of inputs, 16 MiB of outputs, 4 MiB of console data and 8,192 paths.
+Exceeding those limits prevents caching. Remote storage, cache command inputs,
+nested run groups, audit mode and the derived cache sandbox remain unsupported.
+See the [artifact tests](../integration/test_task_cache.py) for the restoration and
+cache isolation checks.

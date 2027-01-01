@@ -22,6 +22,8 @@ priv struct Task {
     hidden: bool = false,
     usage: str = "",
     blocked: str = "",
+    cache: CacheInfo = CacheInfo {},
+    global_env: Vec<str> = [],
     extra_sources: Vec<str> = [],
     from_script: bool = false,
 }
@@ -87,6 +89,7 @@ priv fn task_spec(name: str, raw: toml.Value, root: str, source: str, global: bo
                     if !(e.value is .Table(_)) { fail invalid("expected a table for $name.${e.key}") }
                 }
                 "alias" | "tags" | "depends" | "depends_post" | "wait_for" | "sources" | "outputs" | "run" => {}
+                "cache" => t.cache = cache_info(e.value)?
                 "run_windows" if e.value is .Array(a) && a.is_empty() => {}
                 _ => t.blocked = "task $name uses ${e.key}"
             }
@@ -329,6 +332,7 @@ priv fn task_book(p: Project, cli: Cli) -> Book needs { std.sys.Fs, std.sys.Rand
     }
     for root in p.roots { tasks_at(mut b, p, root, false)? }
     if !b.scripts.is_empty() { index_scripts(mut b) }
+    task_cache_defaults(mut b, p)?
     for t in b.tasks.values_view() {
         for alias in t.aliases { b.aliases.insert(alias.clone(), t.name.clone()) }
     }

@@ -1,0 +1,103 @@
+namespace mbl
+
+// Check every path before restoring anything. Only entries declared by the
+// current task can be materialized, even for a valid, owned cache file.
+priv fn artifact_contract(job: mbl.runner.Job, payload: ArtifactPayload) -> bool {
+    if payload.outputs.len() > MAX_ARTIFACT_PATHS { return false }
+    let names: Set<str> = Set.new()
+    let remaining = MAX_OUTPUTS
+    for file in payload.outputs {
+        if !relative_artifact(file.path) || !configured_output(job, file.path) ||
+            !names.insert(file.path.clone()) || file.mode > 0o777 || (file.mode & 0o022) != 0 { return false }
+        if file.directory && !file.content.is_empty() { return false }
+        let size = std.enc.base64_decoded_len(file.content, .Standard) ?? return false
+        if size > remaining { return false }
+        remaining -= size
+    }
+    for path in job.outputs { if !names.contains(path) { return false } }
+    let out = std.enc.base64_decoded_len(payload.stdout, .Standard) ?? return false
+    let err = std.enc.base64_decoded_len(payload.stderr, .Standard) ?? return false
+    out + err <= MAX_LOG
+}
+
+// When switching keys, replace only files whose contents still match the
+// previous local entry. An independently modified output forces a real run.
+priv fn matching_file(file: StoredOutput, other: StoredOutput) -> bool {
+    file.path == other.path && file.directory == other.directory &&
+        file.mode == other.mode && file.content == other.content
+}
+
+priv fn restoration_plan(job: mbl.runner.Job, payload: ArtifactPayload, previous: Option<ArtifactDocument>)
+    -> Option<Vec<u64>> needs { std.sys.Fs, std.os.Libc } {
+    if !artifact_contract(job, payload) { return .None }
+    let known: Map<str, u64> = Map.new()
+    for i in 0..payload.outputs.len() { known.insert(payload.outputs[i].path.clone(), i) }
+    let old: Map<str, u64> = Map.new()
+    if previous is .Some(doc) {
+        for i in 0..doc.payload.outputs.len() { old.insert(doc.payload.outputs[i].path.clone(), i) }
+    }
+    let budget = MAX_OUTPUTS
+    let unchanged: Set<u64> = Set.new()
+    let seen: Set<str> = Set.new()
+    for path in job.outputs {
+        let full = std.path.join(job.cwd, path)
+        if !(std.sys.Fs.exists(full) ?? return .None) { continue }
+        let .Some(entries) = cache_tree(job.cwd, path, true) else { return .None }
+        for name in entries {
+            if !seen.insert(name.clone()) { continue }
+            let .Some(index) = known.get_cloned(name) else { return .None }
+            let .Some(file) = saved_output(job.cwd, name, mut budget) else { return .None }
+            if matching_file(file, payload.outputs[index]) {
+                let _ = unchanged.insert(index)
+                continue
+            }
+            if file.directory || payload.outputs[index].directory { return .None }
+            let .Some(doc) = previous else { return .None }
+            let .Some(prior) = old.get_cloned(name) else { return .None }
+            if !matching_file(file, doc.payload.outputs[prior]) { return .None }
+        }
+    }
+    let todo: Vec<u64> = []
+    for i in 0..payload.outputs.len() { if !unchanged.contains(i) { todo.push(i) } }
+    .Some(todo)
+}
+
+priv fn restore_file(cwd: str, file: StoredOutput, previous: Option<ArtifactDocument>)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.os.Errno } {
+    let path = std.path.join(cwd, file.path)
+    let base = std.path.parent(path) ?? fail std.os.Errno { code: std.os.EINVAL }
+    let name = std.path.file_name(path) ?? fail std.os.Errno { code: std.os.EINVAL }
+    let dir = walk_directory(base, true)?
+    defer std.os.DirFd.close_quiet(move dir)
+    check_artifact_dir(dir, false)?
+    let before = file_at(dir, name)?
+    if file.directory {
+        if before.is_some() { fail std.os.Errno { code: std.os.EEXIST } }
+        dir.mkdir_at_bytes(name, file.mode.to_u32())?
+        return
+    }
+    if before.is_some() {
+        let .Some(doc) = previous else { fail std.os.Errno { code: std.os.EEXIST } }
+        let limit = MAX_OUTPUTS
+        let .Some(current) = saved_output(cwd, file.path, mut limit) else { fail std.os.Errno { code: std.os.EACCES } }
+        if !(doc.payload.outputs.any { candidate => matching_file(current, candidate) }) {
+            fail std.os.Errno { code: std.os.EAGAIN }
+        }
+    }
+    let data = std.enc.base64_decode_vec(file.content, .Standard) ?? fail std.os.Errno { code: std.os.EINVAL }
+    let tmp = ".miseblood.${std.os.current_pid()}.${std.sys.Clock.now()}.tmp"
+    let fd = dir.open_at_bytes(tmp, std.sys.open_flags(.CreateNew) | std.os.o_nofollow(), 0o600)?
+    errdefer { let _ = try dir.unlink_at(tmp, 0) }
+    {
+        errdefer std.os.close_quiet(move fd)
+        std.os.write_all(fd, data)?
+        std.os.fchmod(fd.borrow().raw_fd(), file.mode.to_u32())?
+    }
+    std.os.close(move fd)?
+    if file_at(dir, name)? != before { fail std.os.Errno { code: std.os.EAGAIN } }
+    if before.is_none() {
+        // No-replace publication for a missing output, even in a race.
+        dir.link_at_bytes(tmp, dir, name, 0)?
+        dir.unlink_at(tmp, 0)?
+    } else { dir.rename_at_bytes(tmp, dir, name)? }
+}

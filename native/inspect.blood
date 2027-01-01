@@ -80,7 +80,7 @@ priv fn info(t: Task, cwd: str) -> TaskInfo fails { Problem } {
         env: entries, dir: std.path.normalize(std.path.join(t.root, dir)),
         hide: t.hidden, global: t.global, raw: doc.get_bool("raw") ?? false,
         interactive: doc.get_bool("interactive") ?? false, sources: t.sources.clone(),
-        outputs: t.outputs.clone(), shell: doc.get_str("shell"), skip_if: doc.get_str("skip_if"),
+        cache: t.cache.clone(), outputs: t.outputs.clone(), shell: doc.get_str("shell"), skip_if: doc.get_str("skip_if"),
         mise_env: doc.get_str("mise_env"), lock: doc.get_str("lock"),
         quiet: doc.get_bool("quiet") ?? false, silent: doc.get_bool("silent") ?? false,
         tools: requested, usage: t.usage.clone(), timeout: doc.get_str("timeout"),

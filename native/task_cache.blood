@@ -1,0 +1,156 @@
+namespace mbl
+
+@derive(std.Json)
+priv struct ArtifactListing {
+    task: str,
+    root: str,
+    entries: Vec<ArtifactRow> = [],
+}
+
+@derive(std.Json)
+priv struct ArtifactRow {
+    key: str,
+    artifact_checksum: str,
+    current: bool,
+    size_bytes: u64,
+    restored_bytes: u64,
+    execution_duration_ns: u64,
+    last_accessed: u64,
+    outputs: Vec<str> = [],
+}
+
+priv fn artifact_rows(base: str, identity: str, move listing: ArtifactListing, clear: bool) -> ArtifactListing
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError, Problem } {
+    let dir = artifact_bucket(base, identity, false) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return listing,
+        _ => fail invalid("cannot safely open the task artifact cache"),
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let lock = dir.open_at_bytes(".", std.os.o_directory() | std.os.o_nofollow() | std.os.O_RDONLY, 0) ??
+        fail invalid("cannot open the task cache lock")
+    defer std.os.close_quiet(move lock)
+    if clear { std.os.flock(lock, .ExclusiveNonBlocking) ?? fail invalid("task cache is busy") }
+    let path = "/proc/self/fd/${dir.borrow().raw_fd()}"
+    let names: Vec<str> = []
+    let files = std.sys.Fs.list_lossless(path)?
+    for file in files.entries {
+        if file.name.len() == 69 && file.name.ends_with(".json") && artifact_key_valid(file.name[0..64]) {
+            names.push(file.name.clone())
+        }
+    }
+    names.sort()
+    let current = current_artifact(dir)
+    for name in names {
+        let key = name[0..64].clone()
+        let .Some(doc) = artifact_read(dir, identity, key) else { continue }
+        let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) ?? continue
+        let info = std.sys.stat_meta(raw)
+        if !(info.kind is .File) || info.nlink != 1 { continue }
+        let entry = ArtifactRow {
+            key: key.clone(), artifact_checksum: doc.checksum.clone(), current: key == current,
+            size_bytes: info.len, restored_bytes: 0, execution_duration_ns: doc.payload.execution_duration_ns,
+            last_accessed: doc.payload.last_accessed,
+        }
+        for file in doc.payload.outputs {
+            entry.outputs.push(file.path.clone())
+            entry.restored_bytes += std.enc.base64_decoded_len(file.content, .Standard) ?? 0
+        }
+        entry.restored_bytes += std.enc.base64_decoded_len(doc.payload.stdout, .Standard) ?? 0
+        entry.restored_bytes += std.enc.base64_decoded_len(doc.payload.stderr, .Standard) ?? 0
+        let sidecar = "$key.access"
+        let access = state_bytes(dir, sidecar, true, 64) ?? .None
+        if access is .Some(bytes) && (bytes.to_str() ?? "") == key {
+            if (try dir.fstatat(sidecar, std.os.AT_SYMLINK_NOFOLLOW)) is .Ok(raw) {
+                let stamp = std.sys.stat_meta(raw).modified.ns
+                if stamp > 0 { entry.last_accessed = std.num.max(entry.last_accessed, stamp.to_u64() / 1000000000) }
+            }
+            if clear { dir.unlink_at(sidecar, 0) ?? fail invalid("cannot remove cache access record") }
+        }
+        if clear {
+            dir.unlink_at(name, 0) ?? fail invalid("failed to remove selected task cache entry")
+            if entry.current { dir.unlink_at("current", 0) ?? fail invalid("failed to remove current key") }
+        }
+        listing.entries.push(entry)
+    }
+    listing
+}
+
+priv fn task_cache_command(p: Project, cli: Cli, clear: bool) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Random, std.os.Libc } fails { std.sys.IoError, Problem } {
+    task_experimental(p, "task artifact caching")?
+    let json = false
+    let pattern = ""
+    for arg in cli.rest {
+        if arg == "--json" || arg == "-J" { json = true; continue }
+        if !pattern.is_empty() || arg.starts_with("-") { fail invalid("expected one cache task selector") }
+        pattern = arg.clone()
+    }
+    if pattern.is_empty() { fail invalid("missing cache task selector") }
+    let b = task_book(p, cli)?
+    let base = artifact_root()?
+    let names = expand_names(b, pattern)?
+    let targets: Vec<str> = []
+    for name in names {
+        let .Some(t) = b.tasks.get_view(name) else { fail invalid("unknown task") }
+        require_trust(p, t.source)?
+        for i in 0..t.extra_sources.len() { require_trust(p, t.extra_sources[i])? }
+        let cwd = if t.spec.get_str("dir") is .Some(path) {
+            env_path(path, t.root, p.cwd, project_env(p)?)?
+        } else if t.global { p.cwd.clone() } else { t.root.clone() }
+        if !std.path.is_abs(cwd) || std.path.resolve(cwd)? != cwd || below(base, cwd) || below(cwd, base) {
+            fail invalid("invalid artifact cache root")
+        }
+        targets.push(cwd)
+    }
+    let reports: Vec<ArtifactListing> = []
+    let count: u64 = 0
+    let size: u64 = 0
+    let labels: Vec<str> = []
+    for i in 0..names.len() {
+        let .Some(t) = b.tasks.get_view(names[i]) else { fail invalid("unknown task") }
+        let row = ArtifactListing { task: task_label(t), root: targets[i].clone() }
+        let report = artifact_rows(base, artifact_identity(t, targets[i]), row, clear)?
+        count += report.entries.len()
+        for item in report.entries { size += item.size_bytes }
+        labels.push(std.text.escape_term_hazards(report.task))
+        reports.push(report)
+    }
+    let tasks = std.text.join(labels, ", ")
+    if json { output(std.json.encode_pretty(reports))?; output("\n")? }
+    else if clear { std.sys.Stdio.eprintln("miseblood task cache cleared for $tasks: $count entries, $size B") }
+    else if count == 0 { output("No artifact cache entries for $tasks\n")? }
+    else {
+        output("Task  Key  Current  Size  Restored  Time Saved  Last Accessed  Outputs\n")?
+        for report in reports {
+            for entry in report.entries {
+                let files = std.text.escape_term_hazards(std.text.join(entry.outputs, ", "))
+                let task = std.text.escape_term_hazards(report.task)
+                output("$task  ${entry.key}  ${entry.current}  ${entry.size_bytes} B  ${entry.restored_bytes} B  ${entry.execution_duration_ns} ns  ${entry.last_accessed}  $files\n")?
+            }
+        }
+    }
+    0
+}
+
+// A full cache clear is still restricted to valid, private miseblood
+// artifacts. Keep unrecognized entries and foreign files untouched.
+priv fn task_cache_clear_all() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    fails { std.sys.IoError, Problem } {
+    let base = artifact_root()?
+    let dir = walk_directory(base, false) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return 0,
+        _ => fail invalid("cannot safely open artifact store"),
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    check_artifact_dir(dir, true) ?? fail invalid("unsafe permissions on artifact store")
+    let path = "/proc/self/fd/${dir.borrow().raw_fd()}"
+    let listing = std.sys.Fs.list_lossless(path)?
+    let count: u64 = 0
+    for file in listing.entries {
+        if !artifact_key_valid(file.name) { continue }
+        let report = artifact_rows(base, file.name, ArtifactListing { task: "", root: "" }, true)?
+        count += report.entries.len()
+    }
+    if count != 0 { std.sys.Stdio.eprintln("miseblood cleared $count task cache entries") }
+    0
+}

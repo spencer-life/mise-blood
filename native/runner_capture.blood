@@ -1,0 +1,45 @@
+namespace mbl.runner
+
+// Only opted-in cache tasks pipe output. Forward both streams while the
+// child runs and cap retained data independently of the forwarded stream.
+pub struct Transcript {
+    pub out: std.bytes.Bytes = std.bytes.Bytes.new(),
+    pub err: std.bytes.Bytes = std.bytes.Bytes.new(),
+    pub overflow: bool = false,
+}
+
+priv fn relay(mut record: Transcript, bytes: std.bytes.Bytes, stderr: bool, silent: bool)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !silent {
+        if stderr { std.sys.Stdio.write_err_bytes(bytes.view_of())? }
+        else { std.sys.Stdio.write_out(bytes.view_of())? }
+    }
+    if record.overflow { return }
+    if record.out.len() + record.err.len() + bytes.len() > 4 * 1024 * 1024 {
+        record.overflow = true
+        record.out.clear()
+        record.err.clear()
+    } else if stderr { record.err.push_bytes(bytes.view_of()) }
+    else { record.out.push_bytes(bytes.view_of()) }
+}
+
+// Poll each stream without waiting and bound work per visit. The event loop
+// can then re-check cancellations, deadlines, and every other active child.
+priv fn pump(mut active: Active, mut record: Transcript) -> bool
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let chunk = std.bytes.Bytes.new()
+    for _ in 0..16 {
+        let n = active.child.read_stdout_within(mut chunk, 0) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => 0,
+            e => fail e,
+        }
+        if n > 0 { relay(mut record, chunk, false, active.silent)?; chunk.clear() }
+        let m = active.child.read_stderr_within(mut chunk, 0) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => 0,
+            e => fail e,
+        }
+        if m > 0 { relay(mut record, chunk, true, active.silent)?; chunk.clear() }
+        if n == 0 && m == 0 { return false }
+    }
+    true
+}

@@ -14,6 +14,7 @@ priv struct RunSettings {
     equal_mtime: bool = false,
     hash_sources: bool = false,
     history: bool = true,
+    cache_access: str = "read-write",
     history_limit: i64 = 20,
 }
 
@@ -58,7 +59,7 @@ priv fn load_run_settings(mut cfg: RunSettings, layers: Vec<Layer>) fails { Prob
 }
 
 priv fn run_settings(p: Project, cli: Cli) -> RunSettings needs { std.sys.Env } fails { Problem } {
-    let cfg = RunSettings {}
+    let cfg = RunSettings { cache_access: cache_mode(cli)? }
     load_run_settings(mut cfg, settings_layers(p))?
     if std.sys.Env.var_bytes("MISE_TASK_HISTORY") is .Some(bytes) && !bytes.is_empty() {
         let raw = bytes.into_str() ?? fail invalid("invalid encoding for MISE_TASK_HISTORY")

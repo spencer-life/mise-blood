@@ -1,0 +1,91 @@
+namespace mbl
+
+// This state lives only for one scheduled call. A failed, skipped or
+// unkeyable dependency cannot contribute a successful cache key.
+pub struct ArtifactRun {
+    pub key: str = "",
+    pub seed: str = "",
+    pub start_ns: u64 = 0,
+    pub hit: bool = false,
+    pub restored: bool = false,
+}
+
+priv fn replay_artifact(job: mbl.runner.Job, config: ArtifactConfig, key: str, opts: mbl.runner.Options) -> Option<bool>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let dir = artifact_bucket(config.root, config.identity, false) ?? return .None
+    defer std.os.DirFd.close_quiet(move dir)
+    let lock = lock_state(dir, true) ?? return .None
+    defer std.os.close_quiet(move lock)
+    let .Some(doc) = artifact_read(dir, config.identity, key) else { return .None }
+    let last = current_artifact(dir)
+    let previous: Option<ArtifactDocument> = if last.is_empty() || last == key { .None }
+        else { artifact_read(dir, config.identity, last) }
+    let .Some(todo) = restoration_plan(job, doc.payload, previous) else { return .None }
+    let stdout = std.enc.base64_decode_vec(doc.payload.stdout, .Standard) ?? return .None
+    let stderr = std.enc.base64_decode_vec(doc.payload.stderr, .Standard) ?? return .None
+    for index in todo {
+        // A failure after publication starts must never start a second run
+        // against a partial result or follow a concurrently substituted link.
+        restore_file(job.cwd, doc.payload.outputs[index], previous) ??
+            fail std.sys.io(.Denied, "cannot safely restore cached task output")
+    }
+    if config.write {
+        // Access metadata is tiny and independent of the immutable payload.
+        // A hit should not rewrite every output or change its checksum.
+        mark_artifact(dir, key, last != key) catch {
+            std.os.Errno { .. } => {
+                if !(opts.quiet || opts.silent || job.quiet || job.silent) {
+                    std.sys.Stdio.eprintln("miseblood: could not update task cache access time")
+                }
+            }
+        }
+    }
+    if !opts.silent && !job.silent {
+        if !stdout.is_empty() { std.sys.Stdio.write_out(stdout)? }
+        if !stderr.is_empty() { std.sys.Stdio.write_err_bytes(stderr)? }
+    }
+    .Some(!todo.is_empty())
+}
+
+pub fn start_artifact(
+    job: mbl.runner.Job, config: ArtifactConfig, dependencies: Vec<str>, opts: mbl.runner.Options,
+) -> ArtifactRun needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    for path in job.outputs {
+        let full = std.path.join(job.cwd, path)
+        if std.path.resolve(full)? != full || (std.sys.Fs.exists(full)? && cache_tree(job.cwd, path, true).is_none()) {
+            fail std.sys.io(.Denied, "unsafe cache output")
+        }
+    }
+    let seed = artifact_hash("${config.seed}\0${std.json.encode(dependencies)}")
+    let .Some(key) = artifact_input_key(job, seed) else { return ArtifactRun {} }
+    let state = ArtifactRun { key: key.clone(), seed, start_ns: std.sys.Clock.now() }
+    if config.read && !opts.force {
+        if replay_artifact(job, config, key, opts)? is .Some(changed) {
+            state.hit = true
+            state.restored = changed
+        }
+    }
+    state
+}
+
+pub fn finish_artifact(
+    job: mbl.runner.Job, config: ArtifactConfig, state: ArtifactRun, transcript: mbl.runner.Transcript,
+) -> bool needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
+    if state.key.is_empty() || transcript.overflow { return false }
+    if artifact_input_key(job, state.seed) != .Some(state.key.clone()) { return false }
+    if !config.write { return true }
+    let .Some(outputs) = collect_outputs(job) else { return false }
+    let payload = ArtifactPayload {
+        key: state.key.clone(), identity: config.identity.clone(), outputs,
+        execution_duration_ns: std.sys.Clock.now() - state.start_ns,
+        last_accessed: std.sys.Clock.wall().ns.to_u64() / 1000000000,
+        stdout: std.enc.base64_str(transcript.out.view_of(), .Standard),
+        stderr: std.enc.base64_str(transcript.err.view_of(), .Standard),
+    }
+    let dir = artifact_bucket(config.root, config.identity, true) ?? return false
+    defer std.os.DirFd.close_quiet(move dir)
+    let lock = lock_state(dir, true) ?? return false
+    defer std.os.close_quiet(move lock)
+    write_artifact(dir, payload) ?? return false
+    true
+}

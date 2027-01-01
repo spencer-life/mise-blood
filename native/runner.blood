@@ -31,6 +31,7 @@ pub struct Job {
     pub skip: bool = false,
     /// A skipped dependency-only group has no runnable action to record.
     pub group: bool = false,
+    pub artifact: Option<mbl.ArtifactConfig> = .None,
     /// Absolute paths of defining configuration and file tasks, for freshness.
     pub definitions: Vec<str> = [],
     /// Human-readable labels, separate from the potentially sensitive argv.
@@ -129,6 +130,8 @@ priv struct Active {
     priv child: std.sys.IoChild,
     priv script_dir: str,
     priv deadline: u64,
+    priv capture: bool,
+    priv silent: bool,
 }
 
 @derive(Copy)
@@ -155,7 +158,7 @@ priv fn restore(mask: std.sys.SigSet) needs { std.sys.ProcSys } {
 // cancellation signal without periodic wakeups. Hold SIGCHLD only during the
 // wait so the next child inherits the original mask. Check for exits after
 // blocking SIGCHLD to close the launch-to-wait race.
-priv fn completed(active: Vec<Active>, fd: i32) -> Result<Completion, u8> needs {
+priv fn completed(mut active: Vec<Active>, fd: i32, mut logs: Vec<Transcript>) -> Result<Completion, u8> needs {
     std.sys.ProcSys, std.os.EpollSys, std.sys.Stdio, std.os.Libc, std.sys.Clock,
 } {
     let blocked = child_mask()
@@ -171,18 +174,30 @@ priv fn completed(active: Vec<Active>, fd: i32) -> Result<Completion, u8> needs 
     }
     let limit = active[next].deadline
     loop {
+        let recording = false
+        let pending_output = false
         for i in 0..active.len_linear() {
             let ready = std.sys.peek_child_exit(active[i].child.pid().to_i32()) catch {
                 e => { return .Err(failure("waitid", e)) }
+            }
+            if active[i].capture {
+                recording = true
+                let id = active[i].id
+                let more = pump(mut active[i], mut logs[id]) catch {
+                    e => { return .Err(failure("task output", e)) }
+                }
+                if more { pending_output = true; continue }
             }
             if ready is .Some(outcome) {
                 return .Ok(Completion { index: i, status: exit_code(outcome), exited: outcome is .Code(_) })
             }
         }
-        if limit != std.u64.MAX {
+        if limit != std.u64.MAX || recording {
             let now = std.sys.Clock.now()
             if now >= limit { return .Ok(Completion { index: next, status: 1, expired: true }) }
-            let ms = std.sys.poll_timeout_ms(.Some(limit - now))
+            let remaining = if pending_output { 0 } else if recording { std.num.min(limit - now, 2_000_000) }
+                else { limit - now }
+            let ms = std.sys.poll_timeout_ms(.Some(remaining))
             let rc = std.os.term_poll(fd, std.os.POLLIN, ms)
             if rc == 0 || rc == -std.os.EINTR { continue }
             if rc < 0 { return .Err(failure("poll", std.sys.io_of(-rc, "signalfd"))) }
@@ -202,10 +217,11 @@ priv fn launch(
 ) -> Active needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let checking = job.condition && step == 0
     let silent = checking || job.silent || opts.silent
+    let capture = !checking && job.artifact.is_some()
     let spawn = std.sys.SpawnOptions {
         stdin: if checking { .Null } else { stdin },
-        stdout: if silent { .Null } else { .Inherit },
-        stderr: if silent { .Null } else { .Inherit },
+        stdout: if capture { .Capture } else if silent { .Null } else { .Inherit },
+        stderr: if capture { .Capture } else if silent { .Null } else { .Inherit },
         own_group: true,
         reset_sigpipe: true,
     }
@@ -214,10 +230,10 @@ priv fn launch(
         let script_dir = write_script(script, mut cmd)?
         errdefer remove_script(script_dir)
         let child = std.sys.spawn_io(cmd, spawn)?
-        return Active { id, child, deadline, script_dir }
+        return Active { id, child, deadline, capture, silent, script_dir }
     }
     let child = std.sys.spawn_io(job.commands[step], spawn)?
-    Active { id, child, deadline, script_dir: "" }
+    Active { id, child, deadline, capture, silent, script_dir: "" }
 }
 
 priv fn failure(name: str, e: std.sys.IoError) -> u8 needs { std.sys.Stdio } {
@@ -258,6 +274,9 @@ priv fn execute(
     std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals,
     std.os.EpollSys, std.os.Libc, std.sys.Clock,
 } {
+    let caching = jobs.any { job => job.artifact.is_some() }
+    let logs: Vec<Transcript> = if caching { Vec.filled(jobs.len(), Transcript {}) } else { [] }
+    let artifacts: Vec<mbl.ArtifactRun> = if caching { Vec.filled(jobs.len(), mbl.ArtifactRun {}) } else { [] }
     let code: u8 = 0
     // This deadline spans the entire graph, including checks and children
     // still running when another command finishes. Keep-going cannot reset it.
@@ -296,11 +315,34 @@ priv fn execute(
                 finish(mut plan, id, false)
                 continue
             }
-            if first && !opts.force && !plan.changed[id] && fresh(jobs[id], opts) {
+            if first && jobs[id].artifact.is_none() && !opts.force && !plan.changed[id] && fresh(jobs[id], opts) {
                 if verbose { std.sys.Stdio.eprintln("[${jobs[id].name}] sources up-to-date, skipping") }
                 observe_end(mut records, id, .Skipped, .None)
                 finish(mut plan, id, false)
                 continue
+            }
+            let before_body = if jobs[id].condition { step == 1 } else { first }
+            if before_body && !opts.dry_run && jobs[id].artifact is .Some(config) {
+                let keys: Vec<str> = []
+                let eligible = for dep in jobs[id].required {
+                    if !plan.succeeded[dep] || (!jobs[dep].sources.is_empty() && artifacts[dep].key.is_empty()) {
+                        break false
+                    }
+                    if !artifacts[dep].key.is_empty() { keys.push(artifacts[dep].key.clone()) }
+                } else { true }
+                if eligible {
+                    let state = mbl.start_artifact(jobs[id], config, keys, opts) catch {
+                        e => { return failure(jobs[id].name, e) }
+                    }
+                    artifacts[id] = state
+                    if artifacts[id].hit {
+                        if verbose { std.sys.Stdio.eprintln("[${jobs[id].name}] cache hit") }
+                        observe_end(mut records, id, .Cached, .Some(0))
+                        finish(mut plan, id, artifacts[id].restored)
+                        continue
+                    }
+                }
+                if verbose { std.sys.Stdio.eprintln("[${jobs[id].name}] cache miss: running task") }
             }
             plan.started[id] = true
             if opts.timings && first { starts[id] = std.sys.Clock.now() }
@@ -353,7 +395,7 @@ priv fn execute(
             active.push_linear(move task)
         }
         if active.is_empty_linear() { break }
-        let done = match completed(active, fd) {
+        let done = match completed(mut active, fd, mut logs) {
             .Ok(event) => event,
             .Err(rc) => { return rc },
         }
@@ -408,6 +450,15 @@ priv fn execute(
         if rc == 0 && (plan.step[id] < jobs[id].commands.len() || plan.stage[id] < jobs[id].stages.len()) {
             plan.ready.push(std.Reverse.new(id))
         } else {
+            if rc == 0 && jobs[id].artifact is .Some(config) && !artifacts[id].key.is_empty() {
+                if !mbl.finish_artifact(jobs[id], config, artifacts[id], logs[id]) {
+                    artifacts[id].key = ""
+                    if !(opts.quiet || opts.silent || jobs[id].quiet || jobs[id].silent) {
+                        std.sys.Stdio.eprintln("[${jobs[id].name}] inputs changed or outputs unavailable, not caching")
+                    }
+                }
+            }
+            if caching { logs[id] = Transcript {} }
             if rc == 0 { observe_end(mut records, id, .Ok, .Some(0)) }
             if opts.timings && rc == 0 {
                 std.sys.Stdio.eprintln("[${jobs[id].name}] Finished in ${elapsed(starts[id])}")
@@ -489,7 +540,7 @@ priv fn file_time(path: str) -> Option<i64> needs { std.sys.Fs } {
 
 // Keep the literal prefix out of the matcher. A shallow pattern such as
 // "*.c" should not walk unrelated build directories.
-priv fn matches(base: str, pattern: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+pub fn artifact_matches(base: str, pattern: str) -> Option<Vec<str>> needs { std.sys.Fs } {
     let paths: Vec<str> = []
     if !pattern.contains("/") && !pattern.contains("**") {
         let listing = std.sys.Fs.list_lossless(base) catch { std.sys.IoError { .. } => { return .None } }
@@ -529,7 +580,7 @@ priv fn stamp(cwd: str, pattern: str, newest: bool) -> Option<i64> needs { std.s
     if !wildcard && info.kind is .File && info.modified.ns > 0 { return .Some(info.modified.ns) }
     if !(info.kind is .Dir) { return .None }
     let glob = if wildcard { pattern[split..pattern.len()].clone() } else { "**/*" }
-    let paths = matches(base, glob)?
+    let paths = artifact_matches(base, glob)?
     let result: i64 = 0
     for path in paths {
         let time = file_time(path)?

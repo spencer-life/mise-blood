@@ -265,6 +265,9 @@ priv fn prepare_tasks(p: Project, cli: Cli, b: Book, requested: Vec<Call>) -> Pr
                 task_job(t, call, p, cli, ctx.base, ctx.catalog, ctx.resolved, mut nested)?
             }
         }
+        if !job.skip && (t.cache.enabled || t.cache.sandbox || t.cache.audit) {
+            job.artifact = task_artifact(p, cli, cfg, t, call, job)?
+        }
         for dep in call.deps { job.deps.push(positions[dep]) }
         for trigger in call.triggers { job.triggers.push(positions[trigger]) }
         for dep in call.required { job.required.push(positions[dep]) }

@@ -1,0 +1,186 @@
+namespace mbl
+
+// A local cache is opt-in, with a separate format and per-project identity.
+// No command, environment value or argument is stored as a cache key field.
+pub struct ArtifactConfig {
+    pub root: str,
+    pub identity: str,
+    pub seed: str,
+    pub read: bool,
+    pub write: bool,
+}
+
+priv fn cache_info(doc: toml.Value) -> CacheInfo fails { Problem } {
+    let .Table(fields) = doc else { fail invalid("expected task cache table") }
+    for e in fields {
+        match e.key {
+            "enabled" | "audit" | "sandbox" | "env" | "command_inputs" => {}
+            _ => fail unsupported("task cache field ${e.key}")
+        }
+    }
+    let info = CacheInfo {
+        enabled: run_setting_bool(doc, "enabled", false)?,
+        audit: run_setting_bool(doc, "audit", false)?,
+        sandbox: run_setting_bool(doc, "sandbox", false)?,
+        env: field_list(doc, "env")?, command_inputs: field_list(doc, "command_inputs")?,
+    }
+    for key in info.env {
+        if !variable_name(key) { fail invalid("expected a cache environment variable name") }
+    }
+    info
+}
+
+priv fn task_cache_defaults(mut b: Book, p: Project)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    for layer in p.files {
+        let .Some(doc) = layer.doc.get_table("task_config") else { continue }
+        if doc.get("cache").is_none() && doc.get("global_env").is_none() { continue }
+        require_trust(p, layer.source)?
+        let defaults: Option<CacheInfo> = if doc.get("cache") is .Some(raw) { .Some(cache_info(raw)?) } else { .None }
+        let keys = field_list(doc, "global_env")?
+        for key in keys { if !variable_name(key) { fail invalid("invalid task_config.global_env") } }
+        for name in b.tasks.keys() {
+            let .Some(t) = b.tasks.remove(name) else { continue }
+            if layer.global || below(t.root, layer.root) {
+                if defaults is .Some(value) && t.spec.get("cache").is_none() &&
+                    !t.sources.is_empty() && t.spec.get("outputs").is_some() {
+                    t.cache = value.clone()
+                }
+                for key in keys { if !t.global_env.contains(key) { t.global_env.push(key.clone()) } }
+            }
+            b.tasks.insert(name.clone(), t)
+        }
+    }
+}
+
+priv fn cache_mode(cli: Cli) -> str needs { std.sys.Env } fails { Problem } {
+    let mode = cli.task_cache ?? std.sys.Env.var("MISE_TASK_CACHE") ?? "read-write"
+    match mode {
+        "off" | "read-only" | "write-only" | "read-write" | "local-only" => mode.clone()
+        _ => fail invalid("expected task cache mode read-write, read-only, write-only, local-only or off")
+    }
+}
+
+priv fn task_experimental(p: Project, feature: str)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let enabled = false
+    for layer in settings_layers(p) {
+        let .Some(doc) = layer.doc.get_table("settings") else { continue }
+        if doc.get("experimental").is_some() {
+            require_trust(p, layer.source)?
+            enabled = run_setting_bool(doc, "experimental", false)?
+        }
+    }
+    if std.sys.Env.var_bytes("MISE_EXPERIMENTAL").is_some() { enabled = flag_env("MISE_EXPERIMENTAL")? }
+    if !enabled { fail invalid("$feature is experimental. Set MISE_EXPERIMENTAL=1 to enable it") }
+}
+
+priv fn artifact_hash(text: str) -> str {
+    std.enc.hex_str(std.crypto.sha256(text))
+}
+
+priv fn artifact_root() -> str needs { std.sys.Env } fails { Problem } {
+    let folder = mbl.layout.cache_dir()
+    if !std.path.is_abs(folder) || !std.path.is_normalized(folder) || folder == "/" {
+        fail invalid("expected an absolute task cache directory")
+    }
+    std.path.join(folder, "miseblood-artifacts-v1")
+}
+
+priv fn artifact_identity(t: Task, cwd: str) -> str {
+    artifact_hash("miseblood-v1\0$cwd\0${t.name}")
+}
+
+priv fn relative_artifact(path: str) -> bool {
+    if path.is_empty() || path.starts_with("/") || !std.path.is_normalized(path) || path.contains("\\") ||
+        path.contains("\0") || std.text.escape_term_hazards(path) != path { return false }
+    for part in path.split("/") {
+        match part {
+            "" | "." | ".." | ".git" | ".ssh" | ".gnupg" | ".aws" | ".env" => return false
+            _ => {}
+        }
+    }
+    true
+}
+
+priv fn configured_output(job: mbl.runner.Job, path: str) -> bool {
+    for output in job.outputs {
+        if path == output || below(path, output) { return true }
+    }
+    false
+}
+
+// Key only named ambient variables. Task environment assignments and
+// overrides are always inputs. The final argv includes the resolved shell.
+priv fn artifact_seed(t: Task, call: Call, job: mbl.runner.Job) -> str {
+    let parts: Vec<str> = [t.name.clone(), job.cwd.clone(), std.json.encode(call.args), std.json.encode(job.outputs)]
+    if call.post { parts.push("post") }
+    let keys = t.cache.env.clone()
+    for key in t.global_env { keys.push(key.clone()) }
+    for key in call.overrides.keys_view() { keys.push(key.clone()) }
+    if t.spec.get("env") is .Some(.Table(fields)) {
+        for field in fields { keys.push(field.key.clone()) }
+    }
+    keys.push("PATH")
+    for command in job.commands {
+        parts.push(command.program.clone())
+        parts.push(std.json.encode(command.args))
+        if command.env is .Some(pairs) {
+            let selected: Vec<str> = []
+            for pair in pairs {
+                let end = pair.find("=") ?? continue
+                if keys.contains(pair[0..end].clone()) || pair.starts_with("usage_") { selected.push(pair.clone()) }
+            }
+            selected.sort()
+            parts.push(std.json.encode(selected))
+        }
+    }
+    artifact_hash(std.json.encode(parts))
+}
+
+priv fn task_artifact(p: Project, cli: Cli, cfg: RunSettings, t: Task, call: Call, job: mbl.runner.Job)
+    -> Option<ArtifactConfig> needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if t.cache.sandbox || t.cache.audit {
+        fail invalid("cannot honor task cache sandbox or audit natively")
+    }
+    if !t.cache.enabled || cfg.cache_access == "off" { return .None }
+    task_experimental(p, "task artifact caching")?
+    if !t.cache.command_inputs.is_empty() { fail unsupported("cache command inputs") }
+    if !job.stages.is_empty() { fail unsupported("artifact caching of nested task groups") }
+    if job.sources.is_empty() { fail invalid("task ${t.name} cache requires at least one source") }
+    if t.spec.get("outputs").is_none() { fail invalid("task ${t.name} cache requires explicit outputs") }
+    if std.path.resolve(job.cwd)? != job.cwd { fail invalid("expected a canonical cache task directory") }
+    let root = artifact_root()?
+    if below(root, job.cwd) || below(job.cwd, root) { fail invalid("keep the task cache outside the project") }
+    for path in job.outputs {
+        if !relative_artifact(path) || path.starts_with("!") || path.contains("*") || path.contains("?") ||
+            path.contains("[") || path.contains("{") {
+            fail invalid("task cache outputs must be literal relative paths in the task directory")
+        }
+        let full = std.path.join(job.cwd, path)
+        // Reject a linked target before any prerequisite is allowed to run.
+        // The scheduler checks again after every prerequisite has finished.
+        if std.path.resolve(full)? != full || (std.sys.Fs.exists(full)? && cache_tree(job.cwd, path, true).is_none()) {
+            fail invalid("unsafe task cache output")
+        }
+        for source in job.sources {
+            if walk.glob_at(source, 0, path, 0, .Sensitive) { fail invalid("cache output is also a source") }
+        }
+        for file in job.definitions {
+            if below(file, full) { fail invalid("cache output includes a task definition") }
+        }
+        for layer in p.files {
+            if below(layer.source, full) { fail invalid("cache output includes a configuration file") }
+        }
+    }
+    for path in job.sources {
+        if !relative_artifact(path) || path.starts_with("!") { fail unsupported("cache source outside a local positive pattern") }
+        if configured_output(job, path) { fail invalid("cache output contains a source") }
+    }
+    // No cache operation or input scan is needed to inspect a run.
+    if cli.dry { return .None }
+    .Some(ArtifactConfig {
+        root, identity: artifact_identity(t, job.cwd), seed: artifact_seed(t, call, job),
+        read: cfg.cache_access != "write-only", write: cfg.cache_access != "read-only",
+    })
+}
