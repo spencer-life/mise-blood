@@ -466,6 +466,21 @@ Use `env._.path` to add directories. Direct PATH assignment, protected
 shell variables, typed targets, project lifecycle hooks and automatic
 installation are outside its scope.
 
+## Cache maintenance
+
+`miseblood cache` and `cache path` print the active directory. Start with
+`miseblood cache prune --dry-run --json` to see relative file names and byte
+counts. `cache prune [TOOL ...]` uses last access time and a default of 30
+days. `MISEBLOOD_CACHE_PRUNE_AGE` overrides `MISE_CACHE_PRUNE_AGE` and
+`settings.cache_prune_age`. Set `0s` to keep files indefinitely.
+
+`cache clear [TOOL ...]` removes eligible files regardless of age. Use
+`--outdate` to mark them old, or `--dry-run` to preview either operation.
+Maintenance requires a private cache named `miseblood`, `cache` or
+`*-cache`. Shared stores, link traversal and paths overlapping user
+configuration are refused. Pending installs, locks and linked files are
+preserved. Clearing the npm cache can require a network fetch next time.
+
 ## Tools and writes
 
 `u` selects `use`. The shortcuts `rm` and `remove` select `unuse`, including

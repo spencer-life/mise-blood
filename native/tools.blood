@@ -117,6 +117,12 @@ priv fn valid_version(v: str) -> bool {
 }
 
 // Match mise's legacy directory labels (e.g. aqua:BurntSushi/ripgrep).
+pub fn cache_tool(name: str) -> Option<str> {
+    if !valid_name(name) || name.ends_with("/") { return .None }
+    let result = folder(name)
+    if result.is_empty() { .None } else { .Some(result) }
+}
+
 priv fn folder(name: str) -> str {
     let buf = std.bytes.Bytes.new()
     let dash = false

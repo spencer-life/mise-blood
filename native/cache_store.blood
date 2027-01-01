@@ -1,0 +1,87 @@
+namespace mbl
+
+// Cache files share a tree with active installation state. Preserve lock
+// files, incomplete slots, task entries and staging directories regardless of
+// the requested age. Cross-device entries and links are never traversed.
+priv fn cache_reserved(name: str) -> bool {
+    if name.is_empty() || name.starts_with(".") || name.ends_with(".lock") { return true }
+    match name {
+        "lock" | "locks" | "incomplete" | "postinstall-token" | "task-artifacts" |
+        "invocation-downloads" | "lock-scratch" | "incomplete-installs" => true
+        _ => false
+    }
+}
+
+priv fn cache_expired(raw: std.sys.CStat, cutoff: i64) -> bool {
+    if cutoff == std.i64.MAX { return true }
+    let access = std.sys.stat_atime(raw)
+    let target = cutoff / 1000000000
+    access.sec < target || (access.sec == target && access.nsec < cutoff % 1000000000)
+}
+
+priv fn cache_outdate(dir: std.os.DirFd, name: str) needs { std.os.Libc } fails { std.os.Errno } {
+    let epoch = std.os.Timespec { sec: 0, nsec: 0 }
+    let times = std.os.FileTimes { access: epoch, modified: epoch }
+    std.os.utimensat(dir, name, times, std.os.AT_SYMLINK_NOFOLLOW)?
+}
+
+priv fn cache_visit(dir: std.os.DirFd, prefix: str, depth: u64, dev: u64, opts: CacheOptions,
+    cutoff: i64, mut report: CacheReport) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    if depth > 100 { fail std.os.Errno { code: std.os.EINVAL } }
+    let contents = dir.list_dir()?
+    if (contents.any { e => e.name == "incomplete" || e.name == "postinstall-token" || e.name == ".git" }) {
+        return false
+    }
+    let empty = true
+    let names = contents.map { e => e.name.clone() }
+    names.sort()
+    for name in names {
+        if cache_reserved(name) || (depth == 0 && !opts.tools.is_empty() && !opts.tools.contains(name)) {
+            empty = false
+            continue
+        }
+        let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        let info = std.sys.stat_meta(raw)
+        if std.os.current_euid() != .Some(std.sys.stat_uid(raw)) || info.dev != dev {
+            empty = false
+            continue
+        }
+        let relative = if prefix.is_empty() { name.clone() } else { "$prefix/$name" }
+        if info.kind is .Dir {
+            if (info.mode & 0o022) != 0 { fail std.os.Errno { code: std.os.EPERM } }
+            let sub = dir.open_dir_at_nofollow(name)?
+            defer std.os.DirFd.close_quiet(move sub)
+            if std.sys.stat_meta(sub.borrow().fstat()?).file_id() != info.file_id() {
+                fail std.os.Errno { code: std.os.EPERM }
+            }
+            let gone = cache_visit(sub, relative, depth + 1, dev, opts, cutoff, mut report)?
+            if !gone || opts.outdate || !cache_expired(raw, cutoff) {
+                empty = false
+            } else if !opts.dry {
+                dir.unlink_at(name, std.os.AT_REMOVEDIR)?
+            }
+            continue
+        }
+        if !(info.kind is .File) || info.nlink != 1 || !cache_expired(raw, cutoff) {
+            empty = false
+            continue
+        }
+        if !opts.dry {
+            if opts.outdate { cache_outdate(dir, name)? }
+            else { dir.unlink_at(name, 0)? }
+        }
+        report.files += 1
+        report.bytes += info.len
+        if opts.json || opts.verbose { report.paths.push(relative) }
+    }
+    empty
+}
+
+priv fn sweep_cache(path: str, opts: CacheOptions, cutoff: i64, mut report: CacheReport)
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let root = store_directory(path, !opts.dry)?
+    defer std.os.DirFd.close_quiet(move root)
+    let info = root.borrow().fstat()?
+    if std.os.current_euid() != .Some(std.sys.stat_uid(info)) { fail std.os.Errno { code: std.os.EPERM } }
+    let _ = cache_visit(root, "", 0, std.sys.stat_meta(info).dev, opts, cutoff, mut report)?
+}

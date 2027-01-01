@@ -16,7 +16,7 @@ Tools
   uninstall                       Move one native release to recovery
   current, ls, tool               Inspect configured and installed versions
   which, where, bin-paths         Locate executables and installation paths
-  outdated, upgrade, prune        Compare releases, upgrade and retire unused tools
+  cache                           Inspect, age and clear private cached files\n  outdated, upgrade, prune        Compare releases, upgrade and retire unused tools
 
 Projects and shells
   trust, untrust                  Review or change directory approvals
@@ -203,6 +203,13 @@ Install eligible releases. --bump updates version selectors in mise.toml.
 Use --global for the independently approved user configuration.
 Preview with --dry-run --json. --dry-run-code exits 1 for pending installs.
 --installed uses only local versions. --no-prune keeps the old installation.
+"""
+        "cache" => """
+cache [path|dir] [--json]
+cache prune [TOOL ...] [--dry-run] [--verbose] [--json]
+cache clear [TOOL ...] [--outdate] [--dry-run] [--json]
+Prune files by last access. The default is 30 days. Set cache_prune_age to 0s to keep them.
+Only the private cache is eligible. Installation state and links are kept.
 """
         "prune" => """
 prune [--tools] [TOOL ...] [--scheduled] [--dry-run | --dry-run-code] [--json]
