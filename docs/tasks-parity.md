@@ -43,6 +43,27 @@ removal needs `--yes`. Select one file per command. The editor checks every name
 removing any, preserves unrelated comments, and refuses links and competing edits.
 Use `-C` for a definition in a parent directory.
 
+### Create and edit scripts
+
+```sh
+miseblood tasks add --file --dry-run -J ci:check -- npm test
+miseblood tasks add --file ci:check -- npm test
+miseblood tasks edit --path ci:check
+miseblood tasks edit ci:check
+```
+
+File tasks use the first existing task directory under the nearest project root.
+By default, miseblood can create `mise-tasks/`. Custom `task_config.includes` must
+already contain a local directory. Colons separate directories. When a task name
+matches a directory, the script goes in `_default`. New scripts are executable
+by their owner. Replacing one requires `--force` and preserves its existing permissions
+with owner execution enabled.
+
+`tasks edit` opens a single script or TOML definition in `$VISUAL`, `$EDITOR` or
+`nano`. `--path` prints its absolute path. Both forms create a Bash script when
+a literal task name is missing. Use `tasks info` for a read-only lookup. See the
+[file task tests](../integration/test_task_scripts.py) for the editing safeguards.
+
 The [authoring tests](../integration/test_task_author.py) compare preview reports with the
 reference CLI and check the resulting TOML, file mode, idempotence and error paths.
 
@@ -155,6 +176,8 @@ run do not publish entries.
 - `miseblood cache task -J bundle` lists keys, sizes, times and output names.
   It omits command lines, log contents, and environment values.
 - `miseblood cache clear --task bundle` removes only the selected task's entries.
+  Add `--dry-run -J` to preview entries. An unrestricted `miseblood cache clear` also
+  removes verified local artifacts. Tool filters, `--outdate` and `prune` leave them alone.
 - `miseblood run --task-cache read-only bundle` permits restores without publishing.
   The other modes are `read-write`, `write-only`, `local-only` and `off`.
   Set `MISE_TASK_CACHE` to supply a default. `--force` bypasses reads.

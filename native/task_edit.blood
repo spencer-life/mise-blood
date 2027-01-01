@@ -1,0 +1,59 @@
+namespace mbl
+
+// An editor is executable code chosen by the person invoking miseblood.
+// Do not let project [env] or a project's tool path select the editor.
+priv fn edit_task(p: Project, b: Book, cli: Cli) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.ProcSys, ExecDir
+} fails { Problem, std.sys.IoError } {
+    let name = ""
+    let print_path = false
+    for i in 1..cli.rest.len() {
+        let arg = cli.rest[i]
+        match arg {
+            "-p" | "--path" => print_path = true
+            _ if arg.starts_with("-") || !name.is_empty() => fail invalid("expected tasks edit [--path] NAME")
+            _ => name = arg.clone()
+        }
+    }
+    if name.is_empty() { fail invalid("expected one task to edit") }
+    let matches = expand_names(b, name) ?? []
+    if matches.len() > 1 { fail invalid("multiple tasks match. Give one exact name") }
+    let path = if matches.is_empty() {
+        if cli.global_only || cli.no_config || !cli.profile.is_empty() {
+            fail invalid("create a file task inside an ordinary project")
+        }
+        author_script(p, TaskEdit { action: "edit", script: true, names: [name.clone()] })?
+    } else {
+        let .Some(t) = b.tasks.get_view(matches[0]) else { fail invalid("task not found") }
+        if !print_path {
+            if t.global {
+                if !cli.global_only || mbl.layout.shared() || !below(t.source, p.config_dir) {
+                    fail invalid("select a private global definition with --global tasks edit")
+                }
+            } else if !below(t.source, t.root) || below(t.source, p.config_dir) {
+                fail invalid("cannot edit a definition outside its project")
+            }
+        }
+        t.source.clone()
+    }
+    if path.split("/").contains(".git") || std.text.escape_term_hazards(path) != path ||
+        !std.path.is_normalized(path) || !std.path.is_abs(path) {
+        fail invalid("expected a canonical task file")
+    }
+    if print_path {
+        output("$path\n")?
+        return 0
+    }
+    require_trust(p, path)?
+    let parent = std.path.parent(path) ?? fail invalid("invalid task location")
+    let dir = store_directory(parent, true) ?? fail invalid("cannot verify the task directory")
+    defer std.os.DirFd.close_quiet(move dir)
+    if task_edit_snapshot(path)?.is_none() || std.path.resolve(path)? != path {
+        fail invalid("the task file changed. Retry tasks edit")
+    }
+    let editor = std.sys.Env.var("VISUAL") ?? std.sys.Env.var("EDITOR") ?? "nano"
+    let argv = split_words(editor)?
+    if argv.is_empty() { fail invalid("set VISUAL or EDITOR to a command") }
+    argv.push(path)
+    run_external(argv, Changes {}, p.cwd, .None)?
+}

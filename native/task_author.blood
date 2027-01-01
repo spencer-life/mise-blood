@@ -197,7 +197,8 @@ priv fn task_edit_target(edit: TaskEdit, p: Project) -> str needs { std.sys.Fs }
     standard
 }
 
-priv fn author_tasks(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Stdio }
+priv fn author_tasks(cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Random }
     fails { std.sys.IoError, Problem } {
     if cli.no_config || !cli.profile.is_empty() || mbl.layout.value("MISE_CONFIG_FILE").is_some() ||
         std.sys.Env.var_non_empty("MISE_OVERRIDE_CONFIG_FILENAMES").is_some() {
@@ -210,7 +211,7 @@ priv fn author_tasks(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Lib
     scope.global_only = edit.global
     let p = discover(scope)?
     check_policy(p)?
-    if edit.script { fail unsupported("creating file tasks") }
+    if edit.script { let _ = author_script(p, edit)?; return 0 }
     let source = task_edit_target(edit, p)?
     require_trust(p, source)?
     mbl.editor.edit_tasks(edit, source, p.trusted)?
