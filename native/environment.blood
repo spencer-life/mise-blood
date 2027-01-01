@@ -188,11 +188,12 @@ priv fn request_tools(mut catalog: mbl.tools.Catalog, specs: Vec<str>) fails { P
     }
 }
 
-priv fn activate(mut changes: Changes, tools: mbl.tools.Resolved) needs { std.sys.Env } fails { Problem } {
+priv fn activate(mut changes: Changes, tools: mbl.tools.Resolved, p: Project) needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
     if !tools.unsupported.is_empty() { fail unsupported(tools.unsupported[0]) }
     if !tools.missing.is_empty() {
         fail unsupported("missing local installation: ${std.text.join(tools.missing, ", ")}")
     }
+    backend_env(mut changes, tools, p)?
     let parts = changes.paths.clone()
     for item in tools.paths { if !parts.contains(item) { parts.push(item.clone()) } }
     if parts.is_empty() && changes.remove.contains("PATH") { return }
@@ -252,7 +253,10 @@ priv fn print_env(changes: Changes, args: Vec<str>, tools: mbl.tools.Resolved) n
     if format == "shell" {
         for key in changes.remove.items_view() { output("unset $key\n")? }
     }
-    for key in changes.set.keys_view() {
+    let names: Vec<str> = []
+    for key in changes.set.keys_view() { names.push(key.clone()) }
+    names.sort_by { a, b => std.text.cmp(a, b) }
+    for key in names {
         let .Some(value) = changes.set.lookup(key) else { continue }
         if format == "--dotenv" {
             output("$key=${dotenv_literal(value)}\n")?

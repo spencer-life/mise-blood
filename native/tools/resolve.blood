@@ -394,8 +394,15 @@ priv fn resolve_version(
     let system = version == "system"
     let installed = system || (installed_dir(path) && !runtime_alias(path) && complete(dirs, dir, "$version$label"))
     let linked = !system && (if installed { std.sys.Fs.lstat(path)?.kind is .Symlink } else { broken_link(path) })
-    let runtime = if installed && !system && pinned.is_none() { runtime_dir(root, spec, path) } else { path.clone() }
+    let own_paths = backend == "core:go" || backend == "core:deno" || backend == "core:elixir"
+    let runtime = if installed && !system && pinned.is_none() && !own_paths {
+        runtime_dir(root, spec, path)
+    } else { path.clone() }
     let bins: Vec<str> = if installed && !system { bin_dirs(runtime, backend) } else { [] }
+    if installed && !system && !linked {
+        if backend == "core:deno" { bins.push("$path/.deno/bin") }
+        if backend == "core:elixir" { bins.push("$path/.mix/escripts") }
+    }
     // A user link can change after registration. Check its target on each
     // selection, including through a runtime alias. Ordinary installed
     // directories and backend-owned links use their existing resolver.

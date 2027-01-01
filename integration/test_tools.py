@@ -105,6 +105,50 @@ class ToolCompatibility(unittest.TestCase):
         self.assertEqual(*outputs, msg=str(args))
         return outputs[1]
 
+    def test_core_backend_environment_matches_rust(self):
+        for tool in ("java", "go", "deno", "elixir"):
+            for version in ("21.0.1", "22.0.1"):
+                script(self.installs / tool / version / "bin" / tool, SUCCESS)
+            (self.installs / tool / "21").symlink_to("./21.0.1")
+        self.config.write_text("""[tools]
+java=["21.0.1", "22.0.1"]
+go="21"
+deno="21"
+elixir="21"
+[tasks.test]
+run='echo "$JAVA_HOME:$GOROOT:$GOBIN:$DENO_INSTALL_ROOT:$MIX_HOME"'
+""")
+        self.env["JAVA_HOME"] = "/inherited"
+        result = self.compare("env", "--json")
+        self.assertEqual(result["JAVA_HOME"], str(self.installs / "java/21.0.1"))
+        self.compare("env", "--dotenv")
+        self.compare("env", "--paths")
+        self.compare("exec", "--", "sh", "-c", 'echo "$JAVA_HOME:$GOROOT:$GOBIN"')
+        self.compare("run", "-q", "test")
+        self.env.update(GOBIN="/inherited", MIX_HOME="/other")
+        self.compare("env", "--json")
+        self.env.update(MISE_GO_SET_GOBIN="1", MISE_GO_SET_GOROOT="0")
+        self.compare("env", "--json")
+        self.config.write_text(
+            self.config.read_text() + '[env]\nJAVA_HOME="/project"\nGOROOT=false\n'
+        )
+        self.compare("env", "--json")
+        self.compare("run", "-q", "test")
+
+    def test_go_settings_and_backend_path_selection(self):
+        script(self.installs / "go/1.25.0/bin/go", SUCCESS)
+        (self.installs / "go/1.25.0/go").mkdir()
+        self.config.write_text("""[tools]
+go="1.25.0"
+[settings.go]
+set_gopath=true
+set_gobin=false
+""")
+        value = self.compare("env", "--json")
+        self.assertEqual(value["GOROOT"], str(self.installs / "go/1.25.0/go"))
+        self.config.write_text('[tools]\njava="system"\ngo="system"\n')
+        self.compare("env", "--json")
+
     def test_active_prefix_overrides_and_executable_filtering(self):
         self.config.write_text('[tools]\nnode = "24"\n')
         self.assertEqual(self.compare("current", "node"), "24.15.1\n")

@@ -60,9 +60,9 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
         request_tools(mut scoped, cli.tools)?
         let local = mbl.tools.resolve(scoped)?
         if cli.skip_tools { local.missing.clear() }
-        activate(mut env, local)?
+        activate(mut env, local, p)?
     } else {
-        activate(mut env, resolved)?
+        activate(mut env, resolved, p)?
     }
     let cwd = if !cli.task_dir.is_empty() { std.path.join(p.cwd, cli.task_dir) }
         else if t.spec.get_str("dir") is .Some(path) { env_path(path, t.root, p.cwd, env)? }
