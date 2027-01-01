@@ -1,0 +1,112 @@
+namespace mbl
+
+priv struct SkillOptions {
+    sync: bool = false,
+    global: bool = false,
+    json: bool = false,
+    dry: bool = false,
+    prune: bool = false,
+    dir: str = "",
+    builtin: bool = true,
+    experimental: bool = false,
+    targets: Vec<str> = [],
+}
+
+priv fn skill_preferences(p: Project, cli: Cli, mut o: SkillOptions)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let table: toml.Value = .Table([])
+    let rows: Vec<SettingRow> = []
+    let catalog = setting_catalog()?
+    for layer in settings_layers(p) {
+        if o.global && !layer.global { continue }
+        let .Some(s) = layer.doc.get("settings") else { continue }
+        require_trust(p, layer.source)?
+        table = merge_settings(table, s, mut rows, layer, "", 0, catalog)?
+    }
+    let builtin = known_setting(table, "skills.builtin", cli, false, catalog)?
+    o.builtin = builtin is .Bool(true)
+    let enabled = known_setting(table, "experimental", cli, false, catalog)?
+    o.experimental = enabled is .Bool(true)
+    if !o.sync { return }
+    let keys: Vec<str> = if o.global { ["skills.global_dirs", "skills.dirs", "skills.dir"] }
+        else { ["skills.dirs", "skills.dir"] }
+    for key in keys {
+        let meta = catalog.lookup(key) ?? continue
+        let .Some(dirs) = catalog_value(table, meta, cli, false, catalog)? else { continue }
+        o.targets = as_list(dirs, "skills directories")?
+        if !o.targets.is_empty() { break }
+    }
+}
+
+priv fn skill_options(p: Project, cli: Cli) -> SkillOptions
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let o = SkillOptions { global: cli.global_only, dry: cli.dry }
+    let verb = ""
+    let i: u64 = 0
+    while i < cli.rest.len() {
+        let arg = cli.rest[i]
+        match arg {
+            "ls" | "list" | "sync" if verb.is_empty() => verb = arg.clone()
+            "-J" | "--json" => o.json = true
+            "--global" | "-g" => o.global = true
+            "--prune" => o.prune = true
+            "--dry-run" | "-n" => o.dry = true
+            "--dir" => o.dir = option_value(cli.rest, mut i)?
+            _ if arg.starts_with("--dir=") && arg.len() > 6 => o.dir = arg[6..].clone()
+            _ => fail invalid("expected skills ls or skills sync")
+        }
+        i += 1
+    }
+    o.sync = verb == "sync"
+    if o.global && !o.dir.is_empty() { fail invalid("skills --global cannot set --dir") }
+    if !o.sync && (o.prune || !o.dir.is_empty()) { fail invalid("--prune and --dir require skills sync") }
+    skill_preferences(p, cli, mut o)?
+    o
+}
+
+priv fn active_skills(p: Project, o: SkillOptions) -> SkillSet
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let result = SkillSet {}
+    let source = p.clone()
+    if o.global { source.files = p.files.filter { layer => layer.global } }
+    let count = source.files.len()
+    for i in 0..count {
+        let layer = source.files[count - i - 1]
+        if o.sync && !o.global && layer.global { continue }
+        let .Some(skills) = layer.doc.get("skills") else { continue }
+        require_trust(p, layer.source)?
+        if !o.experimental {
+            std.sys.Stdio.eprintln("miseblood ignored [skills]. Enable settings.experimental to use declarations")
+            continue
+        }
+        declared_skills(mut result, p, layer, skills)?
+    }
+    let tools = mbl.tools.resolve(tool_catalog(source)?)?
+    for tool in tools.selected {
+        if o.sync && !o.global && (p.files.any { f => f.global && f.source == tool.source }) { continue }
+        package_skills(mut result, tool)?
+    }
+    if o.builtin && (!o.sync || o.global) { builtin_skill(mut result, o.dry)? }
+    for name in result.missing { std.sys.Stdio.eprintln("miseblood skill $name is declared but unavailable") }
+    result
+}
+
+priv fn skills_command(p: Project, cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let opts = skill_options(p, cli)?
+    let found = active_skills(p, opts)?
+    if opts.sync { return sync_skills(p, found, opts)? }
+    if opts.json { output("${std.json.encode_pretty(found.rows)}\n")? }
+    else if found.rows.is_empty() { output("no skills declared by the active tools or [skills]\n")? }
+    else {
+        output("Skill\tTool\tVersion\tPath\n")?
+        for skill in found.rows {
+            let source = std.text.escape_term_hazards(skill.tool)
+            let path = std.text.escape_term_hazards(skill.path)
+            output("${skill.name}\t$source\t${skill.version}\t$path\n")?
+        }
+    }
+    0
+}

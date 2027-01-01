@@ -3,7 +3,7 @@ namespace mbl
 // Keep command names and their aliases together. No registry queries, remote
 // versions, command execution, environment expansion or argument completers.
 priv const COMPLETE_COMMANDS: str = """
-activate backends backend backend-list b bin-paths capabilities complete completion completions config cfg toml
+activate backends backend backend-list b bin-paths capabilities skills skill complete completion completions config cfg toml
 current deactivate dirs doctor dr en env e exec x fmt help hook-env install i latest link ln
 list ls list-all list-remote ls-remote outdated registry reshim run r search set ev env-vars settings shell sh status tasks task t
 tool trust untrust uninstall upgrade up unuse rm remove unset use u vars version v where which plugins p plugin plugin-list shell-alias lock prune cache generate gen g
@@ -83,6 +83,7 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         "ls-remote" | "list-remote" | "list-all" => "--json -J --prerelease --offline --minimum-release-age --before --no-versions-host"
         "outdated" => "--json -J --bump -b --installed --inactive --offline --global -g --no-global --local --jobs -j"
         "upgrade" | "up" => "--dry-run -n --dry-run-code --json -J --bump -b --pin --prune --no-prune --exclude -x --installed --inactive --global --local --no-global --offline --minimum-release-age --before --jobs -j"
+        "skills" | "skill" => "--json -J --global -g --dir --prune -n --dry-run"
         "cache" => "--verbose -v --dry-run -n --json -J --outdate"
         "prune" => "--dry-run -n --dry-run-code --json -J --tools --configs --scheduled --quiet -q"
         "fmt" => "--check -c --stdin -s"
@@ -96,6 +97,7 @@ priv fn completion_flags(verb: str, sub: str) -> str {
 priv fn completion_words(verb: str) -> str {
     match verb {
         "help" | "capabilities" => COMPLETE_COMMANDS
+        "skills" | "skill" => "ls list sync"
         "cache" => "path dir clear clean c prune p"
         "generate" | "gen" | "g" => "config task-docs task-stubs git-pre-commit github-action devcontainer install-script"
         "shell-alias" => "ls list get set add create unset rm remove del delete"

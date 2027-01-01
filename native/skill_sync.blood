@@ -1,0 +1,121 @@
+namespace mbl
+
+priv fn skill_destination(base: str, dir: str) -> str fails { Problem } {
+    let path = if std.path.is_abs(dir) { dir.clone() } else { std.path.join(base, dir) }
+    if !mbl.shell.safe_path(path) || !std.path.is_normalized(path) || !below(path, base) || path == base {
+        fail invalid("expected a skill directory below the selected root")
+    }
+    for name in path.split("/") {
+        if name == ".git" || name == ".ssh" { fail invalid("reserved skill target") }
+    }
+    path
+}
+
+priv fn skill_change(path: str, e: SkillEdit) -> SkillChange {
+    let action = if e.before.is_empty() { "link" } else if e.after.is_empty() { "remove" } else { "update" }
+    SkillChange { action, name: e.name.clone(), directory: path.clone(),
+        source: if e.after.is_empty() { e.before.clone() } else { e.after.clone() } }
+}
+
+priv fn sync_directory(path: str, wanted: Map<str, str>, preview: bool, prune: bool)
+    -> Vec<SkillChange> needs { std.sys.Fs, std.os.Libc, std.sys.Clock, mbl.tools.Publish }
+    fails { std.os.Errno } {
+    let mode: StoreAccess = if preview || wanted.is_empty() { .Read } else { .Create }
+    let dir = open_store_directory(path, mode) catch {
+        std.os.Errno { code } if code == std.os.ENOENT && (preview || wanted.is_empty()) => {
+            let names = wanted.keys()
+            names.sort()
+            return names.map { k => SkillChange { action: "link", name: k.clone(), directory: path.clone(),
+                source: wanted.get_cloned(k) ?? "" } }
+        }
+        e => fail e,
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let raw = dir.borrow().fstat()?
+    if std.os.current_euid() != .Some(std.sys.stat_uid(raw)) || (std.sys.stat_mode(raw) & 0o022u16) != 0 {
+        fail std.os.Errno { code: std.os.EPERM }
+    }
+    let lock = lock_state(dir, false)?
+    defer std.os.close_quiet(move lock)
+    let book = read_link_book(dir)?
+    let before = book.links.len()
+    let edits = plan_skill_links(dir, wanted, mut book, prune)?
+    if !preview && (!edits.is_empty() || before != book.links.len()) { publish_skills(dir, edits, book)? }
+    edits.map { e => skill_change(path, e) }
+}
+
+priv fn wanted_skills(found: SkillSet, base: str, dir: str, explicit: bool) -> Map<str, str> fails { Problem } {
+    let result: Map<str, str> = Map.new()
+    for row in found.rows {
+        if !explicit {
+            let choices = found.targets.get_cloned(row.name) ?? []
+            let take = choices.is_empty()
+            for choice in choices {
+                if skill_destination(base, choice)? == dir { take = true }
+            }
+            if !take { continue }
+        }
+        if std.path.join(dir, row.name) == row.path { continue }
+        if below(row.path, dir) || below(dir, row.path) { fail invalid("skill source overlaps the link directory") }
+        result.insert(row.name.clone(), row.path.clone())
+    }
+    result
+}
+
+priv fn sync_skills(p: Project, found: SkillSet, o: SkillOptions) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    if o.prune && !found.missing.is_empty() { fail invalid("install missing skills before pruning links") }
+    let base = p.cwd.clone()
+    if o.global { base = std.sys.home_dir() ?? fail invalid("expected a home directory") }
+    else {
+        for layer in p.files {
+            if !layer.global && !layer.root.is_empty() { base = layer.root.clone() }
+        }
+        if !authorized(p, base)? { fail invalid("approve the project before syncing skills") }
+    }
+    let explicit = !o.dir.is_empty()
+    let targets: Vec<str> = []
+    if explicit { targets.push(skill_destination(base, std.path.join(p.cwd, o.dir))?) }
+    else {
+        let choices = o.targets.clone()
+        for row in found.rows {
+            for target in found.targets.get_cloned(row.name) ?? [] {
+                if !choices.contains(target) { choices.push(target.clone()) }
+            }
+        }
+        if o.targets.is_empty() {
+            let agents = "$base/.agents/skills"
+            let claude = "$base/.claude/skills"
+            let use_claude = status_stat(agents)?.is_none() && status_stat(claude)?.is_some()
+            choices.push(if use_claude { claude } else { agents })
+        }
+        for choice in choices {
+            let dir = skill_destination(base, choice)?
+            if !targets.contains(dir) { targets.push(dir) }
+        }
+    }
+    // Check every destination without writes before touching any of them.
+    let changes: Vec<SkillChange> = []
+    for preview in [true, false] {
+        if !preview && o.dry { break }
+        for dir in targets {
+            let wanted = wanted_skills(found, base, dir, explicit)?
+            let actions = sync_directory(dir, wanted, preview, o.prune) catch {
+                std.os.Errno { code } if code == std.os.EEXIST =>
+                    fail invalid("skill destination is owned by another link or file: $dir"),
+                _ => fail invalid("unsafe or unavailable skill destination: $dir"),
+            }
+            if preview == o.dry { for row in actions { changes.push(row.clone()) } }
+        }
+    }
+    if o.json { output("${std.json.encode_pretty(changes)}\n")? }
+    else {
+        for row in changes {
+            let label = if o.dry { "would ${row.action}" } else { row.action.clone() }
+            let name = std.text.escape_term_hazards("${row.directory}/${row.name}")
+            output("$label $name -> ${std.text.escape_term_hazards(row.source)}\n")?
+        }
+    }
+    0
+}

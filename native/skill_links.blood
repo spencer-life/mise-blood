@@ -1,0 +1,133 @@
+namespace mbl
+
+priv const SKILL_RECEIPT: str = ".miseblood-skills.json"
+
+@derive(std.Json)
+priv struct LinkBook {
+    version: u64 = 1,
+    links: Map<str, str> = Map.new(),
+}
+
+@derive(std.Json)
+priv struct SkillChange {
+    action: str,
+    name: str,
+    directory: str,
+    source: str,
+}
+
+priv struct SkillEdit {
+    name: str,
+    before: str = "",
+    after: str = "",
+    temp: str = "",
+}
+
+priv fn read_link_book(dir: std.os.DirFd) -> LinkBook
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let .Some(raw) = state_bytes(dir, SKILL_RECEIPT, true, 1048576)? else { return LinkBook {} }
+    let book: LinkBook = std.json.decode_bytes(raw) ?? fail std.os.Errno { code: std.os.EINVAL }
+    if book.version != 1 { fail std.os.Errno { code: std.os.EINVAL } }
+    for (name, path) in book.links.entries() {
+        if !skill_name(name) || !mbl.shell.safe_path(path) || !std.path.is_normalized(path) {
+            fail std.os.Errno { code: std.os.EINVAL }
+        }
+    }
+    book
+}
+
+// Empty means absent. A regular file, directory or foreign link is never
+// treated as an old link, even if a stale record still has the same name.
+priv fn read_skill_link(dir: std.os.DirFd, name: str) -> str needs { std.os.Libc } fails { std.os.Errno } {
+    let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return "",
+        e => fail e,
+    }
+    let info = std.sys.stat_meta(raw)
+    if !(info.kind is .Symlink) || info.nlink != 1 || std.os.current_euid() != .Some(std.sys.stat_uid(raw)) {
+        fail std.os.Errno { code: std.os.EEXIST }
+    }
+    let buf = Vec.filled<u8>(4097, 0)
+    let used = std.os.readlinkat(dir, name, mut buf.items.slice_mut(0, 4097))?
+    if used == 0 || used >= 4097 { fail std.os.Errno { code: std.os.EINVAL } }
+    buf.slice(0, used).to_str() ?? fail std.os.Errno { code: std.os.EINVAL }
+}
+
+priv fn plan_skill_links(dir: std.os.DirFd, wanted: Map<str, str>, mut book: LinkBook, prune: bool)
+    -> Vec<SkillEdit> needs { std.os.Libc } fails { std.os.Errno } {
+    let edits: Vec<SkillEdit> = []
+    let names = wanted.keys()
+    if prune {
+        for key in book.links.keys_view() { if !wanted.contains(key) { names.push(key.clone()) } }
+    }
+    names.sort()
+    for name in names {
+        let target = wanted.get_cloned(name) ?? ""
+        let old = book.links.get_cloned(name) ?? ""
+        let current = read_skill_link(dir, name)?
+        if !current.is_empty() && current != old {
+            if current == target { continue } // Already linked, without taking ownership.
+            fail std.os.Errno { code: std.os.EEXIST }
+        }
+        if target.is_empty() { let _ = book.links.remove(name) }
+        else { book.links.insert(name.clone(), target.clone()) }
+        if current != target {
+            edits.push(SkillEdit { name: name.clone(), before: current, after: target,
+                temp: ".miseblood-link-${std.os.current_pid()}-${edits.len()}" })
+        }
+    }
+    edits
+}
+
+// Keep the old symlink under a temporary name until the receipt is durable
+// enough to publish. Exchange and no-replace also protect concurrent changes.
+priv fn rename_skill(dir: std.os.DirFd, old: str, new: str, exchange: bool)
+    needs { mbl.tools.Publish } fails { std.os.Errno } {
+    provide { std.mem.Arena } {
+        let src = std.ffi.CStr.from_str(old) ?? fail std.os.Errno { code: std.os.EINVAL }
+        let dst = std.ffi.CStr.from_str(new) ?? fail std.os.Errno { code: std.os.EINVAL }
+        let flags = if exchange { std.os.RENAME_EXCHANGE } else { std.os.RENAME_NOREPLACE }
+        if mbl.tools.Publish.put(dir.raw_fd(), src, dir.raw_fd(), dst, flags) != 0 {
+            fail std.os.Errno { code: std.os.EEXIST }
+        }
+    }
+}
+
+priv fn undo_skill(dir: std.os.DirFd, edit: SkillEdit)
+    needs { std.os.Libc, mbl.tools.Publish } fails { std.os.Errno } {
+    if read_skill_link(dir, edit.name)? != edit.after { fail std.os.Errno { code: std.os.EAGAIN } }
+    if edit.before.is_empty() { dir.unlink_at(edit.name, 0)? }
+    else {
+        rename_skill(dir, edit.temp, edit.name, !edit.after.is_empty())?
+        if !edit.after.is_empty() { dir.unlink_at(edit.temp, 0)? }
+    }
+}
+
+priv fn publish_skills(dir: std.os.DirFd, edits: Vec<SkillEdit>, book: LinkBook)
+    needs { std.os.Libc, std.sys.Clock, mbl.tools.Publish } fails { std.os.Errno } {
+    let done: u64 = 0
+    errdefer {
+        for i in 0..done { let _ = try undo_skill(dir, edits[done - i - 1]) }
+    }
+    for edit in edits {
+        if read_skill_link(dir, edit.name)? != edit.before { fail std.os.Errno { code: std.os.EAGAIN } }
+        if edit.after.is_empty() { rename_skill(dir, edit.name, edit.temp, false)? }
+        else if edit.before.is_empty() { std.os.symlinkat(edit.after, dir, edit.name)? }
+        else {
+            std.os.symlinkat(edit.after, dir, edit.temp)?
+            rename_skill(dir, edit.temp, edit.name, true) catch {
+                e => { dir.unlink_at(edit.temp, 0)?; fail e }
+            }
+        }
+        done += 1
+        if !edit.before.is_empty() && read_skill_link(dir, edit.temp)? != edit.before {
+            fail std.os.Errno { code: std.os.EAGAIN }
+        }
+    }
+    publish_state(dir, SKILL_RECEIPT, std.json.encode(book), 1048576, false)?
+    for edit in edits {
+        if !edit.before.is_empty() && (read_skill_link(dir, edit.temp) ?? "") == edit.before {
+            dir.unlink_at(edit.temp, 0)?
+        }
+    }
+}

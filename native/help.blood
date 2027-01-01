@@ -16,6 +16,7 @@ Tools
   uninstall                       Move one native release to recovery
   current, ls, tool               Inspect configured and installed versions
   which, where, bin-paths         Locate executables and installation paths
+  skills                          Discover local and tool-provided agent skills
   cache                           Inspect, age and clear private cached files\n  outdated, upgrade, prune        Compare releases, upgrade and retire unused tools
 
 Projects and shells
@@ -207,6 +208,10 @@ Use --global for the independently approved user configuration.
 Preview with --dry-run --json. --dry-run-code exits 1 for pending installs.
 --installed uses only local versions. --no-prune keeps the old installation.
 Set --jobs N to limit concurrent public lookups. The maximum is 16.
+"""
+        "skills" | "skill" => """
+skills [ls] [--json] [--global]\nskills sync [--dir DIR | --global] [--prune] [--dry-run] [--json]
+Show project and tool skills. The bundled skill is extracted in the private data directory.
 """
         "cache" => """
 cache [path|dir] [--json]

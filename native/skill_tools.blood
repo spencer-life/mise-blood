@@ -1,0 +1,63 @@
+namespace mbl
+
+// Only read resources from the selected tool's installed Packslip statement.
+// No external source, alias or executable is consulted to discover a skill.
+@derive(std.Json)
+priv struct SkillResource {
+    kind: str = "",
+    name: str = "",
+    repo: str = "",
+}
+
+@derive(std.Json)
+priv struct SkillPredicate {
+    version: str,
+    resources: Vec<SkillResource> = [],
+}
+
+@derive(std.Json)
+priv struct SkillStatement {
+    predicateType: str,
+    predicate: SkillPredicate,
+}
+
+priv fn package_skills(mut found: SkillSet, tool: mbl.tools.Version)
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if !tool.installed || tool.linked || tool.version == "system" || tool.requested.starts_with("path:") { return }
+    let path = "${tool.install_path}/.mise-packslip.json"
+    if status_stat(path)?.is_none() { return }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 4194304)?
+    let statement: SkillStatement = std.json.decode_bytes(bytes) ?? fail invalid("invalid installed Packslip statement")
+    let version = statement.predicate.version
+    if statement.predicateType != "https://packslip.dev/release/v1" ||
+        (version != tool.version && version != "v${tool.version}") {
+        fail invalid("Packslip does not describe the selected version of ${tool.name}")
+    }
+    for resource in statement.predicate.resources {
+        if resource.kind != "skill" { continue }
+        let id = resource.name.clone()
+        if !skill_name(id) { fail invalid("invalid Packslip skill name") }
+        let base = "${tool.install_path}/.mise-packslip"
+        let dir = if resource.repo.is_empty() { "$base/skills/$id" } else {
+            if !skill_subdir(resource.repo) { fail invalid("invalid Packslip skill location") }
+            if resource.repo == "." { "$base/repo" } else { "$base/repo/${resource.repo}" }
+        }
+        remember_skill(mut found, AgentSkill { name: id, tool: tool.name.clone(), version: tool.version.clone(), path: dir })?
+    }
+}
+
+priv fn builtin_skill(mut found: SkillSet, preview: bool)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, mbl.tools.Publish } fails { Problem } {
+    if found.targets.lookup("miseblood").is_some() { return }
+    let data = mbl.layout.data_dir()
+    if !separate_stores(data, false) { fail invalid("built-in skill requires private miseblood data") }
+    let dir = "$data/builtin-skills/miseblood/$CLI_VERSION"
+    let files: Vec<GeneratedFile> = [
+        GeneratedFile { path: "$dir/agents/openai.yaml", body: SKILL_AGENT.clone() },
+        GeneratedFile { path: "$dir/SKILL.md", body: SKILL_BODY.clone() },
+    ]
+    for file in files { generate_file(file, true)? }
+    if !preview { for file in files { generate_file(file)? } }
+    found.targets.insert("miseblood", [])
+    found.rows.push(AgentSkill { name: "miseblood", tool: "miseblood", version: CLI_VERSION.clone(), path: dir })
+}
