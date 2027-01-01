@@ -218,11 +218,17 @@ priv fn print_info(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, s
         output("\n")?
         return
     }
-    let result = "Task: ${t.name}\nDescription: ${t.description}\nSource: ${t.source}\n"
-    if !t.aliases.is_empty() { result.push("Aliases: ${std.text.join(t.aliases, ", ")}\n") }
-    if !t.depends.is_empty() { result.push("Depends on: ${std.text.join(t.depends, ", ")}\n") }
-    if !t.run.is_empty() { result.push("\nRun:\n  ${std.text.join(t.run, "\n  ")}\n") }
-    if !t.file.is_empty() { result.push("File: ${t.file}\n") }
+    let result = "Task: ${std.text.escape_term_hazards(t.name)}\n"
+    result.push("Description: ${std.text.escape_term_hazards(t.description)}\n")
+    result.push("Source: ${std.text.escape_term_hazards(t.source)}\n")
+    if !t.aliases.is_empty() {
+        result.push("Aliases: ${std.text.escape_term_hazards(std.text.join(t.aliases, ", "))}\n")
+    }
+    if !t.depends.is_empty() {
+        result.push("Depends on: ${std.text.escape_term_hazards(std.text.join(t.depends, ", "))}\n")
+    }
+    if !t.run.is_empty() { result.push("\nRun:\n  ${terminal_block(std.text.join(t.run, "\n  "))}\n") }
+    if !t.file.is_empty() { result.push("File: ${std.text.escape_term_hazards(t.file)}\n") }
     output(result)?
 }
 
@@ -250,53 +256,39 @@ priv fn list_tasks(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, s
     let names_only = args.contains("--name-only")
     if names_only && (extended || json) { fail invalid("--name-only conflicts with --json and --extended") }
     let names: Vec<str> = []
-    let width: u64 = 0
-    let alias_width: u64 = 0
-    let path_width: u64 = 0
     for t in b.tasks.values_view() {
         if t.hidden && !args.contains("--hidden") { continue }
         let matched = tags.is_empty()
         for tag in tags { if t.tags.contains(tag) { matched = true } }
         if !matched { continue }
-        width = std.num.max(width, t.name.len())
-        if extended {
-            alias_width = std.num.max(alias_width, std.text.join(t.aliases, ", ").len())
-            path_width = std.num.max(path_width, std.path.relative(cwd, t.source).len())
-        }
         names.push(t.name.clone())
     }
     names.sort()
     if names_only {
-        if !names.is_empty() { output("${std.text.join(names, "\n")}\n")? }
+        let text = ""
+        for name in names {
+            text.push(std.text.escape_term_hazards(name))
+            text.push("\n")
+        }
+        output(text)?
+        return
+    }
+    if !json {
+        output(task_table(b, names, cwd, extended))?
         return
     }
     let rows: Vec<TaskInfo> = []
-    let root = history_root(p)
-    let records: std.BTreeMap<str, RunSummary> = if json && !names.is_empty() {
-        history_index(root, names, "")
+    let records: std.BTreeMap<str, RunSummary> = if !names.is_empty() {
+        history_index(history_root(p), names, "")
     } else { std.BTreeMap.new() }
-    let text: str = ""
     for name in names {
         let .Some(t) = b.tasks.get_view(name) else { continue }
-        if json {
-            let item = info(t, cwd)
-            item.history = records.get_cloned(t.name)
-            rows.push(item)
-        } else {
-            let line = pad(name, width)
-            if extended {
-                line.push(pad(std.text.join(t.aliases, ", "), alias_width))
-                line.push(pad(std.path.relative(cwd, t.source), path_width))
-            }
-            line.push(t.description)
-            text.push(std.text.trim_end(line))
-            text.push("\n")
-        }
+        let item = info(t, cwd)
+        item.history = records.get_cloned(t.name)
+        rows.push(item)
     }
-    if json {
-        output(std.json.encode_pretty(rows))?
-        output("\n")?
-    } else { output(text)? }
+    output(std.json.encode_pretty(rows))?
+    output("\n")?
 }
 
 @derive(std.Json)

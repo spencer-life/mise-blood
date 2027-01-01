@@ -157,7 +157,8 @@ priv fn graph_output(plan: Plan, dot: bool) -> str {
     if dot {
         text.push("digraph {\n")
         for i in 0..plan.calls.len() {
-            text.push("    $i [ label = ${std.json.encode(plan.calls[i].name)}]\n")
+            let label = std.text.escape_term_hazards(plan.calls[i].name)
+            text.push("    $i [ label = ${std.json.encode(label)}]\n")
         }
         for i in 0..plan.calls.len() {
             for dep in plan.calls[i].deps { text.push("    $i -> $dep [ ]\n") }
@@ -171,7 +172,7 @@ priv fn graph_output(plan: Plan, dot: bool) -> str {
             while !stack.is_empty() {
                 let (id, prefix, mark) = stack.pop() ?? break
                 let call = plan.calls[id]
-                text.push("$prefix$mark${call.name}\n")
+                text.push("$prefix$mark${std.text.escape_term_hazards(call.name)}\n")
                 if !seen.insert(id) { continue }
                 let more = match mark { "" => "", "└── " => "    ", _ => "│   " }
                 for i in 0..call.deps.len() {

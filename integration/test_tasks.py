@@ -104,6 +104,27 @@ class NativeTasks(unittest.TestCase):
         self.assertIn("conflicts", result.stderr)
         self.assertFalse(self.marker.exists())
 
+    def test_untrusted_task_diagnostics_and_failing_paths_are_one_line(self):
+        name = "item\x1b[0m\u009b\u202e"
+        visible = r"item\x1b[0m\u{009b}\u{202e}"
+        self.config.write_text(f"[tasks.root]\ndepends=[{json.dumps(name)}]\n")
+        del self.env["MISE_TRUSTED_CONFIG_PATHS"]
+        for args in [
+            ("tasks", "info", name),
+            ("tasks", "deps", "root"),
+            ("tasks", "validate"),
+            ("run", name, "--help"),
+            ("-C", name, "tasks"),
+        ]:
+            result = self.call(*args, status=1)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(len(result.stderr.splitlines()), 1)
+            self.assertIn(visible, result.stderr)
+        quoted = json.dumps(name)
+        self.config.write_text(f"[tasks.{quoted}]\ndepends=[{quoted}]\n")
+        result = self.call("tasks", "validate", status=1)
+        self.assertEqual(result.stderr, f"mise-blood: dependency cycle at {visible}\n")
+
     def test_history_escapes_control_characters_in_table_output(self):
         self.call("run", "-q", "probe", binary=self.rust)
         (record,) = (Path(self.env["MISE_STATE_DIR"]) / "task-history").rglob("*.json")

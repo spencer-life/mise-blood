@@ -172,7 +172,7 @@ pub fn main() -> u8 {
         }
         let patch = grant_filter() catch {
             Problem { message } => {
-                std.sys.Stdio.eprintln("mise-blood: $message")
+                std.sys.Stdio.eprintln("mise-blood: ${std.text.escape_term_hazards(message)}")
                 return 1
             }
         }
@@ -180,12 +180,12 @@ pub fn main() -> u8 {
         provide { std.sys.Env.Overlay(move patch) } {
             dispatch(args, inherited) catch {
                 Problem { message } => {
-                    std.sys.Stdio.eprintln("mise-blood: $message")
+                    std.sys.Stdio.eprintln("mise-blood: ${std.text.escape_term_hazards(message)}")
                     1
                 }
                 std.sys.IoError { kind: .BrokenPipe, .. } => 0
                 std.sys.IoError { path, kind } => {
-                    std.sys.Stdio.eprintln("mise-blood: $path: ${kind.message()}")
+                    std.sys.Stdio.eprintln("mise-blood: ${std.text.escape_term_hazards(path)}: ${kind.message()}")
                     1
                 }
             }

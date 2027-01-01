@@ -178,9 +178,9 @@ priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
         if !req.help { continue }
         let .Some(t) = b.tasks.get_view(canonical_name(b, req.name)) else { fail invalid("unknown task: ${req.name}") }
         if t.spec.get_bool("raw_args") ?? false { continue }
-        output("Usage: mise-blood run ${t.name} [-- ARGS]\n")?
-        if !t.description.is_empty() { output("${t.description}\n")? }
-        if !t.usage.is_empty() { output("${t.usage}\n")? }
+        output("Usage: mise-blood run ${std.text.escape_term_hazards(t.name)} [-- ARGS]\n")?
+        if !t.description.is_empty() { output("${terminal_block(t.description)}\n")? }
+        if !t.usage.is_empty() { output("${terminal_block(t.usage)}\n")? }
         return 0
     }
     let cfg = run_settings(p, cli)?
