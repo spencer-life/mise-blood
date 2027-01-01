@@ -1,0 +1,182 @@
+namespace mbl
+
+// Successful ordinary runs remember a source fingerprint. Content mode also
+// records the outputs. A source-only task uses the private record itself as
+// its output. No argv, paths, project environment or file bytes are persisted.
+pub struct Freshness {
+    pub key: str,
+    pub auto: bool,
+    pub content: bool,
+}
+
+pub struct FreshnessRun {
+    pub fresh: bool = false,
+    pub inputs: str = "",
+    pub owner: str = "",
+}
+
+@derive(std.Json)
+priv struct FreshRecord {
+    version: u64 = 1,
+    key: str,
+    inputs: str = "",
+    outputs: str = "",
+    pending: str = "",
+}
+
+priv struct Fingerprint {
+    value: str,
+    latest: i64,
+}
+
+priv fn freshness_config(t: Task, call: Call, job: mbl.runner.Job, content: bool) -> Option<Freshness> {
+    let kind = task_output_kind(t)
+    if job.skip || job.artifact.is_some() || job.sources.is_empty() || kind == "none" { return .None }
+    let components: Vec<str> = [
+        call_key(t.name, call.args, call.overrides, call.post), job.cwd.clone(), std.json.encode(t.global),
+        std.json.encode(job.definitions), std.json.encode(job.sources), std.json.encode(job.outputs), kind.clone(), std.json.encode(content),
+    ]
+    .Some(Freshness { key: artifact_hash(std.json.encode(components)), auto: kind == "auto", content })
+}
+
+priv fn freshness_files(cwd: str, patterns: Vec<str>, allow_empty: bool = false) -> Option<Vec<str>> needs { std.sys.Fs, std.os.Libc } {
+    let globs: Vec<str> = []
+    for pattern in patterns {
+        if pattern.is_empty() { return .None }
+        if !pattern.starts_with("!") && !pattern.contains("*") && !pattern.contains("?") &&
+            !pattern.contains("[") && !pattern.contains("{") {
+            let path = std.path.normalize(std.path.join(cwd, pattern))
+            if path == "/" { return .None }
+            let .Some(st) = status_stat(path) ?? return .None else {
+                if allow_empty { continue }
+                return .None
+            }
+            if st.kind is .Dir { globs.push(std.path.join(pattern, "**/*")); continue }
+            if !(st.kind is .File) { return .None }
+        }
+        globs.push(pattern.clone())
+    }
+    let files = definition_files(cwd, globs) ?? return .None
+    if (files.is_empty() && !allow_empty) || files.len() > MAX_ARTIFACT_PATHS { return .None }
+    let paths: Vec<str> = []
+    for file in files { paths.push(std.path.normalize(std.path.join(cwd, file))) }
+    .Some(paths)
+}
+
+priv fn fingerprint_inputs(job: mbl.runner.Job, cfg: Freshness) -> Option<Fingerprint>
+    needs { std.sys.Fs, std.os.Libc } {
+    let .Some(paths) = freshness_files(job.cwd, job.sources, cfg.auto) else { return .None }
+    for path in job.definitions { paths.push(path.clone()) }
+    paths.sort()
+    paths.dedup()
+    if cfg.content {
+        let .Some(value) = task_paths_digest(paths, cfg.key) else { return .None }
+        return .Some(Fingerprint { value, latest: 0 })
+    }
+    let latest: i64 = 0
+    let parts: Vec<str> = []
+    for path in paths {
+        let .Some(meta) = status_stat(path) ?? return .None else { return .None }
+        if !(meta.kind is .File) || meta.modified.ns <= 0 { return .None }
+        latest = std.num.max(latest, meta.modified.ns)
+        parts.push(path.clone())
+        parts.push("${meta.modified.ns}:${meta.len}:${meta.mode}")
+    }
+    .Some(Fingerprint { value: artifact_hash(std.json.encode(parts)), latest })
+}
+
+priv fn fingerprint_outputs(job: mbl.runner.Job, cfg: Freshness) -> Option<str>
+    needs { std.sys.Fs, std.os.Libc } {
+    if cfg.auto || !cfg.content { return .Some("") }
+    let paths: Vec<str> = []
+    for output in job.outputs {
+        let .Some(files) = freshness_files(job.cwd, [output.clone()]) else { return .None }
+        for file in files { paths.push(file.clone()) }
+    }
+    if paths.is_empty() { return .None }
+    paths.sort()
+    paths.dedup()
+    task_paths_digest(paths, cfg.key)
+}
+
+priv fn fresh_record(dir: std.os.DirFd, key: str) -> Option<FreshRecord>
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let .Some(bytes) = state_bytes(dir, "$key.json", true, 1024)? else { return .None }
+    let record: FreshRecord = std.json.decode_bytes(bytes) ?? fail std.os.Errno { code: std.os.EINVAL }
+    if record.key != key || record.version != 1 { fail std.os.Errno { code: std.os.EINVAL } }
+    .Some(record)
+}
+
+priv fn prior_freshness(key: str) -> (Option<FreshRecord>, i64)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let dir = state_dir(["miseblood", "task-freshness-v1"], true, false) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return (.None, 0),
+        e => fail e,
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(record) = fresh_record(dir, key)? else { return (.None, 0) }
+    let info = dir.fstatat("$key.json", std.os.AT_SYMLINK_NOFOLLOW)?
+    (.Some(record), std.sys.stat_meta(info).modified.ns)
+}
+
+priv fn update_freshness(value: FreshRecord, owner: str, initial: bool)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    let dir = state_dir(["miseblood", "task-freshness-v1"], true, true)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let lock = lock_state(dir, true)?
+    defer std.os.close_quiet(move lock)
+    let old = fresh_record(dir, value.key)?
+    if initial && old.is_some() { return }
+    if !owner.is_empty() {
+        if old.is_none() || (old is .Some(previous) && previous.pending != owner) { return }
+    }
+    publish_state(dir, "${value.key}.json", std.json.encode(value), 1024, false)?
+}
+
+pub fn freshness_probe(job: mbl.runner.Job, cfg: Freshness, opts: mbl.runner.Options, changed: bool) -> FreshnessRun
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let run = FreshnessRun {}
+    let .Some(inputs) = fingerprint_inputs(job, cfg) else { return run }
+    run.inputs = inputs.value.clone()
+    if changed || opts.force { return run }
+    let (old, timestamp) = prior_freshness(cfg.key) ?? return run
+    if old is .Some(value) {
+        if !value.pending.is_empty() || value.inputs != inputs.value { return run }
+        if cfg.content {
+            let .Some(outputs) = fingerprint_outputs(job, cfg) else { return run }
+            run.fresh = outputs == value.outputs
+            return run
+        }
+        if cfg.auto {
+            run.fresh = timestamp > inputs.latest || (opts.equal_mtime_is_fresh && timestamp == inputs.latest)
+            return run
+        }
+    } else if cfg.content || cfg.auto { return run }
+    run.fresh = mbl.runner.outputs_newer(job, opts, inputs.latest)
+    if run.fresh && old.is_none() && !opts.dry_run {
+        let baseline = FreshRecord { key: cfg.key.clone(), inputs: inputs.value.clone() }
+        update_freshness(baseline, "", true) ?? return run
+    }
+    run
+}
+
+// An interrupted or failed command must invalidate an earlier successful
+// marker, including for --force. Concurrent invocations cannot finalize a
+// record already superseded by another invocation.
+pub fn start_freshness(cfg: Freshness, mut run: FreshnessRun)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let owner = "${std.os.current_pid()}-${std.sys.Clock.now()}"
+    let pending = FreshRecord { key: cfg.key.clone(), pending: owner.clone() }
+    update_freshness(pending, "", false) ?? return
+    run.owner = owner
+}
+
+pub fn finish_freshness(job: mbl.runner.Job, cfg: Freshness, run: FreshnessRun)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    if run.owner.is_empty() || run.inputs.is_empty() { return }
+    let .Some(inputs) = fingerprint_inputs(job, cfg) else { return }
+    if inputs.value != run.inputs { return }
+    let .Some(outputs) = fingerprint_outputs(job, cfg) else { return }
+    let result = FreshRecord { key: cfg.key.clone(), inputs: run.inputs.clone(), outputs }
+    update_freshness(result, run.owner, false) ?? return
+}

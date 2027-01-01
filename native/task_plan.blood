@@ -76,7 +76,8 @@ priv fn describe_plan(b: Book, ready: PreparedTasks, force: bool) -> PlanReport 
         }
         // At runtime, changed dependencies can bypass a freshness check,
         // and fresh outputs can bypass skip_if. Neither probe belongs here.
-        if !force && (!job.commands.is_empty() || !job.stages.is_empty()) && !job.sources.is_empty() && !job.outputs.is_empty() {
+        if !force && (!job.commands.is_empty() || !job.stages.is_empty()) && !job.sources.is_empty() &&
+            (!job.outputs.is_empty() || job.freshness.is_some()) {
             row.checks.push("freshness")
         }
         if job.condition { row.checks.push("skip_if") }

@@ -483,13 +483,12 @@ run = "touch marker"
                 os.utime(path, ns=(stamp, stamp))
             self.compare("run", "-q", task, **env)
             self.assertFalse(self.marker.exists())
-        self.call(
-            "run",
-            "-q",
-            "build",
-            status=1,
-            MISE_TASK_SOURCE_FRESHNESS_HASH_CONTENTS="true",
-        )
+        # Content mode needs a successful baseline before it can skip a task,
+        # even when an existing output has the same timestamp as its source.
+        self.call("run", "-q", "build", MISE_TASK_SOURCE_FRESHNESS_HASH_CONTENTS="true")
+        self.assertTrue(self.marker.exists())
+        self.marker.unlink()
+        self.call("run", "-q", "build", MISE_TASK_SOURCE_FRESHNESS_HASH_CONTENTS="true")
         self.assertFalse(self.marker.exists())
 
     def test_skip_names_are_literal_even_when_run_accepts_globs_and_aliases(self):

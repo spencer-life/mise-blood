@@ -67,6 +67,10 @@ priv fn cache_input_paths(job: mbl.runner.Job) -> Option<Vec<str>> needs { std.s
 priv fn artifact_input_key(job: mbl.runner.Job, seed: str) -> Option<str>
     needs { std.sys.Fs, std.os.Libc } {
     let .Some(paths) = cache_input_paths(job) else { return .None }
+    task_paths_digest(paths, seed)
+}
+
+priv fn task_paths_digest(paths: Vec<str>, seed: str) -> Option<str> needs { std.sys.Fs, std.os.Libc } {
     let budget = MAX_ARTIFACT_INPUTS
     let material: Vec<str> = [seed.clone()]
     for path in paths {

@@ -237,9 +237,6 @@ priv fn prepare_tasks(p: Project, cli: Cli, b: Book, requested: Vec<Call>) -> Pr
                 skip: true, group: t.run.is_empty() && t.file.is_empty(),
             }
         } else {
-            if cfg.hash_sources && !t.sources.is_empty() && !cli.force {
-                fail unsupported("content-hash source freshness")
-            }
             let root = if t.global { p.cwd } else { t.root }
             if !scopes.contains(root) { scopes.insert(root.clone(), scope_for(p, root, cli)?) }
             let .Some(ctx) = scopes.get_view(root) else { fail invalid("missing project scope") }
@@ -262,6 +259,7 @@ priv fn prepare_tasks(p: Project, cli: Cli, b: Book, requested: Vec<Call>) -> Pr
         if !job.skip && (t.cache.enabled || t.cache.sandbox || t.cache.audit) {
             job.artifact = task_artifact(p, cli, cfg, t, call, job)?
         }
+        if !job.sources.is_empty() { job.freshness = freshness_config(t, call, job, cfg.hash_sources) }
         for dep in call.deps { job.deps.push(positions[dep]) }
         for trigger in call.triggers { job.triggers.push(positions[trigger]) }
         for dep in call.required { job.required.push(positions[dep]) }

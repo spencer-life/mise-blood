@@ -208,6 +208,22 @@ rejects process controls such as `--restart` and `--clear`. Alternate watcher sh
 are unsupported. Choose task interpreters in the task definitions. See the
 [watch tests](../integration/test_task_watch.py) for signal and argument handling.
 
+## Skip work when inputs are up to date
+
+A task with `sources` and no declared outputs uses a private success marker.
+`outputs = { auto = true }` selects that behavior explicitly. `outputs = []`
+leaves the task eligible to run every time. Declared output paths are checked
+against the newest source and definition. Changes to glob membership can invalidate
+a marker even if the files left behind are older than the outputs.
+
+Set `task.source_freshness_hash_contents = true` under `[settings]` to compare
+source and output bytes. This requires an initial successful run. Private state
+stores fingerprints under `miseblood/task-freshness-v1`. It contains no file
+contents, task arguments or environment values. Missing or unsafe state, unsupported
+patterns and content scans exceeding 128 MiB cause a rebuild. `--force` bypasses
+freshness. A failed or interrupted rebuild leaves the marker invalid. See the
+[freshness tests](../integration/test_task_freshness.py) for examples.
+
 ## Cache local task artifacts
 
 ```toml

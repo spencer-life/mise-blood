@@ -33,6 +33,7 @@ pub struct Job {
     /// A skipped dependency-only group has no runnable action to record.
     pub group: bool = false,
     pub artifact: Option<mbl.ArtifactConfig> = .None,
+    pub freshness: Option<mbl.Freshness> = .None,
     /// Absolute paths of defining configuration and file tasks, for freshness.
     pub definitions: Vec<str> = [],
     /// Human-readable labels, separate from the potentially sensitive argv.
@@ -272,10 +273,12 @@ priv fn execute(
     jobs: Vec<Job>, opts: Options, mut plan: Schedule, mut active: Vec<Active>,
     watch: std.sys.SignalWatcher, fd: i32, mut records: Vec<Observation>,
 ) -> u8 needs {
-    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals,
+    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals, std.sys.Env,
     std.os.EpollSys, std.os.Libc, std.sys.Clock,
 } {
     let caching = jobs.any { job => job.artifact.is_some() }
+    let tracking = jobs.any { job => job.freshness.is_some() }
+    let sampled: Vec<mbl.FreshnessRun> = if tracking { Vec.filled(jobs.len(), mbl.FreshnessRun {}) } else { [] }
     let logs: Vec<Transcript> = if caching { Vec.filled(jobs.len(), Transcript {}) } else { [] }
     let artifacts: Vec<mbl.ArtifactRun> = if caching { Vec.filled(jobs.len(), mbl.ArtifactRun {}) } else { [] }
     let retried: Vec<u64> = Vec.filled(jobs.len(), 0)
@@ -317,13 +320,23 @@ priv fn execute(
                 finish(mut plan, id, false)
                 continue
             }
-            if first && jobs[id].artifact.is_none() && !opts.force && !plan.changed[id] && fresh(jobs[id], opts) {
+            let current = false
+            if first && jobs[id].freshness is .Some(cfg) {
+                sampled[id] = mbl.freshness_probe(jobs[id], cfg, opts, plan.changed[id])
+                current = sampled[id].fresh
+            } else if first && jobs[id].artifact.is_none() && !opts.force && !plan.changed[id] {
+                current = fresh(jobs[id], opts)
+            }
+            if current {
                 if verbose { std.sys.Stdio.eprintln("[${jobs[id].name}] sources up-to-date, skipping") }
                 observe_end(mut records, id, .Skipped, .None)
                 finish(mut plan, id, false)
                 continue
             }
-            let before_body = if jobs[id].condition { step == 1 && retried[id] == 0 } else { first }
+            let before_body = if jobs[id].condition { step == 1 && plan.stage[id] == 0 && retried[id] == 0 } else { first }
+            if before_body && !opts.dry_run && jobs[id].freshness is .Some(cfg) {
+                mbl.start_freshness(cfg, mut sampled[id])
+            }
             if before_body && !opts.dry_run && jobs[id].artifact is .Some(config) {
                 let keys: Vec<str> = []
                 let eligible = for dep in jobs[id].required {
@@ -363,6 +376,9 @@ priv fn execute(
             }
             if plan.waiting[id] != 0 { continue }
             if step == jobs[id].commands.len() {
+                if !opts.dry_run && jobs[id].freshness is .Some(cfg) {
+                    mbl.finish_freshness(jobs[id], cfg, sampled[id])
+                }
                 observe_end(mut records, id, .Ok, .Some(0))
                 if opts.timings { std.sys.Stdio.eprintln("[${jobs[id].name}] Finished in ${elapsed(starts[id])}") }
                 finish(mut plan, id, true)
@@ -469,6 +485,9 @@ priv fn execute(
         if rc == 0 && (plan.step[id] < jobs[id].commands.len() || plan.stage[id] < jobs[id].stages.len()) {
             plan.ready.push(std.Reverse.new(id))
         } else {
+            if rc == 0 && jobs[id].freshness is .Some(cfg) {
+                mbl.finish_freshness(jobs[id], cfg, sampled[id])
+            }
             if rc == 0 && jobs[id].artifact is .Some(config) && !artifacts[id].key.is_empty() {
                 if !mbl.finish_artifact(jobs[id], config, artifacts[id], logs[id]) {
                     artifacts[id].key = ""
@@ -496,7 +515,7 @@ priv fn execute(
 /// Run each task at most once, its commands in order. Never leave children
 /// behind when a different task fails or cannot be started.
 priv fn run_graph(jobs: Vec<Job>, opts: Options, mut records: Vec<Observation>) -> u8 needs {
-    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals,
+    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals, std.sys.Env,
     std.os.EpollSys, std.os.Libc, std.sys.Clock,
 } {
     if opts.jobs == 0 {
@@ -549,6 +568,11 @@ priv fn fresh(job: Job, opts: Options) -> bool needs { std.sys.Fs } {
         let .Some(time) = file_time(path) else { return false }
         latest = std.num.max(latest, time)
     }
+    outputs_newer(job, opts, latest)
+}
+
+pub fn outputs_newer(job: Job, opts: Options, latest: i64) -> bool needs { std.sys.Fs } {
+    if job.outputs.is_empty() { return false }
     for output in job.outputs {
         let .Some(time) = stamp(job.cwd, output, false) else { return false }
         if time < latest || (time == latest && !opts.equal_mtime_is_fresh) { return false }

@@ -39,7 +39,7 @@ priv fn observe_end(mut records: Vec<Observation>, id: u64, status: Outcome, cod
 
 /// Collect only the jobs actually reached. A dry run has no observations.
 pub fn run_recorded(jobs: Vec<Job>, opts: Options) -> (u8, Vec<Observation>) needs {
-    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals,
+    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals, std.sys.Env,
     std.os.EpollSys, std.os.Libc, std.sys.Clock,
 } {
     let records: Vec<Observation> = if opts.dry_run { [] } else { Vec.filled(jobs.len(), Observation {}) }
@@ -48,7 +48,7 @@ pub fn run_recorded(jobs: Vec<Job>, opts: Options) -> (u8, Vec<Observation>) nee
 }
 
 pub fn run(jobs: Vec<Job>, opts: Options) -> u8 needs {
-    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals,
+    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals, std.sys.Env,
     std.os.EpollSys, std.os.Libc, std.sys.Clock,
 } {
     let records: Vec<Observation> = []
