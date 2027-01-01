@@ -277,6 +277,7 @@ CASES = [
     Case("where", "tools", ("where", "node"), "install directory"),
     Case("which", "tools", ("which", "node"), "executable path"),
     Case("current", "tools", ("current", "node"), "active version"),
+    Case("version-file", "version-file", ("current", "node"), "Node from .nvmrc"),
     Case("bin-paths", "tools", ("bin-paths",), "bin directory"),
     Case(
         "tool-installed",
@@ -448,6 +449,7 @@ class Fixture:
         self.stdin = None
         self.env = {
             "PATH": "/usr/bin:/bin",
+            "BLOOD_SHIM_OFF": "1",
             "LANG": "C.UTF-8",
             "SHELL": "/bin/sh",
             "NO_COLOR": "1",
@@ -515,6 +517,17 @@ class Fixture:
             config.write_text(
                 "".join(f'[tasks.{n}]\nrun = "true"\n' for n in NAMES_500)
             )
+        elif kind == "version-file":
+            config.write_text(
+                '[settings]\nidiomatic_version_file_enable_tools = ["node"]\n'
+            )
+            (p / ".nvmrc").write_text("v26 # project release\n")
+            for version in (OLD_NODE, NODE):
+                script(
+                    self.install.parent / version / "bin/node",
+                    f"#!/bin/sh\necho node-{version}\n",
+                )
+            self.original = snapshot(self)
         elif kind == "tools":
             config.write_text(
                 f'[tools]\nnode = "{NODE}"\n[env]\nBENCH_MODE = "normal"\n'
@@ -711,6 +724,9 @@ def validate(name: str, fixture: Fixture, stdout: str, stderr: str):
         expect(stderr, "")
     elif name == "registry-node":
         expect((stdout, stderr), ("core:node\n", ""))
+    elif name == "version-file":
+        expect((stdout, stderr), (f"{NODE}\n", ""))
+        expect(snapshot(fixture), fixture.original)
     elif name == "latest-installed":
         expect((stdout, stderr), (f"{NODE}\n", ""))
     elif name == "outdated-json":

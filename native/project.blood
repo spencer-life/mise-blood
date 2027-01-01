@@ -8,6 +8,7 @@ priv struct Layer {
     global: bool,
     doc: toml.Value,
     asdf: str = "",
+    version_file: Option<mbl.tools.VersionFile> = .None,
 }
 
 priv struct Project {
@@ -160,6 +161,7 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env, std.os.Li
     let user_root = std.sys.Env.var_non_empty("MISE_GLOBAL_CONFIG_ROOT") ?? home.clone()
     global_layers(mut p, sys_dir, sys_dir, system, profiles)?
     global_layers(mut p, config_dir_abs, user_root, selected, profiles)?
+    let project_start = p.files.len()
     if flag_env("MISE_ENV_CONF_D")? { fail invalid("profile-specific conf.d requires upstream mise") }
     if std.sys.Env.var_non_empty("MISE_DEFAULT_CONFIG_FILENAME").is_some() {
         fail invalid("custom default configuration filename requires upstream mise")
@@ -203,6 +205,7 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env, std.os.Li
             }
         }
     }
+    discover_versions(mut p, project_start)?
     if local || global {
         check_policy(p)?
         let all = std.mem.take(mut p.files)

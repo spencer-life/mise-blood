@@ -11,7 +11,16 @@ pub struct Request {
     pub excluded: Vec<str> = [],
 }
 
+// A version file may borrow the nearest mise config's lock, or have no
+// lock owner. The source still names the file containing the request.
+pub struct VersionFile {
+    pub owner: str = "",
+    pub use_lock: bool = true,
+    pub limit: u64 = 1000,
+}
+
 pub struct Catalog {
+    pub version_files: Map<str, VersionFile> = Map.new(),
     pub cwd: str = "",
     pub requests: Map<str, Request> = Map.new(),
     pub unsupported: Vec<str> = [],
@@ -30,6 +39,7 @@ pub struct Version {
     pub name: str,
     pub version: str,
     pub original: str = "",
+    pub idiomatic: bool = false,
     pub requested: str = "",
     pub source: str = "",
     pub backend: str = "",

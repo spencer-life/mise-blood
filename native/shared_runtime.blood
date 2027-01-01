@@ -33,13 +33,7 @@ priv fn runtime_paths(mut tools: mbl.tools.Resolved, p: Project, env: Changes)
             if first.is_empty() { first = tool.version.clone() }
         }
     }
-    let paths: Vec<str> = []
-    for tool in tools.selected {
-        for dir in tool.bins {
-            if !paths.contains(dir) { paths.push(dir.clone()) }
-        }
-    }
-    tools.paths = paths
+    tools.paths = mbl.tools.paths_for(tools.selected)
     tools.runtime_env.insert("CARGO_HOME", cargo)
     tools.runtime_env.insert("RUSTUP_HOME", rustup)
     tools.runtime_env.insert("RUSTUP_TOOLCHAIN", first)

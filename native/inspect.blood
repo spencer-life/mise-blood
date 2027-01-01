@@ -315,7 +315,11 @@ priv fn show_sources(p: Project, args: Vec<str>) needs { std.sys.Stdio } fails {
     let rows: Vec<SourceInfo> = []
     for f in p.files {
         let names: Vec<str> = []
-        if f.doc.get_table("tools") is .Some(tool_table) {
+        if !f.asdf.is_empty() {
+            let c = mbl.tools.Catalog {}
+            mbl.tools.asdf(mut c, f.asdf, f.source)
+            names = c.requests.keys_view().to_vec()
+        } else if f.doc.get_table("tools") is .Some(tool_table) {
             if tool_table is .Table(entries) {
                 for entry in entries { names.push(entry.key.clone()) }
             }

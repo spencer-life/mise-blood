@@ -1,0 +1,15 @@
+namespace mbl.tools
+
+test "path overrides move only command lookup ahead of the overridden tool" {
+    let requests: Vec<Version> = []
+    for label in ["go@1", "node@24", "node@26", "ruby@3", "npm@11", "pnpm@10", "bundler@2"] {
+        let parts = label.split("@")
+        requests.push(Version {
+            name: parts[0].clone(), version: parts[1].clone(), install_path: label.clone(),
+            installed: true, bins: [label.clone(), "common"],
+        })
+    }
+    let paths = paths_for(requests)
+    assert paths == ["go@1", "common", "npm@11", "pnpm@10", "node@24", "node@26", "bundler@2", "ruby@3"]
+    assert requests[1].name == "node" && requests[1].version == "24"
+}

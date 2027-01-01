@@ -125,6 +125,36 @@ arbitrary Tera, shell evaluation, redaction and hooks. The port rejects
 recognized restrictions that it cannot enforce. It cannot guarantee that
 every new upstream setting will be recognized.
 
+### Project version files
+
+Enable the readers a project needs. For example, the following setting lets
+`current node` resolve a local `.nvmrc`. A tool declared in `mise.toml` in
+the same directory wins.
+
+```toml
+[settings]
+idiomatic_version_file_enable_tools = ["node", "python", "go"]
+```
+
+The equivalent environment variable is
+`MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS=node,python,go`. Use an empty
+array to clear inherited choices or set `idiomatic_version_file_disable_files`
+to entries such as `["node:package.json"]` to skip one reader.
+
+| Input | Supported subset |
+| --- | --- |
+| `.nvmrc`, `.node-version`, `.python-version`, `.python-versions`, `.go-version`, `.ruby-version` | Plain requests and selected Node aliases |
+| `go.mod`, `go.work`, `Gemfile`, `rust-toolchain.toml` | Go version and toolchain directives, literal Ruby versions, simple Rust channels |
+| `package.json` | Simple `devEngines` and `packageManager` declarations without integrity suffixes |
+| Other version files | Selected [tool-specific filenames](../native/idiomatic.blood) and [readers](../native/version_readers.blood) |
+
+These inputs are opt-in and read-only. Use trusted files and already installed
+versions. A containing mise config can own a lock unless
+`lockfile_idiomatic_version_files` is disabled. Strict locks and command-line
+overrides can be more restrictive than upstream. Install and edit operations
+stop when a version file controls an active tool. Arbitrary Gemfile code,
+SDKMAN aliases, advanced Rust profiles and plugin readers require upstream.
+
 ### Project diagnostics
 
 `doctor` (alias `dr`) checks the shell, trusted configuration, environment,

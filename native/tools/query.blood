@@ -121,7 +121,8 @@ priv fn which(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs
     for v in r.selected {
         if version.is_empty() || v.name != name { list.push(v.clone()) }
     }
-    for tool in list {
+    for index in path_order(list) {
+        let tool = list[index]
         for dir in tool.bins {
             let full = "$dir/$program"
             if std.sys.which(full, .BinaryOnly).is_some() {
@@ -147,7 +148,7 @@ priv struct Bin {
 }
 
 priv fn bin_paths(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    let paths: Vec<str> = []
+    let versions: Vec<Version> = []
     let names = false
     let json = false
     let filter = false
@@ -162,10 +163,7 @@ priv fn bin_paths(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Env, std.sy
             if version.is_empty() {
                 if !valid_name(name) || arg.ends_with("@") { return reject("invalid tool request") }
                 for v in r.selected {
-                    if v.name != name { continue }
-                    for dir in v.bins {
-                        if !paths.contains(dir) { paths.push(dir.clone()) }
-                    }
+                    if v.name == name { versions.push(v.clone()) }
                 }
                 continue
             }
@@ -173,12 +171,10 @@ priv fn bin_paths(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Env, std.sy
                 if r.strict.contains(name) { continue }
                 return reject("invalid tool request")
             }
-            for dir in tool.bins {
-                if !paths.contains(dir) { paths.push(dir.clone()) }
-            }
+            versions.push(tool)
         }
     }
-    if !filter { paths = r.paths.clone() }
+    let paths = if filter { paths_for(versions) } else { r.paths.clone() }
     if !json && !names {
         print_lines(paths)?
         return 0
@@ -257,7 +253,7 @@ priv fn tool_info(r: Resolved, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys
         active.push(v.version.clone())
         requested.push(v.requested.clone())
         if source.is_none() {
-            source = .Some(source_of(v.source, source_version(v)))
+            source = .Some(source_of(v.source, source_version(v), v.idiomatic))
             location = display_source(v.source, source_version(v))
             backend = v.backend.clone()
         }

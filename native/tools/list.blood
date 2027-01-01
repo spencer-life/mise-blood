@@ -73,7 +73,7 @@ priv fn source_version(v: Version) -> str {
     if v.original.is_empty() { v.requested.clone() } else { v.original.clone() }
 }
 
-pub fn source_of(source: str, requested: str) -> Map<str, str> {
+pub fn source_of(source: str, requested: str, idiomatic: bool = false) -> Map<str, str> {
     let m: Map<str, str> = Map.new()
     if requested.is_empty() { return m }
     if source.starts_with("MISE_") {
@@ -83,7 +83,8 @@ pub fn source_of(source: str, requested: str) -> Map<str, str> {
     } else if source.is_empty() {
         m.insert("type", "argument")
     } else {
-        let kind = if source.ends_with("/.tool-versions") { ".tool-versions" } else { "mise.toml" }
+        let kind = if idiomatic { "idiomatic-version-file" }
+            else if source.ends_with("/.tool-versions") { ".tool-versions" } else { "mise.toml" }
         m.insert("type", kind)
         m.insert("path", source.clone())
     }
@@ -95,7 +96,7 @@ priv fn listing(v: Version) -> Listing {
         version: v.version.clone(),
         requested_version: v.requested.clone(),
         install_path: v.install_path.clone(),
-        source: source_of(v.source, source_version(v)),
+        source: source_of(v.source, source_version(v), v.idiomatic),
         symlinked_to: if v.linked { v.install_path.clone() } else { "" },
         broken: if v.linked && !v.installed { .Some(true) } else { .None },
         installed: v.installed,

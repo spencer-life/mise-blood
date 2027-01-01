@@ -185,8 +185,22 @@ priv fn tool_catalog(p: Project) -> mbl.tools.Catalog needs { std.sys.Fs } fails
         if f.doc.get("tools").is_some() || !f.asdf.is_empty() || f.doc.get("settings").is_some() || f.doc.get("tool_config").is_some() {
             require_trust(p, f.source)?
         }
+        if f.version_file is .Some(meta) {
+            c.version_files.insert(f.source.clone(), meta.clone())
+        }
         if !f.asdf.is_empty() { mbl.tools.asdf(mut c, f.asdf, f.source) }
         else { mbl.tools.load(mut c, f.doc, f.source, f.root) }
+    }
+    if !c.version_files.is_empty() {
+        let count: u64 = 0
+        for request in c.requests.values_view() {
+            count += request.versions.len()
+            if c.version_files.contains(request.source) { c.management_unsupported = true }
+        }
+        for meta in c.version_files.values_view() {
+            if count > meta.limit { fail invalid("configuration exceeds tool_request_limit") }
+            break
+        }
     }
     c
 }

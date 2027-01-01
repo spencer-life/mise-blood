@@ -146,6 +146,10 @@ priv fn guess_backend(name: str) -> str {
         "node" | "python" | "ruby" | "rust" | "swift" | "zig" => "core:$name",
         // First registry backends for the development tools at 2026.12.19.
         // An explicit lock or installation record overrides these defaults.
+        "npm" | "pnpm" | "terraform" | "opentofu" | "packer" | "terragrunt" | "terramate" => {
+            let .Some(tool) = mbl.registry.lookup(name) else { return "" }
+            tool.backends.get(0) ?? ""
+        }
         "uv" | "ruff" => "aqua:astral-sh/$name",
         "taplo" => "aqua:tamasfe/taplo",
         "rumdl" => "aqua:rvben/rumdl",
@@ -319,8 +323,9 @@ priv fn release_bins(path: str) -> Vec<str> needs { std.sys.Fs } {
     if found.is_empty() { [path.clone()] } else { found }
 }
 
-priv fn bin_dirs(path: str, backend: str) -> Vec<str> needs { std.sys.Fs } {
+priv fn bin_dirs(path: str, backend: str, managed: bool = false) -> Vec<str> needs { std.sys.Fs } {
     if installed_dir("$path/.mise-bins") { return ["$path/.mise-bins"] }
+    if managed && standalone_aqua(backend) { return [path.clone()] }
     if backend.starts_with("github:") || backend.starts_with("gitlab:") || backend.starts_with("forgejo:") {
         return release_bins(path)
     }
@@ -413,7 +418,7 @@ priv fn resolve_version(
     let runtime = if installed && !system && pinned.is_none() && !own_paths {
         runtime_dir(root, spec, path)
     } else { path.clone() }
-    let bins: Vec<str> = if installed && !system { bin_dirs(runtime, backend) } else { [] }
+    let bins: Vec<str> = if installed && !system { bin_dirs(runtime, backend, !linked) } else { [] }
     if installed && !system && !linked {
         if backend == "core:deno" { bins.push("$path/.deno/bin") }
         if backend == "core:elixir" { bins.push("$path/.mix/escripts") }
@@ -489,6 +494,15 @@ pub fn resolve(c: Catalog, use_environment: bool = true) -> Resolved needs { std
         let .Some(req) = requests.lookup(key) else { continue }
         let owner = c.requests.lookup(key) ?? req.clone()
         let source = if owner.lock_owner.is_empty() { owner.source.clone() } else { owner.lock_owner.clone() }
+        if c.version_files.get_view(source) is .Some(meta) {
+            if !meta.use_lock && !c.require_lock { source = "" }
+            else {
+                if meta.owner.is_empty() && locked {
+                    fail std.sys.io(.Denied, "$key has no config to own its version-file lock")
+                }
+                source = meta.owner.clone()
+            }
+        }
         let table: Vec<Pin> = []
         let python = ""
         if req.versions.is_empty() {
@@ -521,9 +535,15 @@ pub fn resolve(c: Catalog, use_environment: bool = true) -> Resolved needs { std
                 spec != "system" && !spec.starts_with("path:") {
                 fail std.sys.io(.Denied, "$key request is not in the lockfile (${lock_path(source)})")
             }
-            let .Some(v) = resolve_version(dirs, key, spec, req.source, pinned, python, req.root)? else {
+            let idiomatic = c.version_files.contains(req.source)
+            let lookup = if idiomatic && key == "node" { node_alias(spec) ?? spec.clone() } else { spec.clone() }
+            let .Some(v) = resolve_version(dirs, key, lookup, req.source, pinned, python, req.root)? else {
                 r.unsupported.push("unsupported version request for $key")
                 continue
+            }
+            if idiomatic {
+                v.idiomatic = true
+                v.requested = spec.clone()
             }
             v.may_fetch = c.installing && !locked && !strict && table.is_empty() && !req.source.starts_with("MISE_")
             if pinned is .Some(pin) {
@@ -543,11 +563,9 @@ pub fn resolve(c: Catalog, use_environment: bool = true) -> Resolved needs { std
                 continue
             }
             if !v.installed { r.missing.push("$key@${v.version}") }
-            for path in v.bins {
-                if !r.paths.contains(path) { r.paths.push(path.clone()) }
-            }
             r.selected.push(v)
         }
     }
+    r.paths = paths_for(r.selected)
     r
 }

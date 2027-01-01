@@ -130,7 +130,7 @@ priv fn check_request(p: Project, o: UpdateOptions, v: mbl.tools.Version,
     let info = UpdateInfo {
         name: v.name.clone(), requested: v.requested.clone(), current, bump: changed.clone(),
         latest: next.clone(), release_url: target.release_url.clone(),
-        source: mbl.tools.source_of(v.source, v.requested),
+        source: mbl.tools.source_of(v.source, v.requested, v.idiomatic),
     }
     let row = Change {
         info, backend: v.backend.clone(), source: v.source.clone(), install,

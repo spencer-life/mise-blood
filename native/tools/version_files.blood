@@ -1,0 +1,17 @@
+namespace mbl.tools
+
+// Node release aliases from the pinned v2026.12.19 core backend. Preserve
+// the user's request for source reporting and lockfile specifier matching.
+pub fn node_alias(value: str) -> Option<str> {
+    if value == "lts" { return .Some("26") }
+    let codename = std.text.strip_prefix(value, "lts/") ??
+        std.text.strip_prefix(value, "lts-") ?? return .None
+    let releases = [
+        "argon", "boron", "carbon", "dubnium", "erbium", "fermium",
+        "gallium", "hydrogen", "iron", "jod", "krypton", "lithium",
+    ]
+    for i in 0..releases.len() {
+        if codename == releases[i] { return .Some(std.text.show(4 + 2 * i)) }
+    }
+    .None
+}

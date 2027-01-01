@@ -1,0 +1,183 @@
+namespace mbl
+
+priv struct VersionSettings {
+    enabled: Vec<str> = [],
+    disabled: Vec<str> = [],
+    excluded: Vec<str> = [],
+    limit: u64 = 1000,
+    use_lock: bool = true,
+}
+
+priv fn version_names(value: toml.Value) -> Vec<str> fails { Problem } {
+    let .Array(items) = value else { fail invalid("expected a list of version-file settings") }
+    let names: Vec<str> = []
+    for item in items {
+        let .Str(name) = item else { fail invalid("invalid version-file setting") }
+        if !names.contains(name) { names.push(name.clone()) }
+    }
+    names
+}
+
+priv fn version_settings(p: Project) -> VersionSettings
+    needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let cfg = VersionSettings {}
+    for f in p.files {
+        let .Some(s) = f.doc.get_table("settings") else { continue }
+        if s.get("idiomatic_version_file_enable_tools") is .Some(v) {
+            require_trust(p, f.source)?
+            let names = version_names(v)?
+            if names.is_empty() { cfg.enabled.clear() }
+            for name in names { if !cfg.enabled.contains(name) { cfg.enabled.push(name.clone()) } }
+        }
+    }
+    if std.sys.Env.var("MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS") is .Some(names) {
+        cfg.enabled = names.split(",").map { name => name.trim() }.filter { name => !name.is_empty() }
+    }
+    if cfg.enabled.is_empty() { return cfg }
+    for f in p.files {
+        let .Some(s) = f.doc.get_table("settings") else { continue }
+        require_trust(p, f.source)?
+        if s.get("idiomatic_version_file_disable_files") is .Some(v) { cfg.excluded = version_names(v)? }
+        if s.get("disable_tools") is .Some(v) { cfg.disabled = version_names(v)? }
+        if s.get("lockfile_idiomatic_version_files").is_some() {
+            cfg.use_lock = s.get_bool("lockfile_idiomatic_version_files") ?? fail invalid("invalid version-file lock setting")
+        }
+        if f.global && s.get_int("tool_request_limit") is .Some(limit) {
+            cfg.limit = if limit < 0 { 1000 } else { limit.to_u64() }
+        }
+    }
+    if std.sys.Env.var("MISE_IDIOMATIC_VERSION_FILE_DISABLE_FILES") is .Some(entries) {
+        cfg.excluded = entries.split(",").map { name => name.trim() }
+    }
+    if std.sys.Env.var("MISE_DISABLE_TOOLS") is .Some(entries) {
+        cfg.disabled = entries.split(",").map { name => name.trim() }
+    }
+    if std.sys.Env.var("MISE_LOCKFILE_IDIOMATIC_VERSION_FILES").is_some() {
+        cfg.use_lock = flag_env("MISE_LOCKFILE_IDIOMATIC_VERSION_FILES")?
+    }
+    if std.sys.Env.var_non_empty("MISE_TOOL_REQUEST_LIMIT") is .Some(count) {
+        cfg.limit = numeric(count)?
+    }
+    if cfg.limit == 0 { cfg.limit = std.u64.MAX }
+    cfg
+}
+
+// Filenames are static registry data. Never let a tool name, backend option
+// or environment value become a path, executable or plugin invocation.
+priv fn version_filenames(cfg: VersionSettings) -> Map<str, Vec<str>> {
+    let names: Map<str, Vec<str>> = Map.new()
+    let enabled = cfg.enabled.clone()
+    enabled.sort()
+    for tool in enabled {
+        if cfg.disabled.contains(tool) { continue }
+        let files: Vec<str> = match tool {
+            "node" => [".node-version", ".nvmrc", "package.json"]
+            "python" => [".python-version", ".python-versions"]
+            "go" => [".go-version", "go.mod", "go.work"]
+            "ruby" => [".ruby-version", "Gemfile"]
+            "bun" | "deno" => [".$tool-version", "package.json"]
+            "npm" | "pnpm" => ["package.json"]
+            "yarn" => [".yvmrc", "package.json"]
+            "rust" => ["rust-toolchain.toml"]
+            "java" => [".java-version", ".sdkmanrc"]
+            "elixir" => [".exenv-version"]
+            "chezmoi" => [".chezmoiversion"]
+            "bazel" => [".bazelversion"]
+            "atmos" | "crystal" | "nim" | "opentofu" | "packer" | "perl" | "swift" |
+                "terraform" | "terragrunt" | "terramate" | "zig" => [".$tool-version"]
+            "ruff" => [".ruff.toml", "ruff.toml"]
+            "pixi" => ["pixi.toml", "pyproject.toml"]
+            "dotnet" => ["global.json"]
+            "dagger" => ["dagger.json"]
+            "earthly" => ["Earthfile"]
+            "golangci-lint" => [".golangci.yml", ".golangci.yaml", ".golangci.toml", ".golangci.json"]
+            "goreleaser" => [".config/goreleaser.yml", ".config/goreleaser.yaml", ".goreleaser.yml",
+                ".goreleaser.yaml", "goreleaser.yml", "goreleaser.yaml"]
+            "lefthook" => {
+                let names: Vec<str> = []
+                for prefix in ["", ".", ".config/"] {
+                    for suffix in ["yml", "yaml", "toml", "json", "jsonc"] { names.push("${prefix}lefthook.$suffix") }
+                }
+                names
+            }
+            "pre-commit" => [".pre-commit-config.yaml"]
+            "task" => ["Taskfile.yml", "Taskfile.yaml", "taskfile.yml", "taskfile.yaml"]
+            _ => continue
+        }
+        for name in files {
+            if cfg.excluded.contains("$tool:$name") { continue }
+            if names.get_view(name) is .Some(previous) && previous.contains(tool) { continue }
+            names.push_entry(name.clone(), tool.clone())
+        }
+    }
+    names
+}
+
+// The closest loaded mise config whose root contains this file owns its
+// lock. At the same depth a base config wins over profiles and local files.
+priv fn version_lock(p: Project, root: str, enabled: bool) -> mbl.tools.VersionFile
+    needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let lock = mbl.tools.VersionFile { use_lock: enabled }
+    if !enabled { return lock }
+    let depth: u64 = 0
+    let base = false
+    for f in p.files {
+        if f.version_file.is_some() || !f.source.ends_with(".toml") || !below(root, f.root) { continue }
+        let name = std.path.file_name(f.source) ?? continue
+        let primary = name == "mise.toml" || name == ".mise.toml" || name == "config.toml"
+        if f.root.len() < depth || f.root.len() == depth && (base || !primary) { continue }
+        depth = f.root.len()
+        base = primary
+        lock.owner = f.source.clone()
+    }
+    if !lock.owner.is_empty() { require_trust(p, lock.owner)? }
+    lock
+}
+
+priv fn discover_versions(mut p: Project, project_start: u64)
+    needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let cfg = version_settings(p)?
+    if cfg.enabled.is_empty() { return }
+    let files = version_filenames(cfg)
+    if files.is_empty() { return }
+    let names = files.keys_view().to_vec()
+    names.sort()
+    let insert_at = project_start
+    let gowork = std.sys.Env.var("GOWORK") ?? ""
+    let workspace = std.path.is_abs(gowork)
+    for root in p.roots.clone() {
+        if files.contains("go.mod") && gowork != "off" && !workspace {
+            let path = std.path.join(root, "go.work")
+            if std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.kind is .File {
+                require_trust(p, path)?
+                workspace = true
+            }
+        }
+        for name in names {
+            let path = std.path.join(root, name)
+            if !std.sys.Fs.exists(path)? { continue }
+            if (p.files.any { f => f.source == path }) { fail invalid("ambiguous version file $path") }
+            require_trust(p, path)?
+            let physical = std.path.resolve(path)?
+            if (std.path.file_name(physical) ?? "") != (std.path.file_name(name) ?? "") {
+                fail invalid("refusing a version-file link with a different filename: $path")
+            }
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow(physical, 16 * 1024 * 1024)?
+            let text = bytes.to_str() ?? fail invalid("invalid UTF-8 in $path")
+            let skip = name == "go.mod" && workspace || name == "go.work" &&
+                (gowork == "off" || std.path.is_abs(gowork) && (std.path.resolve(gowork) ?? "") != physical)
+            let .Some(tools) = files.get_view(name) else { continue }
+            let doc = version_document_for_file(name, if skip { "" } else { text }, tools, cfg.limit)?
+            let lock = version_lock(p, root, cfg.use_lock)?
+            lock.limit = cfg.limit
+            let layer = Layer {
+                source: path, root: root.clone(), global: false, doc, version_file: .Some(lock),
+            }
+            p.files.insert(insert_at, layer) ?? fail invalid("invalid version-file precedence")
+            insert_at += 1
+        }
+        while insert_at < p.files.len() && !p.files[insert_at].global && p.files[insert_at].root == root {
+            insert_at += 1
+        }
+    }
+}
