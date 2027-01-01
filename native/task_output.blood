@@ -1,0 +1,39 @@
+namespace mbl
+
+// A linear DAG has an edge between every consecutive pair in its unique
+// topological order. Multiple roots may still be linear through wait_for.
+priv fn linear_tasks(plan: Plan) -> bool {
+    if plan.order.len() < 2 { return true }
+    for i in 1..plan.order.len() {
+        let deps = plan.calls[plan.order[i]].deps
+        if !deps.contains(plan.order[i - 1]) { return false }
+    }
+    true
+}
+
+priv fn task_style(value: str) -> mbl.runner.OutputStyle fails { Problem } {
+    match value {
+        "" | "quiet" | "interleave" => .Interleave,
+        "silent" => .Silent,
+        "prefix" => .Prefix,
+        _ => fail unsupported("task output mode $value"),
+    }
+}
+
+priv fn task_streams(mut job: mbl.runner.Job, t: Task, p: Project, cli: Cli, cfg: RunSettings, prefix: bool)
+    fails { Problem } {
+    let local = t.spec.get_str("output") ?? ""
+    let mode = if !cli.output_mode.is_empty() { cli.output_mode.clone() }
+        else if !local.is_empty() { local.clone() }
+        else if !cfg.output_mode.is_empty() { cfg.output_mode.clone() }
+        else if prefix { "prefix" }
+        else { "interleave" }
+    job.style = task_style(mode)?
+    job.silent = job.silent || cli.silent || local == "silent" || (job.style is .Silent)
+    job.mute_stdout = (t.spec.get_str("silent") ?? "") == "stdout"
+    job.mute_stderr = (t.spec.get_str("silent") ?? "") == "stderr"
+    job.quiet = job.quiet || local == "quiet" || job.mute_stdout || job.mute_stderr
+    if cfg.logs && !job.skip { job.log_key = task_log_key(t, p) }
+    if job.silent { job.style = .Silent }
+    job.timing = cli.timings ?? ((job.style is .Prefix) && !cfg.quiet && !job.quiet)
+}

@@ -1,0 +1,116 @@
+namespace mbl.runner
+
+@derive(Copy)
+pub enum OutputStyle {
+    Interleave,
+    Prefix,
+    Silent,
+}
+
+priv struct PartialLine {
+    data: std.bytes.Bytes = std.bytes.Bytes.new(),
+    oversized: bool = false,
+}
+
+priv fn reads_output(job: Job) -> bool {
+    job.artifact.is_some() || (job.style is .Prefix) || ((job.style is .Silent) && !job.log_key.is_empty())
+}
+
+priv fn configure_stream(mut record: Transcript, job: Job) {
+    record.style = job.style
+    record.label = job.name.clone()
+    record.mute_out = job.mute_stdout || job.silent
+    record.mute_err = job.mute_stderr || job.silent
+    record.caching = job.artifact.is_some()
+}
+
+priv fn start_stream(mut record: Transcript, job: Job, step: u64, capture: bool) {
+    if !record.spawned { configure_stream(mut record, job) }
+    record.spawned = true
+    record.log_lines = !job.log_key.is_empty() && capture
+    if record.log_lines {
+        let label = job.display.get(step) ?? job.commands[step].program.clone()
+        keep_line(mut record.tail, "$$ $label")
+    }
+}
+
+priv fn forward(bytes: [u8], stderr: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if stderr { std.sys.Stdio.write_err_bytes(bytes)? }
+    else { std.sys.Stdio.write_out(bytes)? }
+}
+
+priv fn print_line(mut stream: PartialLine, mut tail: LogTail, name: str,
+    stderr: bool, show: bool, logging: bool, full: bool)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if full && !stream.data.is_empty() && stream.data.byte(stream.data.len() - 1) == '\r' {
+        stream.data.truncate(stream.data.len() - 1)
+    }
+    if show {
+        let line = std.bytes.Bytes.with_capacity(stream.data.len() + name.len() + 4)
+        if !stream.oversized { line.push_str("[$name] ") }
+        line.push_bytes(stream.data.view_of())
+        if full { line.push_byte('\n') }
+        forward(line.view_of(), stderr)?
+    }
+    if logging {
+        if !full || stream.oversized {
+            // A split line might straddle URL credentials. Keep no fragments
+            // of such a line on disk and account for it in the log notice.
+            tail.dropped += stream.data.len()
+        } else {
+            let text = stream.data.to_str() ?? stream.data.clone().into_str_lossy()
+            keep_line(mut tail, text)
+        }
+    }
+    stream.oversized = !full
+    stream.data.clear()
+}
+
+// The two pipes may yield different fragments in a single poll. Preserve a
+// partial UTF-8 character or CRLF independently on each channel until the
+// newline, the end of this command or the hard bound on one pending line.
+priv fn push_lines(mut stream: PartialLine, mut tail: LogTail, name: str, bytes: [u8],
+    stderr: bool, show: bool, logging: bool, finish: bool)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let from: u64 = 0
+    while from < bytes.len() {
+        let end = from
+        let limit = std.num.min(bytes.len(), from + LOG_BUDGET - stream.data.len())
+        while end < limit && bytes[end] != '\n' { end += 1 }
+        stream.data.push_bytes(bytes[from..end])
+        let full = end < bytes.len() && bytes[end] == '\n'
+        if full || stream.data.len() == LOG_BUDGET {
+            print_line(mut stream, mut tail, name, stderr, show, logging, full)?
+        }
+        from = if full { end + 1 } else { end }
+    }
+    if finish && (!stream.data.is_empty() || stream.oversized) {
+        print_line(mut stream, mut tail, name, stderr, show, logging, true)?
+    }
+}
+
+priv fn display_chunk(mut record: Transcript, bytes: [u8], stderr: bool, silent: bool, finish: bool)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let show = !silent && !(if stderr { record.mute_err } else { record.mute_out })
+    if show && (record.style is .Interleave) && !bytes.is_empty() { forward(bytes, stderr)? }
+    let prefix = show && (record.style is .Prefix)
+    if !prefix && !record.log_lines { return }
+    if stderr {
+        push_lines(mut record.err_line, mut record.tail, record.label, bytes, true, prefix, record.log_lines, finish)?
+    } else {
+        push_lines(mut record.out_line, mut record.tail, record.label, bytes, false, prefix, record.log_lines, finish)?
+    }
+}
+
+priv fn close_stream(mut record: Transcript) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let empty: Vec<u8> = []
+    display_chunk(mut record, empty, false, false, true)?
+    display_chunk(mut record, empty, true, false, true)?
+}
+
+pub fn replay_output(job: Job, stdout: Vec<u8>, stderr: Vec<u8>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let record = Transcript {}
+    configure_stream(mut record, job)
+    display_chunk(mut record, stdout, false, false, true)?
+    display_chunk(mut record, stderr, true, false, true)?
+}

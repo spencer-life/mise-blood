@@ -228,6 +228,8 @@ priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 nee
         show_dependencies(p, b, cli.rest)?
     } else if sub == "info" {
         print_info(b, cli.rest, p)?
+    } else if sub == "log" {
+        task_log(p, b, cli.rest)?
     } else if sub == "history" {
         history(p, b, cli.rest)?
     } else {

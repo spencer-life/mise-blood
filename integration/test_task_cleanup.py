@@ -85,5 +85,5 @@ bad = 'for i in $(seq 100); do test ! -f started || exit 17; sleep .01; done; ex
 clean = 'test -f started && echo stopped'
 """)
         out = self.call("run", "-q", "-j2", "busy", ":::", "bad", status=17).stdout
-        self.assertEqual(out, "stopped\n")
+        self.assertEqual(out, "[clean] stopped\n")
         self.assertFalse((self.p / "marker").exists())

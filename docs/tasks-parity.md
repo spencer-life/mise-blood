@@ -268,3 +268,28 @@ Exceeding those limits prevents caching. Remote storage, cache command inputs,
 nested run groups, audit mode and the derived cache sandbox remain unsupported.
 See the [artifact tests](../integration/test_task_cache.py) for the restoration and
 cache isolation checks.
+
+## Route output and keep the last run
+
+`miseblood run -o prefix test` labels each line with its task name while keeping
+stdout and stderr separate. This is the default for graphs that can run in
+parallel. A serial graph or `-j1` defaults to `interleave`, which passes both
+streams through directly. `--quiet` hides runner messages and keeps the task's
+output style. Set `silent = "stdout"` or `silent = "stderr"` to suppress just one
+stream. Use `silent = true` or `--output silent` for both streams.
+
+Set `[settings.task] logs = true` in a trusted configuration or use
+`MISE_TASK_LOGS=1` to retain the last captured run. This is off by default.
+A direct terminal run clears a previous log. A dry run or skipped task leaves
+it unchanged. Both successful and failed runs can produce logs.
+
+```sh
+MISE_TASK_LOGS=1 miseblood run -o prefix test
+miseblood tasks log test
+miseblood tasks log test --path
+```
+
+The owner-only log keeps up to 4 MiB of recent command labels and combined
+output. It removes URL credentials and omits oversized lines. Other sensitive
+text can remain, even when console output is silent. Keep logging off for tasks
+that print secrets. See the [output tests](../integration/test_task_output.py).

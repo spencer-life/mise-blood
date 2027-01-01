@@ -178,9 +178,7 @@ priv struct PreparedTasks {
 }
 
 priv fn task_requests(b: Book, cli: Cli, rest: Vec<str>) -> Vec<Call> fails { Problem } {
-    if cli.output_mode != "" && cli.output_mode != "interleave" && cli.output_mode != "silent" {
-        fail unsupported("task output mode ${cli.output_mode}")
-    }
+    let _ = task_style(cli.output_mode)?
     if cli.task_tags.is_empty() { return requests(rest)? }
     let calls: Vec<Call> = if rest.is_empty() { [Call { name: "**" }] } else { requests(rest)? }
     let selected: Vec<Call> = []
@@ -212,6 +210,7 @@ priv fn prepare_tasks(p: Project, cli: Cli, b: Book, requested: Vec<Call>) -> Pr
     if cli.retry is .Some(count) && count > 4294967295 { fail invalid("task retry is out of range") }
     let retry_enabled = false
     let plan = plan_tasks(p, b, requested, cfg.skip_deps)?
+    let prefix = cli.jobs > 1 && !linear_tasks(plan)
     let scopes: Map<str, TaskScope> = Map.new()
     let positions: Vec<u64> = Vec.filled(plan.calls.len(), 0)
     let jobs: Vec<mbl.runner.Job> = []
@@ -249,6 +248,7 @@ priv fn prepare_tasks(p: Project, cli: Cli, b: Book, requested: Vec<Call>) -> Pr
                 task_job(t, call, p, cli, ctx.base, ctx.catalog, ctx.resolved, mut nested)?
             }
         }
+        task_streams(mut job, t, p, cli, cfg, prefix)?
         if !retry_enabled && (cli.retry.is_some() || (t.retry ?? 0) > 0) {
             task_experimental(p, "task retries")?
             retry_enabled = true

@@ -1,20 +1,27 @@
 namespace mbl.runner
 
-// Only opted-in cache tasks pipe output. Forward both streams while the
-// child runs and cap retained data independently of the forwarded stream.
+// Prefixing and logging are line-based, while an optional cache artifact
+// retains the original two byte streams for replay under any output mode.
 pub struct Transcript {
     pub out: std.bytes.Bytes = std.bytes.Bytes.new(),
     pub err: std.bytes.Bytes = std.bytes.Bytes.new(),
     pub overflow: bool = false,
+    priv caching: bool = false,
+    priv label: str = "",
+    priv spawned: bool = false,
+    priv style: OutputStyle = .Interleave,
+    priv mute_out: bool = false,
+    priv mute_err: bool = false,
+    priv log_lines: bool = false,
+    priv tail: LogTail = LogTail {},
+    priv out_line: PartialLine = PartialLine {},
+    priv err_line: PartialLine = PartialLine {},
 }
 
 priv fn relay(mut record: Transcript, bytes: std.bytes.Bytes, stderr: bool, silent: bool)
     needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if !silent {
-        if stderr { std.sys.Stdio.write_err_bytes(bytes.view_of())? }
-        else { std.sys.Stdio.write_out(bytes.view_of())? }
-    }
-    if record.overflow { return }
+    display_chunk(mut record, bytes.view_of(), stderr, silent, false)?
+    if !record.caching || record.overflow { return }
     if record.out.len() + record.err.len() + bytes.len() > 4 * 1024 * 1024 {
         record.overflow = true
         record.out.clear()

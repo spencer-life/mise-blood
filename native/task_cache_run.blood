@@ -41,8 +41,7 @@ priv fn replay_artifact(job: mbl.runner.Job, config: ArtifactConfig, key: str, o
         }
     }
     if !opts.silent && !job.silent {
-        if !stdout.is_empty() { std.sys.Stdio.write_out(stdout)? }
-        if !stderr.is_empty() { std.sys.Stdio.write_err_bytes(stderr)? }
+        mbl.runner.replay_output(job, stdout, stderr)?
     }
     .Some(!todo.is_empty())
 }

@@ -14,6 +14,8 @@ priv struct RunSettings {
     equal_mtime: bool = false,
     hash_sources: bool = false,
     history: bool = true,
+    logs: bool = false,
+    output_mode: str = "",
     cache_access: str = "read-write",
     history_limit: i64 = 20,
 }
@@ -41,12 +43,15 @@ priv fn load_run_settings(mut cfg: RunSettings, layers: Vec<Layer>) fails { Prob
         if doc.get("task_timeout").is_some() {
             cfg.legacy_timeout = doc.get_str("task_timeout") ?? fail invalid("expected text for task_timeout")
         }
+        if doc.get_str("task_output") is .Some(value) { cfg.output_mode = value.clone() }
         if doc.get("task").is_none() { continue }
         let task = doc.get_table("task") ?? fail invalid("expected a settings.task table")
         if task.get("skip").is_some() { cfg.skip = skip_setting(task, "skip")? }
         cfg.skip_deps = run_setting_bool(task, "skip_depends", cfg.skip_deps)?
         cfg.quiet = run_setting_bool(task, "quiet", cfg.quiet)?
         cfg.history = run_setting_bool(task, "history", cfg.history)?
+        cfg.logs = run_setting_bool(task, "logs", cfg.logs)?
+        if task.get_str("output") is .Some(value) { cfg.output_mode = value.clone() }
         if task.get("history_limit").is_some() {
             cfg.history_limit = task.get_int("history_limit") ?? fail invalid("expected an integer for task.history_limit")
         }
@@ -90,7 +95,8 @@ priv fn run_settings(p: Project, cli: Cli) -> RunSettings needs { std.sys.Env } 
         cfg.hash_sources = flag_env("MISE_TASK_SOURCE_FRESHNESS_HASH_CONTENTS")?
     }
     cfg.skip_deps = cli.skip_deps || cfg.skip_deps || cfg.legacy_skip_deps
-    cfg.quiet = cli.quiet || cfg.quiet
+    if std.sys.Env.var("MISE_TASK_LOGS").is_some() { cfg.logs = flag_env("MISE_TASK_LOGS")? }
+    cfg.quiet = cli.quiet || cfg.quiet || cli.output_mode == "quiet" || cfg.output_mode == "quiet"
     if std.sys.Env.var("MISE_TASK_TIMEOUT") is .Some(value) { cfg.timeout = value }
     if !cfg.legacy_timeout.is_empty() { cfg.timeout = cfg.legacy_timeout.clone() }
     if cli.timeout is .Some(value) { cfg.timeout = value.clone() }

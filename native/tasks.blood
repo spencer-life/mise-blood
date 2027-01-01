@@ -89,7 +89,16 @@ priv fn task_spec(name: str, raw: toml.Value, root: str, source: str, global: bo
                 "description" | "dir" | "file" | "shell" | "usage" | "timeout" | "skip_if" => {
                     if !(e.value is .Str(_)) { fail invalid("expected text for $name.${e.key}") }
                 }
-                "raw" | "quiet" | "silent" | "interactive" | "raw_args" | "hide" => {
+                "output" => {
+                    let .Str(mode) = e.value else { fail invalid("expected a task output style") }
+                    let _ = task_style(mode)?
+                }
+                "silent" => {
+                    if !(e.value is .Bool(_)) && !(e.value is .Str("stdout")) && !(e.value is .Str("stderr")) {
+                        fail invalid("expected a boolean, stdout or stderr for $name.silent")
+                    }
+                }
+                "raw" | "quiet" | "interactive" | "raw_args" | "hide" => {
                     if !(e.value is .Bool(_)) { fail invalid("expected a boolean for $name.${e.key}") }
                 }
                 "env" | "tools" | "vars" => {

@@ -27,6 +27,11 @@ pub struct Job {
     pub quiet: bool = false,
     pub silent: bool = false,
     pub retry: u64 = 0,
+    pub style: OutputStyle = .Interleave,
+    pub timing: bool = false,
+    pub log_key: str = "",
+    pub mute_stdout: bool = false,
+    pub mute_stderr: bool = false,
     /// Step zero is a silent skip_if check. Only an ordinary exit can decide it.
     pub condition: bool = false,
     pub skip: bool = false,
@@ -219,11 +224,11 @@ priv fn launch(
 ) -> Active needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let checking = job.condition && step == 0
     let silent = checking || job.silent || opts.silent
-    let capture = !checking && job.artifact.is_some()
+    let capture = !checking && reads_output(job)
     let spawn = std.sys.SpawnOptions {
         stdin: if checking { .Null } else { stdin },
-        stdout: if capture { .Capture } else if silent { .Null } else { .Inherit },
-        stderr: if capture { .Capture } else if silent { .Null } else { .Inherit },
+        stdout: if capture { .Capture } else if silent || job.mute_stdout { .Null } else { .Inherit },
+        stderr: if capture { .Capture } else if silent || job.mute_stderr { .Null } else { .Inherit },
         own_group: true,
         reset_sigpipe: true,
     }
@@ -279,7 +284,8 @@ priv fn execute(
     let caching = jobs.any { job => job.artifact.is_some() }
     let tracking = jobs.any { job => job.freshness.is_some() }
     let sampled: Vec<mbl.FreshnessRun> = if tracking { Vec.filled(jobs.len(), mbl.FreshnessRun {}) } else { [] }
-    let logs: Vec<Transcript> = if caching { Vec.filled(jobs.len(), Transcript {}) } else { [] }
+    let capture = caching || jobs.any { job => !job.log_key.is_empty() || reads_output(job) }
+    let logs: Vec<Transcript> = if capture { Vec.filled(jobs.len(), Transcript {}) } else { [] }
     let artifacts: Vec<mbl.ArtifactRun> = if caching { Vec.filled(jobs.len(), mbl.ArtifactRun {}) } else { [] }
     let retried: Vec<u64> = Vec.filled(jobs.len(), 0)
     let code: u8 = 0
@@ -290,7 +296,8 @@ priv fn execute(
     }
     // Track each task from its first launched step to its final successful
     // step, independently of other concurrent tasks and prerequisite time.
-    let starts: Vec<u64> = if opts.timings { Vec.filled(jobs.len(), 0) } else { [] }
+    let timing = opts.timings || jobs.any { job => job.timing }
+    let starts: Vec<u64> = if timing { Vec.filled(jobs.len(), 0) } else { [] }
     // A child in its own process group cannot read its parent's controlling
     // terminal. Inherit files and pipes, including redirected interactive input.
     let stdin: std.sys.StdinMode = if std.sys.Stdio.is_tty(0) { .Null } else { .Inherit }
@@ -360,7 +367,7 @@ priv fn execute(
                 if verbose { std.sys.Stdio.eprintln("[${jobs[id].name}] cache miss: running task") }
             }
             plan.started[id] = true
-            if opts.timings && first { starts[id] = std.sys.Clock.now() }
+            if timing && first { starts[id] = std.sys.Clock.now() }
             // A stage never consumes a process slot. This also works with
             // one job, recursive groups and a condition before the first child.
             while plan.stage[id] < jobs[id].stages.len() {
@@ -380,7 +387,11 @@ priv fn execute(
                     mbl.finish_freshness(jobs[id], cfg, sampled[id])
                 }
                 observe_end(mut records, id, .Ok, .Some(0))
-                if opts.timings { std.sys.Stdio.eprintln("[${jobs[id].name}] Finished in ${elapsed(starts[id])}") }
+                if capture {
+                    persist_log(jobs[id], logs[id])
+                    logs[id] = Transcript {}
+                }
+                if opts.timings || jobs[id].timing { std.sys.Stdio.eprintln("[${jobs[id].name}] Finished in ${elapsed(starts[id])}") }
                 finish(mut plan, id, true)
                 continue
             }
@@ -410,6 +421,9 @@ priv fn execute(
                     continue
                 }
             }
+            if capture && !(jobs[id].condition && step == 0) {
+                start_stream(mut logs[id], jobs[id], step, task.capture)
+            }
             active.push_linear(move task)
         }
         if active.is_empty_linear() { break }
@@ -438,6 +452,9 @@ priv fn execute(
             }
         }
         remove_script(script_dir)
+        if capture && logs[id].spawned {
+            close_stream(mut logs[id]) catch { e => { return failure("task output", e) } }
+        }
         if jobs[id].condition && plan.step[id] == 0 {
             // A shell may exit normally with 128 + signal. Only a genuine
             // signal, timeout or wait error leaves the decision unknown.
@@ -468,7 +485,11 @@ priv fn execute(
             (code == 0 || opts.continue_on_error || plan.cleanup[id]) {
             retried[id] += 1
             plan.step[id] = if jobs[id].condition { 1 } else { 0 }
-            if caching { logs[id] = Transcript {} }
+            if caching {
+                logs[id].out.clear()
+                logs[id].err.clear()
+                logs[id].overflow = false
+            }
             if !quiet {
                 std.sys.Stdio.eprintln("[${jobs[id].name}] attempt ${retried[id]} of ${jobs[id].retry + 1} failed, retrying")
             }
@@ -496,14 +517,17 @@ priv fn execute(
                     }
                 }
             }
-            if caching { logs[id] = Transcript {} }
+            if capture {
+                persist_log(jobs[id], logs[id])
+                logs[id] = Transcript {}
+            }
             if rc == 0 {
                 if retried[id] != 0 && !opts.silent && !jobs[id].silent {
                     std.sys.Stdio.eprintln("[${jobs[id].name}] passed on attempt ${retried[id] + 1} (flaky)")
                 }
                 observe_end(mut records, id, .Ok, .Some(0))
             }
-            if opts.timings && rc == 0 {
+            if (opts.timings || jobs[id].timing) && rc == 0 {
                 std.sys.Stdio.eprintln("[${jobs[id].name}] Finished in ${elapsed(starts[id])}")
             }
             finish(mut plan, id, true, rc == 0)

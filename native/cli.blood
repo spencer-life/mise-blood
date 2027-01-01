@@ -81,13 +81,11 @@ priv fn task_settings(mut cli: Cli, p: Project)
         if settings.get_bool("no_env") ?? false { cli.no_env = true }
         if settings.get_bool("silent") ?? false { cli.silent = true }
         if settings.get_bool("quiet") ?? false { cli.quiet = true }
-        if (settings.get_str("task_output") ?? "") == "silent" { cli.silent = true }
         if !cli.timings_set && settings.get_bool("task_timings") is .Some(enabled) {
             cli.timings = .Some(enabled)
         }
         if settings.get_table("task") is .Some(task) {
             if !cli.timings_set && task.get_bool("timings") is .Some(enabled) { cli.timings = .Some(enabled) }
-            if (task.get_str("output") ?? "") == "silent" { cli.silent = true }
         }
     }
 }
@@ -186,6 +184,7 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
             _ if c.verb == "run" && s.starts_with("--timeout=") => c.timeout = .Some(s[10..].clone())
             "--skip-tools" if c.verb == "run" => c.skip_tools = true
             "-o" | "--output" if c.verb == "run" => c.output_mode = option_value(a, mut i)?
+            _ if c.verb == "run" && s.starts_with("--output=") => c.output_mode = s[9..].clone()
             "-d" | "--dir" if c.verb == "run" => c.task_dir = option_value(a, mut i)?
             _ if c.verb == "run" && s.starts_with("--tool=") => c.tools.push(s[7..].clone())
             "-t" | "--tool" if c.verb == "run" => c.tools.push(option_value(a, mut i)?)
