@@ -77,7 +77,9 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
     let shell = t.spec.get_str("shell") ?? cli.shell.clone()
     let spec = t.usage.clone()
     if !t.file.is_empty() {
-        if !t.run.is_empty() || !shell.is_empty() { fail unsupported("combined file and shell task") }
+        // A configured inline shell also appears in file-task metadata.
+        // Executable files still use their shebang and original argument vector.
+        if !t.run.is_empty() { fail unsupported("combined file and inline task") }
         require_direct_script(p)?
         require_trust(p, file)?
         if std.sys.which(file, .BinaryOnly).is_none() { fail invalid("task file is not executable: $file") }

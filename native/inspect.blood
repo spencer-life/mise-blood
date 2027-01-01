@@ -52,7 +52,16 @@ priv fn root_tokens(s: str, root: str, cwd: str) -> str {
         .replace("{{cwd}}", cwd).replace("{{ cwd }}", cwd)
 }
 
-priv fn info(t: Task, cwd: str) -> TaskInfo fails { Problem } {
+// Task metadata preserves the spelling of configured paths, including a
+// trailing slash or dot. The runner still resolves the working directory.
+priv fn task_display_dir(dir: str, root: str, home: str) -> str {
+    if std.path.is_abs(dir) { return dir.clone() }
+    if !home.is_empty() && (dir == "~" || dir.starts_with("~/")) { return "$home${dir[1..]}" }
+    if root.ends_with("/") { return "$root$dir" }
+    "$root/$dir"
+}
+
+priv fn info(t: Task, cwd: str, home: str = "") -> TaskInfo fails { Problem } {
     let doc = t.spec
     let entries: Vec<str> = []
     if doc.get_table("env") is .Some(env) {
@@ -77,7 +86,7 @@ priv fn info(t: Task, cwd: str) -> TaskInfo fails { Problem } {
         name: task_label(t), aliases: t.aliases.clone(), tags: t.tags.clone(),
         description: t.description.clone(), source: t.source.clone(), config_sources: sources,
         depends: dependency_json(t.depends)?, depends_post: dependency_json(t.post)?, wait_for: dependency_json(t.wait_for)?,
-        env: entries, dir: std.path.normalize(std.path.join(t.root, dir)),
+        env: entries, dir: task_display_dir(dir, t.root, home),
         hide: t.hidden, global: t.global, raw: doc.get_bool("raw") ?? false,
         interactive: doc.get_bool("interactive") ?? false, sources: t.sources.clone(),
         cache: t.cache.clone(), outputs: output_metadata(t)?, shell: doc.get_str("shell"), skip_if: doc.get_str("skip_if"),
@@ -176,7 +185,7 @@ priv fn print_info(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, s
     let .Some(t) = b.tasks.get_view(canonical_name(b, name)) else { fail invalid("unknown task: $name") }
     if args.contains("--json") || args.contains("-J") {
         let root = history_root(p)
-        let item = info(t, p.cwd)?
+        let item = info(t, p.cwd, std.sys.home_dir() ?? "")?
         // A file reference is stored as written in the metadata. Check its
         // resolved target before reading any additional usage declarations.
         if !t.file.is_empty() && t.file != t.source {
@@ -252,9 +261,10 @@ priv fn list_tasks(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, s
     let records: std.BTreeMap<str, RunSummary> = if !names.is_empty() {
         history_index(history_root(p), names, "")
     } else { std.BTreeMap.new() }
+    let home = std.sys.home_dir() ?? ""
     for name in names {
         let .Some(t) = b.tasks.get_view(name) else { continue }
-        let item = info(t, cwd)?
+        let item = info(t, cwd, home)?
         item.history = records.get_cloned(t.name)
         rows.push(item)
     }

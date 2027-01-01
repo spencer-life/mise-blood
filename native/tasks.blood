@@ -319,6 +319,7 @@ priv fn tasks_at(mut b: Book, p: Project, root: str, global: bool) needs { std.s
     }
     while b.excluded.len() > boundary { let _ = b.excluded.pop() ?? break }
     merge_scope(mut b, p, root, global, selected)?
+    task_defaults(mut b, p, root, global)?
 }
 
 // The short spelling selects all remaining siblings in lexical order.

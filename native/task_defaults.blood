@@ -1,0 +1,36 @@
+namespace mbl
+
+// Resolve per-root defaults after templates, scripts and metadata overlays.
+// A global task's shell never becomes the shell of a project task.
+priv fn task_defaults(mut b: Book, p: Project, root: str, global: bool)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let defaults: toml.Value = .Table([])
+    let any = false
+    for f in p.files {
+        if f.global != global || (!global && f.root != root) { continue }
+        let .Some(cfg) = f.doc.get_table("task_config") else { continue }
+        if cfg.get("dir").is_none() && cfg.get("shell").is_none() { continue }
+        require_trust(p, f.source)?
+        let fields: Vec<toml.Entry> = []
+        for key in ["dir", "shell"] {
+            let .Some(raw) = cfg.get(key) else { continue }
+            let .Str(value) = raw else { fail invalid("expected text in task_config.$key") }
+            if value.contains("\0") || (key == "shell" && value.trim().is_empty()) {
+                fail invalid("invalid task_config.$key")
+            }
+            fields.push(toml.Entry { key: key.clone(), value: raw.clone() })
+        }
+        defaults = overlay(defaults, .Table(fields))?
+        any = true
+    }
+    if !any { return }
+    for key in b.tasks.keys() {
+        let .Some(t) = b.tasks.remove(key) else { continue }
+        if t.global == global && (global || t.root == root) {
+            let own = if t.spec is .Table(_) { t.spec.clone() }
+                else { toml.Value.Table([toml.Entry { key: "run", value: t.spec.clone() }]) }
+            t.spec = overlay(defaults, own)?
+        }
+        b.tasks.insert(key.clone(), t)
+    }
+}

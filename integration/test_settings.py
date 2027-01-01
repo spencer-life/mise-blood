@@ -254,6 +254,14 @@ skip = ["z", "a", "z"]""",
         self.call("settings", "unset", "--local", "task.skip_depends")
         self.assertEqual(self.compare("run", "-q", "last"), "first\nlast\n")
 
+    def test_calendar_timeouts_round_trip_as_settings(self):
+        self.config.write_text(SOURCE)
+        for binary in (self.rust, self.blood):
+            self.call("settings", "set", "-l", "task.timeout=1month", binary=binary)
+            doc = tomllib.loads(self.config.read_text())
+            self.assertEqual(doc["settings"]["task"]["timeout"], "1month")
+            self.config.write_text(SOURCE)
+
     def test_unsupported_edits_and_invalid_inputs_do_not_write(self):
         self.config.write_text(SOURCE)
         for name in (
@@ -283,7 +291,7 @@ skip = ["z", "a", "z"]""",
             ("set", "-l", "jobs=999999999999999999999"),
             ("set", "-l", "task.history=on"),
             ("set", "-l", "task.timeout=0s"),
-            ("set", "-l", "task.timeout=1month"),
+            ("set", "-l", "task.timeout=1monthish"),
             ("set", "-l", "task.output=prefix"),
             ("set", "-l", "task.history=true\n[env]\nINJECT='private'"),
             ("set", "-l", "task.timeout", '7s"\n[env]\nINJECT="private'),
