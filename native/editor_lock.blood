@@ -1,0 +1,162 @@
+namespace mbl.editor
+
+// Capture both inputs before resolving releases. Require a matching
+// snapshot under the editor's directory lock before either file changes.
+@derive(Eq)
+pub struct LockPair {
+    pub config_text: str,
+    pub lock_text: str,
+    pub lock_stat: Option<std.sys.Stat>,
+    pub lock_file: str,
+    pub config_file: str,
+    pub cwd: str,
+    pub global: bool,
+    config_stat: std.sys.Stat,
+    directory: std.sys.Stat,
+    trusted: Vec<str>,
+}
+
+priv fn pair_names(file: str, global: bool) -> str fails { Issue } {
+    if global {
+        if file != "config.toml" { fail ambiguous_global() }
+        return "mise.lock"
+    }
+    if file == "mise.toml" || file == ".mise.toml" || file == "config.toml" { return "mise.lock" }
+    let plain = std.text.strip_prefix(file, ".") ?? file.clone()
+    if plain.starts_with("mise.") && plain.ends_with(".toml") && simple_name(plain, true) &&
+        !file.contains("/") && !file.contains("..") && !file.contains(":") {
+        return std.path.with_extension(plain, "lock") ?? fail usage()
+    }
+    fail Issue { message: "expected one local mise configuration" }
+}
+
+priv fn lock_inputs(dir: std.os.Fd, cwd: str, trusted: Vec<str>, global: bool, file: str) -> LockPair
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Issue, std.sys.IoError } {
+    let lock_file = pair_names(file, global)?
+    let pinned = "/proc/self/fd/${dir.borrow().raw_fd()}"
+    if !std.path.is_abs(cwd) || std.path.resolve(pinned)? != cwd || std.path.resolve(cwd)? != cwd {
+        fail Issue { message: "expected a canonical lockfile directory" }
+    }
+    if global {
+        global_location(cwd)?
+        global_guard(cwd, dir, pinned, true)?
+    } else {
+        authorize(cwd, trusted)?
+        if !(trusted.any { root => root == cwd || std.path.is_under_in(.Posix, cwd, root) }) ||
+            global_target(cwd, "$cwd/$file")? || global_target(cwd, "$cwd/$lock_file")? {
+            fail Issue { message: "approve the project directory before editing its lockfile" }
+        }
+    }
+    let directory = std.sys.Fs.stat_fd(dir)?
+    if !(directory.kind is .Dir) { fail Issue { message: "expected a lockfile directory" } }
+    let origin = "$pinned/$file"
+    let target = "$pinned/$lock_file"
+    let config_stat = snapshot(origin, false, global)? ?? fail Issue { message: "missing lockfile configuration" }
+    let lock_stat = snapshot(target, false, global)?
+    let config_text = utf8(std.sys.Fs.read_regular_bounded_nofollow(origin, LIMIT)?)?
+    let lock_text = if lock_stat.is_some() { utf8(std.sys.Fs.read_regular_bounded_nofollow(target, LIMIT)?)? } else { "" }
+    if std.sys.Fs.stat_fd(dir)? != directory || snapshot(origin, false, global)? != .Some(config_stat) ||
+        snapshot(target, false, global)? != lock_stat {
+        fail Issue { message: "configuration changed during lockfile discovery" }
+    }
+    LockPair { cwd: cwd.clone(), global, trusted: trusted.clone(), directory, config_stat, config_text,
+        config_file: file.clone(), lock_file, lock_stat, lock_text }
+}
+
+pub fn read_lock_pair(cwd: str, trusted: Vec<str>, global: bool = false, file: str = "mise.toml") -> LockPair
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let dir = std.sys.Fs.open(cwd, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move dir)
+    lock_inputs(dir, cwd, trusted, global, file) catch {
+        Issue { message, .. } => fail std.sys.io(.Denied, message)
+        _ => ?
+    }
+}
+
+priv fn lock_stage(path: str, text: str, stat: Option<std.sys.Stat>) -> std.sys.AtomicFile
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let staged = std.sys.AtomicFile.create(path, 0o600)?
+    {
+        errdefer std.sys.AtomicFile.abort(move staged)
+        staged.write_all(text)?
+        if stat is .Some(previous) {
+            std.os.fchmod(staged.borrow_fd().raw_fd(), (previous.mode & 0o777u16).to_u32()) catch {
+                std.os.Errno { .. } => fail std.sys.io(.Denied, "could not preserve file permissions")
+            }
+        }
+    }
+    staged
+}
+
+// Stage a restore copy and both replacements before the first rename.
+// A directory flush can fail after rename. Finish the pair in that case
+// and report the durability failure without reverting only one side.
+priv fn publish_pair(move config: std.sys.AtomicFile, move lock: std.sys.AtomicFile, move restore: std.sys.AtomicFile)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let flush_error: Option<std.sys.IoError> = .None
+    std.sys.AtomicFile.commit_durable_staged(move config, .Stable) catch {
+        err => {
+            if !err.is_published() {
+                std.sys.AtomicFile.abort(move lock)
+                std.sys.AtomicFile.abort(move restore)
+                fail std.sys.AtomicCommitError.into_io_error(move err)
+            }
+            flush_error = .Some(std.sys.AtomicCommitError.into_io_error(move err))
+        }
+    }
+    std.sys.AtomicFile.commit_durable_staged(move lock, .Stable) catch {
+        err => {
+            if err.is_published() { std.sys.AtomicFile.abort(move restore) }
+            else {
+                std.sys.AtomicFile.commit_durable(move restore, .Stable) catch {
+                    std.sys.IoError { .. } => fail std.sys.io(.Denied, "lockfile publication and configuration rollback failed. Review both files")
+                }
+            }
+            fail std.sys.AtomicCommitError.into_io_error(move err)
+        }
+    }
+    std.sys.AtomicFile.abort(move restore)
+    if flush_error is .Some(error) { fail error }
+}
+
+priv fn replace_lock_pair(pair: LockPair, lock_text: str, config_text: str)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Issue, std.sys.IoError } {
+    let dir = std.sys.Fs.open(pair.cwd, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move dir)
+    std.sys.Fs.lock(dir, .ExclusiveNonBlocking)?
+    let current = lock_inputs(dir, pair.cwd, pair.trusted, pair.global, pair.config_file)?
+    if current != pair { fail Issue { message: "configuration or lockfile changed during resolution. Retry the command" } }
+    let config_changed = pair.config_text != config_text
+    let lock_changed = pair.lock_text != lock_text
+    if !config_changed && !lock_changed { return }
+    if config_text.len() > LIMIT || lock_text.len() > LIMIT || (pair.directory.mode & 0o222u16) == 0 {
+        fail Issue { message: "expected writable directory and documents of at most 16 MiB" }
+    }
+    let _ = parse(config_text)?
+    let _ = parse(lock_text)?
+    let pinned = "/proc/self/fd/${dir.borrow().raw_fd()}"
+    let origin = "$pinned/${pair.config_file}"
+    let target = "$pinned/${pair.lock_file}"
+    if snapshot(origin, config_changed, pair.global)? != .Some(pair.config_stat) ||
+        snapshot(target, lock_changed, pair.global)? != pair.lock_stat || std.path.resolve(pinned)? != pair.cwd {
+        fail Issue { message: "configuration or lockfile changed during publication" }
+    }
+    if !config_changed { std.sys.write_text(target, lock_text)?; return }
+    if !lock_changed { std.sys.write_text(origin, config_text)?; return }
+    let config = lock_stage(origin, config_text, .Some(pair.config_stat))?
+    let lock = lock_stage(target, lock_text, pair.lock_stat) catch {
+        err => { std.sys.AtomicFile.abort(move config); fail err }
+    }
+    let restore = lock_stage(origin, pair.config_text, .Some(pair.config_stat)) catch {
+        err => { std.sys.AtomicFile.abort(move config); std.sys.AtomicFile.abort(move lock); fail err }
+    }
+    publish_pair(move config, move lock, move restore)?
+}
+
+pub fn write_lock_pair(pair: LockPair, lock_text: str, config_text: str)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    replace_lock_pair(pair, lock_text, config_text) catch {
+        Issue { message, .. } => fail std.sys.io(.Denied, message)
+        _ => ?
+    }
+}

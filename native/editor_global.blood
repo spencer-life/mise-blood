@@ -151,22 +151,22 @@ priv fn global_location(cwd: str)
     }
 }
 
-priv fn check_layers(dir: str, target: bool) needs { std.sys.Fs } fails { Issue, std.sys.IoError } {
+priv fn check_layers(dir: str, target: bool, allow_lock: bool = false) needs { std.sys.Fs } fails { Issue, std.sys.IoError } {
     let listing = std.sys.Fs.list_lossless(dir)?
     if !listing.invalid.is_empty() { fail ambiguous_global() }
     for entry in listing.entries {
         let name = entry.name
-        if target && name == "config.toml" { continue }
+        if target && (name == "config.toml" || (allow_lock && name == "mise.lock")) { continue }
         if name == "conf.d" || name == "miserc.toml" || name == "mise.lock" || name == ".tool-versions" ||
             (name.ends_with(".toml") && (name.starts_with("config.") || name.starts_with("mise.") ||
             name.starts_with(".mise."))) { fail ambiguous_global() }
     }
 }
 
-priv fn global_guard(cwd: str, dir: std.os.Fd, pinned: str)
+priv fn global_guard(cwd: str, dir: std.os.Fd, pinned: str, allow_lock: bool = false)
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Issue, std.sys.IoError } {
     if !mbl.global_approved(cwd, std.sys.Fs.stat_fd(dir)?) {
         fail Issue { message: "review and approve the exact, user-owned miseblood configuration directory with miseblood trust DIR" }
     }
-    check_layers(pinned, true)?
+    check_layers(pinned, true, allow_lock)?
 }
