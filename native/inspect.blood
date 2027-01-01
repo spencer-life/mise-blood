@@ -187,7 +187,7 @@ priv fn detail_with_usage(row: TaskInfo, schema: Usage) -> str fails { Problem }
     std.json.encode_pretty(detail)
 }
 
-priv fn print_info(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+priv fn print_info(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let name: str = ""
     for i in 1..args.len() {
         if args[i] == "--json" { continue }
@@ -211,7 +211,7 @@ priv fn print_info(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, s
         }
         if !item.usage.is_empty() && !t.blocked.is_empty() { fail unsupported(t.blocked) }
         if t.spec.get("env") is .Some(raw) { item.env = detail_env(raw)? }
-        item.history = prior(root, history_dir(root), t.name)
+        item.history = history_index(root, [t.name.clone()], "").get_cloned(t.name)
         if has_declarations(item.run) && declarations_disabled(p)? {
             output(detail_with_usage(item, usage_metadata(item)?)?)?
         } else { output(detail_json(item)?)? }
@@ -231,7 +231,7 @@ priv fn pad(text: str, width: u64) -> str {
     "$text${std.text.repeat(" ", width - text.len() + 2)}"
 }
 
-priv fn list_tasks(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { Problem, std.sys.IoError } {
+priv fn list_tasks(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
     let cwd = p.cwd
     let tags: Vec<str> = []
     let i: u64 = 0
@@ -272,13 +272,15 @@ priv fn list_tasks(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, s
     }
     let rows: Vec<TaskInfo> = []
     let root = history_root(p)
-    let dir: Option<str> = if json { history_dir(root) } else { .None }
+    let records: std.BTreeMap<str, RunSummary> = if json && !names.is_empty() {
+        history_index(root, names, "")
+    } else { std.BTreeMap.new() }
     let text: str = ""
     for name in names {
         let .Some(t) = b.tasks.get_view(name) else { continue }
         if json {
             let item = info(t, cwd)
-            item.history = prior(root, dir, t.name)
+            item.history = records.get_cloned(t.name)
             rows.push(item)
         } else {
             let line = pad(name, width)

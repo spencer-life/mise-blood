@@ -13,6 +13,8 @@ priv struct RunSettings {
     quiet: bool = false,
     equal_mtime: bool = false,
     hash_sources: bool = false,
+    history: bool = true,
+    history_limit: i64 = 20,
 }
 
 priv fn run_setting_bool(doc: toml.Value, key: str, previous: bool) -> bool fails { Problem } {
@@ -43,6 +45,10 @@ priv fn load_run_settings(mut cfg: RunSettings, layers: Vec<Layer>) fails { Prob
         if task.get("skip").is_some() { cfg.skip = skip_setting(task, "skip")? }
         cfg.skip_deps = run_setting_bool(task, "skip_depends", cfg.skip_deps)?
         cfg.quiet = run_setting_bool(task, "quiet", cfg.quiet)?
+        cfg.history = run_setting_bool(task, "history", cfg.history)?
+        if task.get("history_limit").is_some() {
+            cfg.history_limit = task.get_int("history_limit") ?? fail invalid("expected an integer for task.history_limit")
+        }
         cfg.equal_mtime = run_setting_bool(task, "source_freshness_equal_mtime_is_fresh", cfg.equal_mtime)?
         cfg.hash_sources = run_setting_bool(task, "source_freshness_hash_contents", cfg.hash_sources)?
         if task.get("timeout").is_some() {
@@ -54,6 +60,18 @@ priv fn load_run_settings(mut cfg: RunSettings, layers: Vec<Layer>) fails { Prob
 priv fn run_settings(p: Project, cli: Cli) -> RunSettings needs { std.sys.Env } fails { Problem } {
     let cfg = RunSettings {}
     load_run_settings(mut cfg, settings_layers(p))?
+    if std.sys.Env.var_bytes("MISE_TASK_HISTORY") is .Some(bytes) && !bytes.is_empty() {
+        let raw = bytes.into_str() ?? fail invalid("invalid encoding for MISE_TASK_HISTORY")
+        cfg.history = match std.text.ascii_lower_str(raw.trim()) {
+            "true" | "1" | "yes" => true
+            "false" | "0" | "no" => false
+            _ => fail invalid("invalid value for MISE_TASK_HISTORY")
+        }
+    }
+    if std.sys.Env.var_bytes("MISE_TASK_HISTORY_LIMIT") is .Some(bytes) && !bytes.is_empty() {
+        let raw = bytes.into_str() ?? fail invalid("invalid encoding for MISE_TASK_HISTORY_LIMIT")
+        cfg.history_limit = std.num.parse_i64(raw.trim()) ?? fail invalid("invalid value for MISE_TASK_HISTORY_LIMIT")
+    }
     if std.sys.Env.var("MISE_TASK_SKIP") is .Some(raw) {
         cfg.skip.clear()
         for item in raw.split(",") {

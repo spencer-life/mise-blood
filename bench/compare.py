@@ -141,13 +141,21 @@ def measure(binary, case, fixtures, *, rss=False, preflight=False):
         stdout, stderr, sample = run(binary, case.args, fixture, rss=rss)
         if case.name == "fresh":
             expect(file_state(artifact), original)
-        if fixture.env.get("MISE_TASK_HISTORY") == "0" and case.fixture != "history":
-            if any(
-                (Path(fixture.env["MISE_STATE_DIR"]) / "task-history").rglob("*.json")
-            ):
+        if case.fixture != "history" and (
+            fixture.env.get("MISE_TASK_HISTORY") == "0"
+            or (preflight and case.name == "hello")
+        ):
+            state = Path(fixture.env["MISE_STATE_DIR"])
+            wrote = any(
+                any((folder / "task-history").rglob("*.json"))
+                for folder in (state, state / "mise-blood")
+            )
+            if fixture.env.get("MISE_TASK_HISTORY") == "0" and wrote:
                 raise ValueError(
                     "history was recorded during the disabled-history control"
                 )
+            if fixture.env.get("MISE_TASK_HISTORY") != "0" and not wrote:
+                raise ValueError("expected the hello task to record history")
         if case.fixture == "repository":
             repository.verify_output(fixture, stdout, stderr)
         elif case.fixture == "edit":

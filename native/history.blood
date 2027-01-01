@@ -1,6 +1,6 @@
 namespace mbl
 
-// Only the fields needed by "tasks --json" are decoded. In particular,
+// Only the v1 fields needed for timing and outcomes are decoded. In particular,
 // neither arguments nor command output belong in a task summary.
 @derive(std.Json)
 priv struct PriorRun {
@@ -8,6 +8,8 @@ priv struct PriorRun {
     status: str,
     started_at: str,
     duration_ms: u64,
+    @std.Json(omit_empty)
+    exit_code: Option<i32> = .None,
 }
 
 @derive(std.Json)
@@ -71,58 +73,71 @@ priv fn history_root(p: Project) -> str {
     root
 }
 
-priv fn history_dir(root: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    let state = if std.sys.Env.var_non_empty("MISE_STATE_DIR") is .Some(chosen) { chosen }
-        else {
-            let .Some(base) = std.sys.state_dir() else { return .None }
-            std.path.join(base, "mise")
-        }
-    if !std.path.is_abs(state) { return .None }
-    let dir = std.path.join(state, "task-history/${record_id(root)}")
-    if !(std.sys.Fs.exists(dir) ?? false) || (std.path.resolve(dir) ?? "") != dir { return .None }
-    .Some(dir)
-}
-
-priv fn prior_file(root: str, dir: str, filename: str) -> Option<RunSummary> needs { std.sys.Fs } {
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$dir/$filename", 4 * 1024 * 1024) ?? return .None
-    let data: RunFile = std.json.decode_bytes(bytes) ?? return .None
+// Prefer the native summary for each task. When only Rust has a record,
+// retain read-only compatibility without combining two independent samples.
+priv fn prior_file(root: str, dir: std.os.DirFd, filename: str, native: bool) -> Option<RunSummary>
+    needs { std.sys.Fs, std.os.Libc } {
+    // A concurrent writer can have atomically replaced a file between the
+    // metadata check and open. Retry once using the same pinned directory.
+    let file = history_file(dir, filename, native) catch {
+        std.os.Errno { code } if code == std.os.EAGAIN => history_file(dir, filename, native) ?? .None,
+        std.os.Errno { .. } => return .None,
+    }
+    let .Some(data) = file else { return .None }
     if data.root != root { return .None }
     let .Some(summary) = summarize_file(data) else { return .None }
     if filename != "${record_id(summary.task)}.json" { return .None }
     .Some(summary)
 }
 
-priv fn prior(root: str, directory: Option<str>, task: str) -> Option<RunSummary> needs { std.sys.Fs } {
-    let .Some(dir) = directory else { return .None }
-    let summary = prior_file(root, dir, "${record_id(task)}.json")
-    if summary is .Some(row) && row.task == task { return summary.clone() }
-    .None
+priv fn history_index(root: str, names: Vec<str>, source: str) -> std.BTreeMap<str, RunSummary>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+    let index: std.BTreeMap<str, RunSummary> = std.BTreeMap.new()
+    for native in [true, false] {
+        if (native && source == "upstream") || (!native && source == "native") { continue }
+        if !names.is_empty() && index.len() == names.len() { break }
+        let dir = history_dir(root, native, false) ?? continue
+        defer std.os.DirFd.close_quiet(move dir)
+        if !names.is_empty() {
+            for name in names {
+                if index.contains(name) { continue }
+                let .Some(item) = prior_file(root, dir, "${record_id(name)}.json", native) else { continue }
+                if item.task == name { index.insert(name.clone(), item) }
+            }
+        } else {
+            for entry in dir.list_dir() ?? [] {
+                if !(entry.kind is .File) || entry.name.len() != 21 || !entry.name.ends_with(".json") { continue }
+                let .Some(item) = prior_file(root, dir, entry.name, native) else { continue }
+                if !index.contains(item.task) { index.insert(item.task.clone(), item) }
+            }
+        }
+    }
+    index
 }
 
-priv fn history(p: Project, b: Book, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
-    let task = ""
+priv fn history(p: Project, b: Book, args: Vec<str>)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let names: Vec<str> = []
     let json = false
     let summary = false
-    for i in 1..args.len() {
+    let source = ""
+    let i: u64 = 1
+    while i < args.len() {
         let s = args[i]
         if s == "--json" || s == "-J" { json = true }
         else if s == "--summary" || s == "-s" { summary = true }
-        else if s.starts_with("-") || !task.is_empty() { fail unsupported("task history options") }
-        else { task = canonical_name(b, s) }
+        else if s == "--source" || s.starts_with("--source=") {
+            if !source.is_empty() { fail invalid("expected one history source") }
+            source = if s == "--source" { option_value(args, mut i)? } else { s[9..].clone() }
+            if source != "native" && source != "upstream" { fail invalid("expected --source native|upstream") }
+        }
+        else if s.starts_with("-") || !names.is_empty() { fail unsupported("task history options") }
+        else { names.push(canonical_name(b, s)) }
+        i += 1
     }
     if !summary { fail unsupported("full history records. Use tasks history --summary for timings") }
-    let root = history_root(p)
-    let directory = history_dir(root)
-    let rows: Vec<RunSummary> = []
-    if !task.is_empty() {
-        if prior(root, directory, task) is .Some(item) { rows.push(item) }
-    } else if directory is .Some(dir) {
-        for file in std.sys.Fs.list(dir)? {
-            if !(file.kind is .File) || file.name.len() != 21 || !file.name.ends_with(".json") { continue }
-            if prior_file(root, dir, file.name) is .Some(item) { rows.push(item) }
-        }
-        rows.sort_by { a, b => std.text.cmp(a.task, b.task) }
-    }
+    let index = history_index(history_root(p), names, source)
+    let rows = std.BTreeMap.into_values(move index)
     if json {
         output(std.json.encode_pretty(rows))?
         output("\n")?

@@ -474,7 +474,9 @@ run = "echo done"
 """
         )
         for binary in (self.rust, self.blood):
-            result = self.call("run", "-q", "after", binary=binary)
+            result = self.call(
+                "run", "-q", "after", binary=binary, MISE_TASK_HISTORY="0"
+            )
             self.assertEqual(result.stdout, "done\n")
             self.assertNotIn("diagnostic", result.stderr)
             self.assertEqual(self.marker.read_text(), "ran\n")

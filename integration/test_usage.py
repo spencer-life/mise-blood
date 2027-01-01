@@ -209,6 +209,8 @@ description="Wrapper"
             self.compare("inline", *args, status=1)
 
     def test_script_declarations_defaults_required_values_and_reuse(self):
+        # Compare all metadata after a run without per-process timestamps.
+        self.env["MISE_TASK_HISTORY"] = "0"
         self.install_declarations(
             [
                 'python3 show.py {{arg(name="name", default="two words")}} '

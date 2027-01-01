@@ -200,7 +200,7 @@ priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
             // Keep the vertex to order its dependencies. The skipped task
             // must never prepare arguments, resolve tools or run skip_if.
             require_trust(p, t.source)?
-            mbl.runner.Job { name: t.name.clone(), skip: true }
+            mbl.runner.Job { name: t.name.clone(), skip: true, group: t.run.is_empty() && t.file.is_empty() }
         } else {
             if cfg.hash_sources && !t.sources.is_empty() && !cli.force {
                 fail unsupported("content-hash source freshness")
@@ -214,11 +214,21 @@ priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
         positions[index] = jobs.len()
         jobs.push(job)
     }
-    mbl.runner.run(jobs, mbl.runner.Options {
+    let opts = mbl.runner.Options {
         jobs: cli.jobs, quiet: cfg.quiet, silent: cli.silent || cli.output_mode == "silent",
         timings: cli.timings ?? false, equal_mtime_is_fresh: cfg.equal_mtime, timeout_ns: budget,
         force: cli.force, dry_run: cli.dry, continue_on_error: cli.keep_going,
-    })
+    }
+    if cli.dry || !cfg.history || cfg.history_limit <= 0 { return mbl.runner.run(jobs, opts) }
+    let root = history_root(p)
+    if !recording_allowed(p, root) { return mbl.runner.run(jobs, opts) }
+    let (rc, events) = mbl.runner.run_recorded(jobs, opts)
+    // History is best effort and runs only after all children are reaped.
+    let recorded = write_history(root, jobs, events, cfg.history_limit.to_u64()) ?? false
+    if !recorded && cli.verbose && !cli.silent {
+        std.sys.Stdio.eprintln("mise-blood: could not record all task history")
+    }
+    rc
 }
 
 test "duration parsing rejects overflow without a trap" {

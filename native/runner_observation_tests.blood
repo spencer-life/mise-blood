@@ -1,0 +1,43 @@
+namespace mbl.runner
+
+test "task history observes a multi-step job once and separates skips from absent work" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.EpollSys, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-observe-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.path()
+        let jobs: Vec<Job> = [
+            Job { name: "one", commands: [script(path, "true"), script(path, "true")] },
+            Job { name: "skip", skip: true },
+            Job { name: "aggregate", skip: true, group: true },
+            Job { name: "check", condition: true, commands: [script(path, "true"), script(path, "exit 9")] },
+            Job { name: "failure", commands: [script(path, "true"), script(path, "exit 7")] },
+            Job { name: "never", deps: [4], commands: [script(path, "touch never")] },
+        ]
+        let (dry, empty) = run_recorded(jobs, Options { dry_run: true, quiet: true })
+        assert dry == 0 && empty.is_empty()
+        let (rc, rows) = run_recorded(jobs, Options { jobs: 1, quiet: true })
+        assert rc == 7 && rows.len() == jobs.len()
+        assert rows[0].status is .Ok && rows[0].exit_code == .Some(0)
+        assert rows[1].status is .Skipped && rows[1].exit_code.is_none()
+        assert rows[2].status is .NotStarted
+        assert rows[3].status is .Skipped
+        assert rows[4].status is .Failed && rows[4].exit_code == .Some(7)
+        assert rows[5].status is .NotStarted && !std.sys.Fs.exists(dir.join("never")?)?
+    }
+}
+
+test "task history marks only running tasks cancelled when a sibling fails" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.EpollSys, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-cancel-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.path()
+        let slow = Job { name: "pending", commands: [script(path, "sleep 10")] }
+        let bad = Job { name: "bad", commands: [script(path, "exit 4")] }
+        let after = Job { name: "later", deps: [0], commands: [script(path, "true")] }
+        let (rc, rows) = run_recorded([slow, bad, after], Options { jobs: 2, quiet: true })
+        assert rc == 4
+        assert rows[0].status is .Cancelled && rows[0].exit_code.is_none()
+        assert rows[1].status is .Failed && rows[1].exit_code == .Some(4)
+        assert rows[2].status is .NotStarted
+    }
+}

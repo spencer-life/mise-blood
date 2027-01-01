@@ -1,0 +1,75 @@
+namespace mbl
+
+test "task history settings default to twenty and environment overrides typed configuration" {
+    provide { std.sys.Env.Test } {
+        let p = Project { cwd: "/work", config_dir: "/config" }
+        let defaults = run_settings(p, Cli {})?
+        assert defaults.history && defaults.history_limit == 20
+        let doc = toml.parse("[settings.task]\nhistory=false\nhistory_limit=3")?
+        p.files.push(Layer { source: "/work/mise.toml", root: "/work", global: false, doc })
+        std.sys.Env.Test.set("MISE_TASK_HISTORY", "")
+        let configured = run_settings(p, Cli {})?
+        assert !configured.history && configured.history_limit == 3
+        std.sys.Env.Test.set("MISE_TASK_HISTORY", " YES ")
+        std.sys.Env.Test.set("MISE_TASK_HISTORY_LIMIT", "-1")
+        let override = run_settings(p, Cli {})?
+        assert override.history && override.history_limit == -1
+        std.sys.Env.Test.set("MISE_TASK_HISTORY", "off")
+        assert (try run_settings(p, Cli {})).is_err()
+        std.sys.Env.Test.set_bytes("MISE_TASK_HISTORY", [255u8])?
+        assert (try run_settings(p, Cli {})).is_err()
+        std.sys.Env.Test.set("MISE_TASK_HISTORY", "1")
+        std.sys.Env.Test.set("MISE_TASK_HISTORY_LIMIT", "not a number")
+        assert (try run_settings(p, Cli {})).is_err()
+    }
+}
+
+test "task history never writes through a virtual filesystem" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc, std.sys.Clock.Fixed } {
+        std.sys.Env.Test.set("MISE_STATE_DIR", "/fixture/state")
+        let jobs: Vec<mbl.runner.Job> = [mbl.runner.Job { name: "demo" }]
+        let event = mbl.runner.Observation { status: .Ok, exit_code: .Some(0) }
+        assert (try write_history("/work", jobs, [event], 20)).is_err()
+        assert !std.sys.Fs.exists("/fixture/state")?
+    }
+}
+
+test "task history orders late completions by start and bounds each task independently" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, std.sys.Clock.Live } {
+        let temp = std.r#test.TempDir.with_prefix("mbl-history-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = temp.path()
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("MISE_STATE_DIR", "$base/state")
+            let job = mbl.runner.Job { name: "work", display: ["private"] }
+            let ignored = mbl.runner.Observation {}
+            assert write_history(base, [job.clone()], [ignored], 3)?
+            assert !std.sys.Fs.exists("$base/state")?
+            let seconds: Vec<i64> = [4, 1, 2, 3]
+            for second in seconds {
+                let record = mbl.runner.Observation {
+                    status: if second == 3 { .Failed } else { .Ok },
+                    started_at: std.time.Timestamp { ns: second * 1_000_000_000 + 456_789 },
+                    duration_ms: second.to_u64() * 10,
+                    exit_code: if second == 3 { .Some(7) } else { .Some(0) },
+                }
+                assert write_history(base, [job.clone()], [record], 3)?
+            }
+            let saved = history_index(base, ["work"], "native")
+            let .Some(summary) = saved.get_view("work") else {
+                assert false
+                return
+            }
+            assert summary.runs == 3 && summary.failures == 1 && summary.median_ms == .Some(30)
+            assert summary.last_status == "ok" && summary.last_started_at == "1970-01-01T00:00:04Z"
+            assert history_index(base, [], "upstream").is_empty()
+            let file = "$base/state/mise-blood/task-history/${record_id(base)}/${record_id("work")}.json"
+            let raw = std.sys.Fs.read_text(file)?
+            assert !raw.contains("private")
+            let data: SavedFile = std.json.decode(raw)?
+            assert data.version == 1 && data.root == base
+            assert data.runs[0].result.duration_ms == 20 && data.runs[1].result.exit_code == .Some(7)
+            for row in data.runs { assert row.args.is_empty() }
+        }
+    }
+}

@@ -1,0 +1,94 @@
+namespace mbl
+
+// Rust's v1 schema requires an args array. Project arguments, output and
+// environments are deliberately unavailable here, even for successful runs.
+// Unknown fields in older records are ignored and never copied into a rewrite.
+@derive(std.Json)
+priv struct SavedRun {
+    @std.Json(flatten)
+    result: PriorRun,
+    args: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct SavedFile {
+    version: u64 = 1,
+    root: str,
+    runs: Vec<SavedRun>,
+}
+
+priv fn save_run(dir: std.os.DirFd, root: str, task: str, event: mbl.runner.Observation, limit: u64)
+    needs { std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    let status = match event.status {
+        .Ok => "ok"
+        .Failed => "failed"
+        .Skipped => "skipped"
+        .Cancelled => "cancelled"
+        _ => return
+    }
+    let when = std.time.Timestamp { ns: event.started_at.ns / 1_000_000 * 1_000_000 }
+    let run = PriorRun {
+        task: task.clone(), started_at: std.time.format_rfc3339(when),
+        status, duration_ms: event.duration_ms,
+        exit_code: if event.exit_code is .Some(n) { .Some(n.to_i32()) } else { .None },
+    }
+    let filename = "${record_id(task)}.json"
+    let previous = history_file(dir, filename, true)? ?? RunFile { root: root.clone(), version: 1, runs: [] }
+    if previous.version != 1 || previous.root != root { fail std.os.Errno { code: std.os.EINVAL } }
+
+    // Concurrent runs finish out of order. Keep a stable order by start time,
+    // including equal milliseconds, then discard the oldest runs first.
+    let rows: Vec<SavedRun> = []
+    let inserted = false
+    let last = std.i64.MIN
+    for prior in previous.runs {
+        if prior.task != task { fail std.os.Errno { code: std.os.EINVAL } }
+        match prior.status {
+            "ok" | "skipped" | "failed" | "cancelled" | "cached" => {}
+            _ => fail std.os.Errno { code: std.os.EINVAL }
+        }
+        let stamp = std.time.parse_rfc3339(prior.started_at) ?? fail std.os.Errno { code: std.os.EINVAL }
+        if stamp.ns < last { fail std.os.Errno { code: std.os.EINVAL } }
+        last = stamp.ns
+        if !inserted && stamp.ns > when.ns {
+            rows.push(SavedRun { result: run.clone() })
+            inserted = true
+        }
+        rows.push(SavedRun { result: prior.clone() })
+    }
+    if !inserted { rows.push(SavedRun { result: run }) }
+    if rows.len() > limit { rows = rows.slice(rows.len() - limit, rows.len()) }
+    let file = SavedFile { root: root.clone(), runs: rows }
+    let data = std.json.encode(file)
+    // A huge history_limit must not grow a file beyond the reader's bound.
+    while data.len() > HISTORY_BYTES && file.runs.len() > 1 {
+        let drop = std.num.max(file.runs.len() / 32, 1)
+        file.runs = file.runs.slice(drop, file.runs.len())
+        data = std.json.encode(file)
+    }
+    publish_history(dir, filename, data)?
+}
+
+priv fn write_history(root: str, jobs: Vec<mbl.runner.Job>, events: Vec<mbl.runner.Observation>, limit: u64) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    if limit == 0 || events.is_empty() || events.len() != jobs.len() { return true }
+    if !(events.any { e => !(e.status is .NotStarted) }) { return true }
+    let cancelled = events.any { e => e.status is .Cancelled }
+    let dir = history_dir(root, true, true)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let lock = lock_history(dir, cancelled)?
+    defer std.os.close_quiet(move lock)
+    let ok = true
+    for i in 0..events.len() {
+        if (try save_run(dir, root, jobs[i].name, events[i], limit)).is_err() { ok = false }
+    }
+    ok
+}
+
+priv fn recording_allowed(p: Project, root: str) -> bool needs { std.sys.Fs } {
+    if !(authorized(p, root) ?? false) { return false }
+    for layer in settings_layers(p) {
+        if !(authorized(p, layer.source) ?? false) { return false }
+    }
+    true
+}

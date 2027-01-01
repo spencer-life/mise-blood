@@ -13,7 +13,7 @@ CLI can execute a supported workflow with no Rust mise on `PATH`.
 | `tasks --name-only`, `tasks --json` | Merge task tables, aliases, tags and executable file tasks. Respect local and global scopes, hidden tasks and supported includes and exclusions. |
 | `tasks info NAME`, `tasks deps NAME --dot` | Show task details, including the argument schema in `tasks info NAME --json`, and the dependency graph. |
 | `tasks validate` | Check supported task declarations, dependencies and cycles. Upstream performs additional checks. |
-| `tasks history --summary --json` | Read local version 1 Rust history records. Check project and task identities and omit arguments. |
+| `tasks history --summary --json` | Summarize native runs, using existing Rust history for tasks without a native record. |
 | `run NAME -- ARGS` | Run shell commands or executable file tasks in their configured directory with project and task variables. |
 | `run -j 4 A ::: B` | Schedule several roots with bounded concurrency. Share identical dependencies and respect `depends`, `depends_post` and `wait_for`. |
 | `run --timings NAME` | Print elapsed time for successful tasks to standard error. |
@@ -76,8 +76,22 @@ fixed command in a simple argument list. Values are passed as separate
 arguments. Quoted declarations, complex shell expressions, mixed usage
 specifications and custom shells require Rust. Prefer `usage` for new tasks.
 
-Blood reads existing task history without adding runs. It does not implement
-the full task cache, remote task sources, daemons, interactive prompts,
+By default the CLI records up to 20 runs per task under
+`$MISE_STATE_DIR/mise-blood/task-history`. The default state directory is
+`$XDG_STATE_HOME/mise` or `~/.local/state/mise`. Each version 1 record includes
+project and task identity, start time, elapsed milliseconds, status and an
+optional exit code. Arguments, environment values and output are omitted.
+The writer uses private directories and replaces a complete file under a
+per-project lock. Failure to save history leaves the task's exit code intact.
+
+Use `MISE_TASK_HISTORY=0` to disable recording or `MISE_TASK_HISTORY_LIMIT`
+to set the limit. Dry runs and jobs that never start leave no record. Use
+`tasks history --summary --source native` or `--source upstream` to inspect
+one store. Regular mise's history stays read-only. The two stores' timing
+samples are never pooled.
+
+The port does not implement the full task cache, remote task sources,
+daemons, interactive prompts,
 secret providers, sandboxing, change detection across a monorepo or watch mode.
 Do not rely on it for projects whose correctness depends on those features.
 

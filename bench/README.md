@@ -15,11 +15,15 @@ Use `--case hello --case cold-hello` to select individual workloads. Omit `--rss
 
 For the repository case, first run `python3 scripts/mise_project.py run setup`.
 Omit `--repository` for the portable suite. The default comparison leaves
-task history at each binary's default. Rust records tasks while this Blood
-build reads history without appending to it. To measure how much this
-affects the comparison, use `--without-history` in a separate run. This sets
-`MISE_TASK_HISTORY=0` for both sides, including each new cold project, and
-rejects unexpected task history writes in execution fixtures.
+task history at each binary's default. The `hello` preflight requires a
+history record from each CLI. Blood records timing and status in a separate
+directory, omitting command arguments. To measure the effect of history, use
+`--without-history` in a separate run. This sets `MISE_TASK_HISTORY=0` for
+both sides, including new cold projects, and rejects history writes to
+either store in execution fixtures.
+
+[Compare Bash hook generation and live prompt refreshes](shell.md) for
+same-project and cross-project sessions.
 
 ## First use and reused projects
 

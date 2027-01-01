@@ -217,18 +217,31 @@ class ComparisonTests(unittest.TestCase):
 
         def unexpected_write(binary, args, fixture, *, rss):
             self.assertEqual(fixture.env["MISE_TASK_HISTORY"], "0")
-            history = Path(fixture.env["MISE_STATE_DIR"]) / "task-history"
-            history.mkdir()
+            history = Path(fixture.env["MISE_STATE_DIR"]) / subdir / "task-history"
+            history.mkdir(parents=True)
             (history / "test.json").write_text("{}")
             return "hello\n", "", reading(1)
 
-        for case in [case for case in CASES if case.name == "hello"]:
-            with (
-                self.subTest(case=case.label),
-                patch.object(compare, "run", side_effect=unexpected_write),
-                self.assertRaisesRegex(ValueError, "history was recorded"),
-            ):
-                compare.measure("mise", case, fixtures)
+        for subdir in ("mise-blood", ""):
+            for case in [case for case in CASES if case.name == "hello"]:
+                with (
+                    self.subTest(case=case.label, subdir=subdir),
+                    patch.object(compare, "run", side_effect=unexpected_write),
+                    self.assertRaisesRegex(ValueError, "history was recorded"),
+                ):
+                    compare.measure("mise", case, fixtures)
+                if not case.label.startswith("cold-"):
+                    state = Path(fixtures["hello"].env["MISE_STATE_DIR"])
+                    (state / subdir / "task-history" / "test.json").unlink()
+
+    def test_normal_hello_preflight_requires_history(self):
+        case = next(c for c in CASES if c.label == "hello")
+        fixtures = compare.case_projects(self.root, [case])
+        with (
+            patch.object(compare, "run", return_value=("hello\n", "", reading(1))),
+            self.assertRaisesRegex(ValueError, "expected the hello task to record"),
+        ):
+            compare.measure("mise", case, fixtures, preflight=True)
 
     def test_guard_and_dry_run_require_the_exact_side_effects(self):
         guard = Fixture(self.root / "guard", "skip-if")

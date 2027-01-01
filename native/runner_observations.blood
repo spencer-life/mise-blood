@@ -1,0 +1,55 @@
+namespace mbl.runner
+
+// The scheduler only reports facts about a job. Names, arguments, process
+// environments and command output are never copied into these observations.
+@derive(Copy)
+pub enum Outcome {
+    NotStarted,
+    Running,
+    Skipped,
+    Ok,
+    Failed,
+    Cancelled,
+}
+
+@derive(Copy)
+pub struct Observation {
+    pub started_at: std.time.Timestamp = std.time.Timestamp { ns: 0 },
+    pub duration_ms: u64 = 0,
+    pub status: Outcome = .NotStarted,
+    pub exit_code: Option<u8> = .None,
+    pub start_ns: u64 = 0,
+}
+
+priv fn observe_start(mut records: Vec<Observation>, id: u64, job: Job) needs { std.sys.Clock } {
+    if records.is_empty() || job.group { return }
+    if !job.skip && (job.commands.is_empty() || (job.condition && job.commands.len() == 1)) { return }
+    records[id] = Observation {
+        started_at: std.sys.Clock.wall(), start_ns: std.sys.Clock.now(), status: .Running,
+    }
+}
+
+priv fn observe_end(mut records: Vec<Observation>, id: u64, status: Outcome, code: Option<u8>) needs { std.sys.Clock } {
+    if records.is_empty() || !(records[id].status is .Running) { return }
+    records[id].duration_ms = (std.sys.Clock.now() - records[id].start_ns) / 1_000_000
+    records[id].status = status
+    records[id].exit_code = code
+}
+
+/// Collect only the jobs actually reached. A dry run has no observations.
+pub fn run_recorded(jobs: Vec<Job>, opts: Options) -> (u8, Vec<Observation>) needs {
+    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals,
+    std.os.EpollSys, std.os.Libc, std.sys.Clock,
+} {
+    let records: Vec<Observation> = if opts.dry_run { [] } else { Vec.filled(jobs.len(), Observation {}) }
+    let rc = run_graph(jobs, opts, mut records)
+    (rc, records)
+}
+
+pub fn run(jobs: Vec<Job>, opts: Options) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals,
+    std.os.EpollSys, std.os.Libc, std.sys.Clock,
+} {
+    let records: Vec<Observation> = []
+    run_graph(jobs, opts, mut records)
+}

@@ -14,6 +14,8 @@ pub struct Job {
     /// Step zero is a silent skip_if check. Only an ordinary exit can decide it.
     pub condition: bool = false,
     pub skip: bool = false,
+    /// A skipped dependency-only group has no runnable action to record.
+    pub group: bool = false,
     /// Absolute paths of defining configuration and file tasks, for freshness.
     pub definitions: Vec<str> = [],
     /// Human-readable labels, separate from the potentially sensitive argv.
@@ -189,7 +191,7 @@ priv fn elapsed(start: u64) -> str needs { std.sys.Clock } {
 
 priv fn execute(
     jobs: Vec<Job>, opts: Options, mut plan: Schedule, mut active: Vec<Active>,
-    watch: std.sys.SignalWatcher, fd: i32,
+    watch: std.sys.SignalWatcher, fd: i32, mut records: Vec<Observation>,
 ) -> u8 needs {
     std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals,
     std.os.EpollSys, std.os.Libc, std.sys.Clock,
@@ -218,13 +220,16 @@ priv fn execute(
             let id = slot.value
             let step = plan.step[id]
             let verbose = !(opts.quiet || opts.silent || jobs[id].quiet || jobs[id].silent)
+            if step == 0 { observe_start(mut records, id, jobs[id]) }
             if jobs[id].skip || jobs[id].commands.is_empty() {
                 if jobs[id].skip && verbose { std.sys.Stdio.eprintln("[${jobs[id].name}] skipping task") }
+                observe_end(mut records, id, .Skipped, .None)
                 finish(mut plan, id, false)
                 continue
             }
             if step == 0 && !opts.force && !plan.changed[id] && fresh(jobs[id], opts) {
                 if verbose { std.sys.Stdio.eprintln("[${jobs[id].name}] sources up-to-date, skipping") }
+                observe_end(mut records, id, .Skipped, .None)
                 finish(mut plan, id, false)
                 continue
             }
@@ -250,6 +255,7 @@ priv fn execute(
             let child = launch(jobs[id], step, opts, stdin) catch {
                 e => {
                     let rc = failure(jobs[id].name, e)
+                    observe_end(mut records, id, .Failed, .Some(rc))
                     if !opts.continue_on_error { return rc }
                     if code == 0 { code = rc }
                     finish(mut plan, id, true)
@@ -291,6 +297,7 @@ priv fn execute(
                     if !(opts.quiet || opts.silent || jobs[id].quiet || jobs[id].silent) {
                         std.sys.Stdio.eprintln("[${jobs[id].name}] skip_if condition met, skipping")
                     }
+                    observe_end(mut records, id, .Skipped, .None)
                     finish(mut plan, id, false)
                 } else if jobs[id].commands.len() > 1 {
                     plan.step[id] += 1
@@ -302,6 +309,7 @@ priv fn execute(
             std.sys.Stdio.eprintln("[${jobs[id].name}] ERROR skip_if failed")
         }
         if rc != 0 {
+            observe_end(mut records, id, .Failed, .Some(rc))
             std.sys.Stdio.eprintln("[${jobs[id].name}] ERROR task failed")
             if !opts.continue_on_error { return rc }
             if code == 0 { code = rc }
@@ -310,6 +318,7 @@ priv fn execute(
         if rc == 0 && plan.step[id] < jobs[id].commands.len() {
             plan.ready.push(std.Reverse.new(id))
         } else {
+            if rc == 0 { observe_end(mut records, id, .Ok, .Some(0)) }
             if opts.timings && rc == 0 {
                 std.sys.Stdio.eprintln("[${jobs[id].name}] Finished in ${elapsed(starts[id])}")
             }
@@ -321,7 +330,7 @@ priv fn execute(
 
 /// Run each task at most once, its commands in order. Never leave children
 /// behind when a different task fails or cannot be started.
-pub fn run(jobs: Vec<Job>, opts: Options) -> u8 needs {
+priv fn run_graph(jobs: Vec<Job>, opts: Options, mut records: Vec<Observation>) -> u8 needs {
     std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals,
     std.os.EpollSys, std.os.Libc, std.sys.Clock,
 } {
@@ -346,7 +355,12 @@ pub fn run(jobs: Vec<Job>, opts: Options) -> u8 needs {
     let watch = std.sys.Signals.open(signals) catch { e => { return failure("signals", e) } }
     let active = Vec.new_linear<Active>()
     let start = if opts.timings { std.sys.Clock.now() } else { 0 }
-    let rc = execute(jobs, opts, mut plan, mut active, watch, fd)
+    let rc = execute(jobs, opts, mut plan, mut active, watch, fd, mut records)
+    // Any task still between its first and last step is being stopped.
+    // Deferred work that never started remains absent from history.
+    if rc != 0 {
+        for id in 0..records.len() { observe_end(mut records, id, .Cancelled, .None) }
+    }
     for task in move active {
         let Active { child, .. } = move task
         std.sys.IoChild.abort(move child)
