@@ -1,0 +1,93 @@
+namespace mbl
+
+priv fn bootstrap_inspect(mut file: BootstrapFile)
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let path = file.resource.id.name
+    let parent = std.path.parent(path) ?? fail std.os.Errno { code: std.os.EINVAL }
+    let name = std.path.file_name(path) ?? fail std.os.Errno { code: std.os.EINVAL }
+    let dir = store_directory(parent, false)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let meta = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    let info = std.sys.stat_meta(meta)
+    let kind = if info.kind is .Dir { "directory" } else if info.kind is .File { "file" }
+        else { fail std.os.Errno { code: std.os.EINVAL } }
+    let uid = std.sys.stat_uid(meta)
+    let gid = std.sys.stat_gid(meta)
+    let mode = (std.sys.stat_mode(meta) & 0o7777u16).to_u64()
+    file.resource.current = "$kind mode ${bootstrap_octal(mode)} uid $uid gid $gid"
+    if kind != file.resource.id.kind { fail std.os.Errno { code: std.os.EINVAL } }
+    if file.resource.desired == "absent" {
+        file.resource.action = "remove"
+        return
+    }
+    if kind == "file" {
+        file.previous = generated_existing(dir, name)?
+        if file.previous.is_none() { fail std.os.Errno { code: std.os.EAGAIN } }
+    }
+    if mode != file.mode || (!file.owner.is_empty() && file.owner != "$uid") ||
+        (!file.group.is_empty() && file.group != "$gid") ||
+        (file.previous is .Some(body) && body != file.body) {
+        file.resource.action = "update"
+    }
+}
+
+priv fn bootstrap_files(p: Project) -> Vec<BootstrapFile>
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let files = bootstrap_declarations(p)?
+    let total: u64 = 0
+    for i in 0..files.len() {
+        let file = files[i].clone()
+        bootstrap_inspect(mut file) catch {
+            std.os.Errno { code } if code == std.os.ENOENT => {
+                if file.resource.desired != "absent" { file.resource.action = "create" }
+            }
+            std.os.Errno { .. } => {
+                file.resource.current = "unknown"
+                file.resource.action = "unknown"
+            }
+        }
+        if file.previous is .Some(body) { total += body.len() }
+        if total > 32 * 1024 * 1024 { fail invalid("bootstrap file inputs too large") }
+        files[i] = file
+    }
+    files
+}
+
+priv fn bootstrap_files_preview(files: Vec<BootstrapFile>) -> str {
+    let result = ""
+    for file in files {
+        let id = file.resource.id
+        match file.resource.action {
+            "noop" => {}
+            "remove" => result.push("would remove ${id.kind} ${id.name}\n")
+            "unknown" => result.push("unknown ${id.kind} ${id.name}\n")
+            _ if id.kind == "directory" => result.push("would create directory ${id.name}\n")
+            _ => result.push("would write file ${id.name}\n")
+        }
+    }
+    result
+}
+
+priv fn bootstrap_action(action: str) -> str {
+    if action == "noop" { "unchanged" } else { action.clone() }
+}
+
+priv fn bootstrap_resource_row(item: BootstrapResource, phase: bool) -> Vec<str> {
+    let row = [bootstrap_action(item.action), "${item.id.kind}:${item.id.name}"]
+    if phase { row.push(item.phase.clone()) }
+    row.push(item.current.clone())
+    row.push(item.desired.clone())
+    row.push(std.text.escape_term_hazards(item.origin.config))
+    row
+}
+
+priv fn bootstrap_files_status(files: Vec<BootstrapFile>, request: BootstrapRequest) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if request.json {
+        let items = files.map { file => file.resource.clone() }
+        output("${std.json.encode(items)}\n")?
+    } else if !request.quiet {
+        output(bootstrap_table(files.map { file => bootstrap_resource_row(file.resource, false) }))?
+    }
+    if request.missing && (files.any { file => file.resource.action != "noop" }) { 1 } else { 0 }
+}

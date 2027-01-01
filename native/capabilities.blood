@@ -30,6 +30,7 @@ priv fn example(syntax: str, effects: Vec<str> = []) -> Invocation {
 priv fn command_name(word: str) -> str {
     match word {
         "backend" | "backend-list" | "b" => "backends"
+        "bs" => "bootstrap"
         "cfg" | "toml" => "config"
         "complete" | "completions" => "completion"
         "dr" => "doctor"
@@ -74,6 +75,9 @@ priv fn capabilities(command: str = "") -> Capabilities {
             example("capabilities COMMAND --json"),
             example("dirs --json"),
             example("status --json"),
+            example("bootstrap plan --json"),
+            example("bootstrap files status --json"),
+            example("bootstrap files apply --dry-run"),
             example("doctor --json"),
             example("trust --show --json"),
             example("trust --show"),

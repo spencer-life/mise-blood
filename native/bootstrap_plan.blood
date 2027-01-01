@@ -1,0 +1,115 @@
+namespace mbl
+
+@derive(std.Json, Copy)
+priv struct BootstrapSummary {
+    create: u64 = 0,
+    update: u64 = 0,
+    remove: u64 = 0,
+    unchanged: u64 = 0,
+    run: u64 = 0,
+    unknown: u64 = 0,
+}
+
+@derive(std.Json)
+priv struct BootstrapPlan {
+    resources: Vec<BootstrapResource> = [],
+    summary: BootstrapSummary = BootstrapSummary {},
+}
+
+priv fn bootstrap_count(mut summary: BootstrapSummary, action: str) {
+    match action {
+        "create" => summary.create += 1
+        "update" => summary.update += 1
+        "remove" => summary.remove += 1
+        "noop" => summary.unchanged += 1
+        "run" => summary.run += 1
+        _ => summary.unknown += 1
+    }
+}
+
+priv fn bootstrap_file_dependencies(mut items: Vec<BootstrapResource>) fails { Problem } {
+    let indices: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let first: Vec<BootstrapId> = []
+    for i in 0..items.len() {
+        indices.insert(items[i].id.name.clone(), i)
+        if items[i].phase == "pre-packages" { first.push(items[i].id.clone()) }
+    }
+    if first.len() * (items.len() - first.len()) > 4096 { fail invalid("too many bootstrap ordering constraints") }
+    for i in 0..items.len() {
+        if items[i].phase == "post-packages" { items[i].order_after = first.clone() }
+        let parent = std.path.parent(items[i].id.name) ?? continue
+        while parent != "/" {
+            if indices.get_cloned(parent) is .Some(index) {
+                if items[index].id.kind != "directory" { fail invalid("bootstrap parent is a file") }
+                if items[index].desired == "absent" {
+                    if items[i].desired != "absent" { fail invalid("present file has an absent parent directory") }
+                    let child = items[i].id.clone()
+                    items[index].depends_on.push(child)
+                } else {
+                    let id = items[index].id.clone()
+                    items[i].depends_on.push(id)
+                }
+                break
+            }
+            parent = std.path.parent(parent) ?? break
+        }
+    }
+}
+
+priv fn bootstrap_plan(files: Vec<BootstrapFile>) -> BootstrapPlan fails { Problem } {
+    let plan = BootstrapPlan {}
+    let pending = files.map { file => file.resource.clone() }
+    bootstrap_file_dependencies(mut pending)?
+    let ready: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    while !pending.is_empty() {
+        let unresolved: Vec<BootstrapResource> = []
+        let start = plan.resources.len()
+        for entry in pending {
+            if (entry.depends_on.any { item => !ready.contains(item.name) }) ||
+                (entry.order_after.any { item => !ready.contains(item.name) }) {
+                unresolved.push(entry.clone())
+            } else {
+                bootstrap_count(mut plan.summary, entry.action)
+                plan.resources.push(entry.clone())
+            }
+        }
+        if plan.resources.len() == start { fail invalid("cycle in bootstrap file ordering") }
+        for i in start..plan.resources.len() { ready.insert(plan.resources[i].id.name.clone(), true) }
+        pending = unresolved
+    }
+    plan
+}
+
+priv fn bootstrap_plan_output(plan: BootstrapPlan, request: BootstrapRequest) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let s = plan.summary
+    if request.json { output("${std.json.encode(plan)}\n")? }
+    else if !request.quiet {
+        output(bootstrap_table(plan.resources.map { item => bootstrap_resource_row(item, true) }))?
+        output("Plan: ${s.create} create, ${s.update} update, ${s.unchanged} unchanged, ${s.remove} remove, ${s.run} run, ${s.unknown} unknown\n")?
+    }
+    if request.detailed {
+        if s.unknown > 0 { return 1 }
+        if s.create + s.update + s.remove > 0 { return 2 }
+    }
+    0
+}
+
+test "bootstrap file modes and dependency ordering" {
+    assert bootstrap_mode("600")? == 0o600
+    assert bootstrap_octal(bootstrap_mode("0755")?) == "0755"
+    assert (try bootstrap_mode("7777")).is_err()
+    assert (try bootstrap_mode("0800")).is_err()
+    let declarations: Vec<BootstrapFile> = []
+    for (kind, path) in [("file", "/home/work/one"), ("directory", "/home/work"), ("file", "/home/two")] {
+        let id = BootstrapId { kind: kind.clone(), name: path.clone() }
+        let origin = BootstrapOrigin { config: "/proj/mise.toml", config_root: "/proj" }
+        let resource = BootstrapResource { id, origin, action: "create", desired: "present" }
+        declarations.push(BootstrapFile { resource })
+    }
+    let plan = bootstrap_plan(declarations)?
+    assert plan.summary.create == 3
+    assert plan.resources[0].id.name == "/home/work"
+    assert plan.resources[1].id.name == "/home/two"
+    assert plan.resources[2].depends_on[0].name == "/home/work"
+}

@@ -76,6 +76,7 @@ priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 nee
     if cli.verb == "trust" || cli.verb == "untrust" { return grant_command(cli)? }
     if cli.verb == "completion" || cli.verb == "complete" || cli.verb == "completions" { return completion_script(cli)? }
     if cli.verb == "generate" || cli.verb == "gen" || cli.verb == "g" { return generate_command(cli)? }
+    if cli.verb == "bootstrap" || cli.verb == "bs" { return bootstrap_command(cli)? }
     if cli.verb == "deactivate" {
         if cli.rest.is_empty() { return mbl.shell.deactivation(mbl.shell.inferred())? }
         return mbl.shell.run(args_for(cli))?

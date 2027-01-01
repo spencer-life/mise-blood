@@ -410,6 +410,13 @@ Call hook-env to print one refresh, then evaluate its output.
 """
         "deactivate" => "deactivate [bash|fish|zsh]\nPrint shell commands to restore the prior environment.\n"
         "hook-env" => "hook-env --shell bash|fish|zsh [--status] [--quiet]\nPrint one environment refresh for the active shell.\n"
+        "bootstrap" | "bs" => """
+bootstrap plan [--json] [--detailed-exitcode] [--unprivileged]
+bootstrap files status [--json] [--missing]
+bootstrap files apply --dry-run
+Inspect trusted file and directory declarations without invoking hooks or sudo.
+Plan exits 2 for changes and 1 for unknown state with --detailed-exitcode.
+"""
         "generate" | "gen" | "g" => """
 generate config [PATH | --global] [--dry-run] [--force] [--tool-versions FILE]
 generate task-docs [--style simple|detailed] [-o FILE [--inject]]
