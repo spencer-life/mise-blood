@@ -23,7 +23,8 @@ priv fn generated_existing(dir: std.os.DirFd, name: str) -> Option<str>
     .Some(bytes.into_str() ?? fail std.os.Errno { code: std.os.EINVAL })
 }
 
-priv fn generated_publish(dir: std.os.DirFd, name: str, file: GeneratedFile, previous: Option<str>)
+priv fn generated_publish(dir: std.os.DirFd, name: str, file: GeneratedFile, previous: Option<str>,
+    requested_mode: Option<u32> = .None)
     needs { std.sys.Fs, std.os.Libc, std.sys.Clock, mbl.tools.Publish } fails { std.os.Errno } {
     let temp = ".miseblood-${std.os.current_pid()}.${std.sys.Clock.now()}.tmp"
     let fd = dir.open_at_bytes(temp, std.sys.open_flags(.CreateNew) | std.os.o_nofollow(), 0o600)?
@@ -31,7 +32,7 @@ priv fn generated_publish(dir: std.os.DirFd, name: str, file: GeneratedFile, pre
     {
         errdefer std.os.close_quiet(move fd)
         std.os.write_all(fd, file.body)?
-        let mode = if file.expected.is_some() {
+        let mode = if requested_mode is .Some(override_mode) { override_mode } else if file.expected.is_some() {
             let info = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
             (std.sys.stat_mode(info) & 0o777u16).to_u32()
         } else if file.executable { 0o700 } else { 0o600 }

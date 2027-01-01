@@ -13,7 +13,9 @@ priv fn bootstrap_inspect(mut file: BootstrapFile)
         else { fail std.os.Errno { code: std.os.EINVAL } }
     let uid = std.sys.stat_uid(meta)
     let gid = std.sys.stat_gid(meta)
-    let mode = (std.sys.stat_mode(meta) & 0o7777u16).to_u64()
+    file.before_mode = std.sys.stat_mode(meta) & 0o7777u16
+    file.owned = std.os.current_euid() == .Some(uid) && std.os.current_egid() == .Some(gid)
+    let mode = file.before_mode.to_u64()
     file.resource.current = "$kind mode ${bootstrap_octal(mode)} uid $uid gid $gid"
     if kind != file.resource.id.kind { fail std.os.Errno { code: std.os.EINVAL } }
     if file.resource.desired == "absent" {

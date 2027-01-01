@@ -131,6 +131,60 @@ skip = true
         self.compare("plan", "-J", "--detailed-exitcode", "--unprivileged")
         self.compare("files", "status", "-J", "--missing")
 
+    def test_file_apply_requires_explicit_approval_and_is_idempotent(self):
+        assets = self.home / "assets"
+        self.bootstrap("files", "apply", code=1, MISE_YES="1")
+        self.assertFalse(assets.exists())
+        self.bootstrap("files", "apply", "--yes")
+        self.assertEqual(assets.stat().st_mode & 0o777, 0o700)
+        color = assets / "color"
+        self.assertEqual(color.read_text(), "private-value")
+        self.assertEqual(color.stat().st_mode & 0o777, 0o600)
+        note = self.project / "my note"
+        self.assertEqual(note.read_text(), "apples")
+        self.assertEqual(note.stat().st_mode & 0o777, 0o644)
+        self.compare("files", "status", "--missing", "--json")
+        before = color.stat()
+        self.assertEqual(self.bootstrap("--only=files", "-y", alias=True).stdout, "")
+        self.assertEqual(color.stat(), before)
+        color.write_text("drifted")
+        assets.chmod(0o750)
+        self.bootstrap("files", "apply", "-y")
+        self.assertEqual(color.read_text(), "private-value")
+        self.assertEqual(assets.stat().st_mode & 0o777, 0o700)
+        self.compare("plan", "--json", "--detailed-exitcode", "--unprivileged")
+
+    def test_apply_checks_every_target_before_writing_the_first_file(self):
+        config = self.config.read_text()
+        trap = self.home / "other"
+        trap.write_text("unchanged")
+        linked = self.home / "linked"
+        linked.symlink_to(trap)
+        hardlink = self.home / "hardlink"
+        hardlink.hardlink_to(trap)
+        for target in [
+            'files."~/linked".content="x"',
+            'files."~/hardlink".content="x"',
+            'files."~/.bashrc".content="x"',
+            'files."~/.config/autostart/example".content="x"',
+            'files."~/unsafe"={content="x",mode="0666"}',
+            'files."~/unsafe"={content="x",owner="another-user"}',
+            f'files."{self.root}/elsewhere".content="x"',
+            f'files."{self.config}".content="x"',
+        ]:
+            with self.subTest(target=target):
+                self.config.write_text(config + f"\n[bootstrap]\n{target}\n")
+                self.bootstrap("files", "apply", "--yes", code=1)
+                self.assertFalse((self.home / "assets").exists())
+                self.assertFalse((self.project / "my note").exists())
+                self.assertEqual(trap.read_text(), "unchanged")
+        self.config.write_text(config)
+        gone = self.project / "gone"
+        gone.write_text("do not remove")
+        self.bootstrap("files", "apply", "--yes", code=1)
+        self.assertEqual(gone.read_text(), "do not remove")
+        self.assertFalse((self.home / "assets").exists())
+
     def test_untrusted_sources_unknown_links_and_unsupported_operations(self):
         self.bootstrap("plan", "-J", MISE_TRUSTED_CONFIG_PATHS="", code=1)
         trap = self.home / "trap"

@@ -413,8 +413,9 @@ Call hook-env to print one refresh, then evaluate its output.
         "bootstrap" | "bs" => """
 bootstrap plan [--json] [--detailed-exitcode] [--unprivileged]
 bootstrap files status [--json] [--missing]
-bootstrap files apply --dry-run
+bootstrap files apply [--dry-run | --yes]
 Inspect trusted file and directory declarations without invoking hooks or sudo.
+Review --dry-run before --yes. Writes require safe, user-owned destinations.
 Plan exits 2 for changes and 1 for unknown state with --detailed-exitcode.
 """
         "generate" | "gen" | "g" => """

@@ -40,3 +40,22 @@ report. Inspection always runs without elevated privileges. A link,
 unsafe parent, unreadable file or unsupported file type yields unknown
 state. No planned action invokes a package manager, shell, hook or sudo.
 Unsupported bootstrap sections fail explicitly.
+
+## Applying user files
+
+After reviewing the dry run, `miseblood bootstrap files apply --yes` or
+`miseblood bootstrap --only files --yes` creates missing files and directories
+and updates drifted contents and permissions. Repeating a matching apply
+leaves file identities and timestamps intact. The command requires the
+explicit flag even if `MISE_YES` is set.
+
+Targets must belong to the current user and be under their home or the
+project that declared the resource. Generic file resources cannot overwrite
+startup files, tool stores, configuration inputs or hidden home configuration
+outside the project. No operation changes ownership or grants group or public
+write access. Existing targets declared absent are reported for manual review.
+
+The writer checks every target first, then publishes individual files
+atomically in dependency order. It checks each preimage again under a
+directory lock. A failure midway through a batch can leave earlier changes in
+place. Keep a copy of any local edits you want to restore before applying.

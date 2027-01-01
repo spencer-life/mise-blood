@@ -36,6 +36,8 @@ priv struct BootstrapFile {
     group: str = "",
     body: str = "",
     previous: Option<str> = .None,
+    before_mode: u16 = 0,
+    owned: bool = false,
 }
 
 priv fn bootstrap_origin(layer: Layer) -> BootstrapOrigin {

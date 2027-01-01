@@ -104,7 +104,8 @@ priv fn bootstrap_table(rows: Vec<Vec<str>>) -> str {
     output
 }
 
-priv fn bootstrap_command(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Stdio }
+priv fn bootstrap_command(cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Clock, mbl.tools.Publish }
     fails { Problem, std.sys.IoError } {
     let request = bootstrap_options(cli)?
     let p = bootstrap_project(cli)?
@@ -124,8 +125,7 @@ priv fn bootstrap_command(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.o
     if bootstrap_wants(request, "files") && (request.part == "files" || request.only.len() == 1) {
         let files = bootstrap_files(p)?
         if request.action == "status" { return bootstrap_files_status(files, request)? }
-        if !request.preview { fail invalid("preview with bootstrap files apply --dry-run") }
-        if !request.quiet { output(bootstrap_files_preview(files))? }
+        bootstrap_apply_files(p, files, request)?
         return 0
     }
     fail unsupported("bootstrap operation")

@@ -56,7 +56,7 @@ priv fn completion_flags(verb: str, sub: str) -> str {
             _ => "-c --core --user -a --all -u --urls --refs -o --outdated"
         }
         "trust" => "--show --json --untrust"
-        "bootstrap" | "bs" => "--json -J --missing --dry-run -n --detailed-exitcode --unprivileged --only --skip"
+        "bootstrap" | "bs" => "--json -J --missing --dry-run -n --yes -y --detailed-exitcode --unprivileged --only --skip"
         "activate" => "--shims --no-hook-env --status --quiet -q --shell -s"
         "sbom" => "--monorepo --no-global --json -J"
         "lock" => "--check --sidecars --json --platform -p --dry-run -n --bump --upgrade --minimum-release-age --before --offline --local --global -g"
@@ -175,6 +175,9 @@ priv fn completion_context(mut cli: Cli, prefix: str) -> Suggestions {
         let shells = if cli.verb == "env" { "bash fish sh zsh" } else { "bash fish zsh" }
         if last == "-s" || last == "--shell" { return Suggestions { words: shells } }
         if prefix.starts_with("--shell=") { return attached_completions("--shell=", shells) }
+    }
+    if (cli.verb == "bootstrap" || cli.verb == "bs") && last == "files" && !flag {
+        return Suggestions { words: "status apply" }
     }
     if cli.verb == "hook-env" && prefix.starts_with("--reason=") {
         return attached_completions("--reason=", "precmd chpwd")
