@@ -64,6 +64,15 @@ class NativeTasks(unittest.TestCase):
             self.assertEqual(before, after, args)
         return after
 
+    def test_nested_task_runs_the_same_binary_without_path_lookup(self):
+        self.config.write_text(
+            """[tasks]
+who = 'printf "%s\\n" "$MISEBLOOD_EXE"; "$MISEBLOOD_EXE" --version'
+"""
+        )
+        output = self.call("run", "-q", "who", MISEBLOOD_EXE="/foreign").stdout
+        self.assertEqual(output, str(self.blood) + "\n" + self.call("--version").stdout)
+
     def test_inherited_grants_are_hidden_from_tasks_but_not_explicit_exec(self):
         shell = (
             'printf "%s" "${COVERED-none}|${__MISE_FISH_SECRET_1-none}|'

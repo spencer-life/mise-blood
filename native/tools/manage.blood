@@ -25,7 +25,7 @@ priv fn local_spec(item: toml.Value) -> bool {
     false
 }
 
-pub fn install_selection(c: Catalog, specs: Vec<str>) -> Vec<Version>
+pub fn install_selection(c: Catalog, specs: Vec<str>, explicit_owner: str = "") -> Vec<Version>
     needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
     if !std.os.linux() || c.identity || c.management_unsupported || !c.unsupported.is_empty() ||
         (std.sys.Env.var_non_empty("MISE_INSTALL_LAYOUT") ?? "legacy") != "legacy" {
@@ -52,7 +52,7 @@ pub fn install_selection(c: Catalog, specs: Vec<str>) -> Vec<Version>
             if req.versions.is_empty() { fail std.sys.io(.Invalid, "tool excluded on this platform") }
             requested.requests.insert(name.clone(), req)
         }
-        if !set_request(mut requested, spec) { fail std.sys.io(.Invalid, "invalid tool request") }
+        if !set_request(mut requested, spec, explicit_owner) { fail std.sys.io(.Invalid, "invalid tool request") }
         let r = resolve(requested)?
         if !r.unsupported.is_empty() { fail std.sys.io(.Invalid, "unsupported install request") }
         let before = selected.len()

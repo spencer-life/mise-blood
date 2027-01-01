@@ -98,6 +98,28 @@ class Install(unittest.TestCase):
     def install(self, status=0):
         return self.invoke("install", "--locked", "--archive", "release", status=status)
 
+    def test_task_only_release_needs_exact_lock_spec_and_local_trust(self):
+        self.release(tar([(NODE, PROGRAM)]))
+        self.config.write_text(
+            '[tasks.check]\ntools = { node = "1.2.3" }\nrun = "node ready"\n'
+        )
+        self.lock.write_text(
+            self.lock.read_text().replace(
+                'specifiers = ["1"]', 'specifiers = ["1.2.3"]'
+            )
+        )
+        args = ("install", "--locked", "--archive", "release")
+        self.invoke(*args, "node@1.2.4", status=1)
+        self.invoke(*args, "node@1", status=1)
+        self.invoke(*args, "node", status=1)
+        self.invoke("-C", "..", *args, "node@1.2.3", status=1)
+        trust = self.f.env.pop("MISE_TRUSTED_CONFIG_PATHS")
+        self.invoke(*args, "node@1.2.3", status=1)
+        self.f.env["MISE_TRUSTED_CONFIG_PATHS"] = trust
+        self.assertFalse(self.version.exists())
+        self.invoke(*args, "node@1.2.3")
+        self.assertEqual(self.invoke("run", "-q", "check").stdout, "tool:ready\n")
+
     def test_machine_plan_requires_preview_and_skips_the_payload(self):
         self.release(tar([(NODE, PROGRAM)]))
         # Passing an archive here would perform a real install without the guard.

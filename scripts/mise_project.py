@@ -14,13 +14,13 @@ from contextlib import ExitStack
 from pathlib import Path
 
 
-def _project_config(root: Path, text: str) -> None:
+def _project_config(root: Path, namespace: str, text: str) -> None:
     """Publish a complete config without following checkout-local links."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     with ExitStack() as handles:
         directory = os.open(root, flags)
         handles.callback(os.close, directory)
-        for name in (".repo-state", "mise", "config"):
+        for name in (".repo-state", namespace, "config"):
             try:
                 os.mkdir(name, 0o700, dir_fd=directory)
             except FileExistsError:
@@ -53,8 +53,11 @@ def _project_config(root: Path, text: str) -> None:
             raise
 
 
-def environment(root: Path, inherited: dict[str, str]) -> dict[str, str]:
-    state = root / ".repo-state/mise"
+def environment(
+    root: Path, inherited: dict[str, str], *, blood: bool = False
+) -> dict[str, str]:
+    namespace = "miseblood" if blood else "mise"
+    state = root / ".repo-state" / namespace
     config = state / "config"
     original = Path(
         inherited.get(
@@ -68,12 +71,14 @@ def environment(root: Path, inherited: dict[str, str]) -> dict[str, str]:
     temporary = config / "config.toml"
     _project_config(
         root,
+        namespace,
         "[task_config]\nincludes = []\n[settings]\ntask.disable_paths = ["
         + json.dumps(str(original / "tasks"))
         + "]\n",
     )
     env = dict(inherited)
     for name in (
+        "MISEBLOOD_EXE",
         "MISE_CONFIG_FILE",
         "MISE_ENV",
         "MISE_PROFILE",
@@ -102,8 +107,7 @@ def environment(root: Path, inherited: dict[str, str]) -> dict[str, str]:
     }.items():
         env[name] = str(path)
     env["MISE_TRUSTED_CONFIG_PATHS"] = str(root) + os.pathsep + str(config)
-    # Both clients operate on this one reviewed fixture. Keep ambient
-    # user stores, profiles and trust lists outside the task graph.
+    # Isolate each runner and its child processes from ambient settings.
     for name in (
         "USE_MISE_DIRS",
         "CONFIG_FILE",
@@ -126,6 +130,10 @@ def environment(root: Path, inherited: dict[str, str]) -> dict[str, str]:
         "TRUSTED_CONFIG_PATHS",
     ):
         env[f"MISEBLOOD_{name}"] = env[f"MISE_{name}"]
+    if blood:
+        # Native installs and shims must derive from the controlled data root.
+        env.pop("MISEBLOOD_INSTALLS_DIR")
+        env.pop("MISEBLOOD_SHIMS_DIR")
     return env
 
 
@@ -155,7 +163,7 @@ def main() -> int:
     return subprocess.run(
         project_command(root, sys.argv[1:]),
         cwd=root,
-        env=environment(root, dict(os.environ)),
+        env=environment(root, dict(os.environ), blood=sys.argv[1:2] == ["--blood"]),
         check=False,
     ).returncode
 

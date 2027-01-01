@@ -14,8 +14,8 @@ uv = "0.14.0"
 [tasks.setup]
 description = "Install repository tools and validate task configuration"
 run = [
-  "mise install --locked",
-  "mise tasks validate",
+  '"${MISEBLOOD_EXE:-mise}" install --locked',
+  '"${MISEBLOOD_EXE:-mise}" tasks validate',
   "python scripts/check.py",
 ]
 
@@ -43,7 +43,7 @@ run = [
   "ruff check scripts tests bench integration",
   "rumdl check .",
   "python scripts/check.py",
-  "mise tasks validate",
+  '"${MISEBLOOD_EXE:-mise}" tasks validate',
 ]
 
 [tasks.test]

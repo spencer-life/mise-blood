@@ -379,11 +379,23 @@ repository's config first, then use `python3 scripts/mise_project.py config ls`
 and `python3 scripts/mise_project.py tasks ls` to inspect the isolated graph.
 Run `python3 scripts/mise_project.py run setup`, `run ci`, or `run security` through
 the same wrapper. After building the native CLI, put `--blood` first to select it.
-For example, `python3 scripts/mise_project.py --blood run format:check` runs
-that task with `build/miseblood`. The wrapper never aliases `mise` or retries
-with another runner. It sets process-scoped config/trust and ignored `.repo-state`
-data/cache/state paths, excludes machine-global tools and file tasks, and preserves
-inherited proxy and credential handling. It drops inherited `MISE_CONFIG_FILE`,
+The two runners use separate stores inside `.repo-state/mise` and
+`.repo-state/miseblood`. To prepare a new native store, install the project
+tools before running tasks. The last two commands also prepare and run the
+security checks, which have their own task-level requirements.
+
+```sh
+python3 scripts/mise_project.py --blood install --locked
+python3 scripts/mise_project.py --blood run setup
+python3 scripts/mise_project.py --blood install --locked \
+  aqua:gitleaks/gitleaks@8.30.1 aqua:rhysd/actionlint@1.7.12 aqua:zizmorcore/zizmor@1.34.0
+python3 scripts/mise_project.py --blood run security
+```
+
+The wrapper never aliases `mise` or retries with another runner. Nested CLI
+calls in setup and lint use the same runner. The wrapper sets process-scoped
+config/trust and isolated data/cache/state paths, excludes machine-global
+tools and file tasks, and preserves inherited proxy and credential handling. It drops inherited `MISE_CONFIG_FILE`,
 `MISE_ENV`, and filename overrides, substitutes empty global/system config, and
 limits parent discovery to the project root. Explicit CLI environment selection
 and project-local config remain available; inspect the loaded graph before

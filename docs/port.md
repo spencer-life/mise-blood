@@ -203,6 +203,9 @@ Shell tool selections use `MISEBLOOD_TOOL_NODE` and similar names.
 prompt integration per shell because both can change PATH. Project-level
 controls such as `MISE_ENV`, `MISE_OFFLINE` and `MISE_TASK_SKIP` still apply.
 The name `MISEBLOOD_CEILING_PATHS` takes priority over `MISE_CEILING_PATHS`.
+Tasks receive `MISEBLOOD_EXE`, the absolute path of the running CLI. In a
+shell task use `"$MISEBLOOD_EXE" tasks validate` to call the same binary
+even if it is outside PATH.
 
 ## Configuration and environment
 
@@ -457,6 +460,11 @@ Use `install node@26`, `install go@1.26`, `install python@3.14.11`,
 version feed and its configured release-age cutoff. An exact version skips
 this lookup. A lock entry with an incompatible version or missing checksum
 blocks the direct download. `--locked` never chooses a new release.
+
+To preinstall a tool that only a task declares, run `install --locked TOOL@VERSION`
+in the directory containing the trusted `mise.toml` and its `mise.lock`. Use
+the same specifier as the lock entry. A named tool already declared in
+`[tools]` keeps its own config and lockfile, including an inherited declaration.
 
 - For Node, the CLI downloads the project’s [active public keyring](https://github.com/nodejs/release-keys/tree/aa9c60e03ede6da1e133786ee621a6083b3a5e71/gpg-only-active-keys).
   It verifies the pinned SHA-256 of the keyring, uses `/usr/bin/gpgv` to verify

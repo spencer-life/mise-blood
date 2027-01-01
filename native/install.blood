@@ -105,7 +105,16 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
     let catalog = c.clone()
     catalog.require_lock = opts.locked
     catalog.installing = true
-    let versions = mbl.tools.install_selection(catalog, opts.specs)?
+    // A task-only tool has no [tools] entry. Bind an explicit locked
+    // request to a reviewed project file in this directory only.
+    let owner = ""
+    if opts.locked && !opts.specs.is_empty() {
+        let local = std.path.join(p.cwd, "mise.toml")
+        for layer in p.files {
+            if !layer.global && layer.source == local { owner = local.clone() }
+        }
+    }
+    let versions = mbl.tools.install_selection(catalog, opts.specs, owner)?
     if opts.json { return show_install_plan(versions, opts.status)? }
     let missing: Vec<mbl.tools.Version> = []
     for v in versions {

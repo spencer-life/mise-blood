@@ -238,11 +238,14 @@ shell timings, separate controls or individual workloads.
 
 ## Development
 
-After setup, use the isolated project wrapper to run the same tasks with
-either CLI. Put `--blood` first to select the local build. The wrapper
-uses regular mise by default and never substitutes one runner for the other.
+The project wrapper uses regular mise by default. Put `--blood` first to
+select the local build. Each runner has a separate tool store. After
+building, install the project tools once for miseblood. The full test suite
+also requires regular mise to check compatibility.
 
 ```sh
+python3 scripts/mise_project.py --blood install --locked
+python3 scripts/mise_project.py --blood run setup
 python3 scripts/mise_project.py --blood tasks --name-only
 python3 scripts/mise_project.py --blood run --timings format:check ::: lint
 python3 scripts/mise_project.py --blood run ci

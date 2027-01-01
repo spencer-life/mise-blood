@@ -162,6 +162,41 @@ class MiseProjectTests(unittest.TestCase):
             self.assertEqual(env["HTTPS_PROXY"], inherited["HTTPS_PROXY"])
             self.assertEqual(env["MISE_GITHUB_TOKEN"], inherited["MISE_GITHUB_TOKEN"])
 
+    def test_native_setup_has_a_private_root_with_derived_store_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = environment(
+                root,
+                {
+                    "MISEBLOOD_EXE": "/outside",
+                    "MISEBLOOD_DATA_DIR": "/outside",
+                    "MISEBLOOD_SHIMS_DIR": "/outside",
+                    "MISEBLOOD_INSTALLS_DIR": "/outside",
+                    "MISEBLOOD_USE_MISE_DIRS": "1",
+                },
+                blood=True,
+            )
+            state = root / ".repo-state/miseblood"
+            self.assertTrue((state / "config/config.toml").is_file())
+            self.assertFalse((root / ".repo-state/mise").exists())
+            self.assertEqual(Path(env["MISEBLOOD_DATA_DIR"]), state / "data")
+            for suffix in ("INSTALLS_DIR", "SHIMS_DIR", "EXE", "USE_MISE_DIRS"):
+                self.assertNotIn("MISEBLOOD_" + suffix, env)
+            self.assertNotIn("MISEBLOOD_EXE", environment(root, env))
+
+    def test_native_runner_refuses_a_linked_state_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".repo-state").mkdir()
+            target = root / "unrelated"
+            target.mkdir()
+            (root / ".repo-state/miseblood").symlink_to(
+                target, target_is_directory=True
+            )
+            with self.assertRaises(OSError):
+                environment(root, {}, blood=True)
+            self.assertEqual(list(target.iterdir()), [])
+
     def test_base_setup_supplies_uv_before_locked_pyflakes_tasks(self):
         root = Path(__file__).resolve().parents[1]
         config = tomllib.loads((root / "mise.toml").read_text())
@@ -171,7 +206,10 @@ class MiseProjectTests(unittest.TestCase):
         self.assertEqual(config["tools"]["uv"], lock["tools"]["uv"][0]["version"])
         self.assertIn("uv", lock["tools"]["pipx:pyflakes"][0])
         self.assertTrue(config["tool_config"]["locked"])
-        self.assertIn("mise install --locked", config["tasks"]["setup"]["run"])
+        runner = '"${MISEBLOOD_EXE:-mise}"'
+        self.assertIn(f"{runner} install --locked", config["tasks"]["setup"]["run"])
+        for task in ("setup", "lint"):
+            self.assertIn(f"{runner} tasks validate", config["tasks"][task]["run"])
 
     def test_loaded_graph_ignores_inherited_file_and_environment_selection(self):
         import os

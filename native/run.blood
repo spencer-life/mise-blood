@@ -70,6 +70,8 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
     if !(std.sys.Fs.stat(cwd)?.kind is .Dir) { fail invalid("invalid task directory: $cwd") }
     let file = if t.file.is_empty() { t.source.clone() } else { t.file.clone() }
     child_profiles(mut env, cli)?
+    // Let a nested CLI call use the same runner even with a minimal PATH.
+    assign(mut env, "MISEBLOOD_EXE", std.sys.Fs.read_link("/proc/self/exe")?)?
     assign(mut env, "MISE_ORIGINAL_CWD", std.path.resolve(".")?)?
     assign(mut env, "MISE_PROJECT_ROOT", t.root)?
     assign(mut env, "MISE_TASK_NAME", task_label(t))?
