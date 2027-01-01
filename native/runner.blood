@@ -23,6 +23,7 @@ pub struct Options {
     pub quiet: bool = false,
     pub silent: bool = false,
     pub dry_run: bool = false,
+    pub timings: bool = false,
     pub force: bool = false,
     pub continue_on_error: bool = false,
     pub equal_mtime_is_fresh: bool = false,
@@ -171,6 +172,13 @@ priv fn report(job: Job, step: u64) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("[${job.name}] $$ $label")
 }
 
+priv fn elapsed(start: u64) -> str needs { std.sys.Clock } {
+    let ns = std.sys.Clock.now() - start
+    if ns < 1000000 { return "${ns / 1000}µs" }
+    if ns < 1000000000 { return "${ns / 1000000}.${(ns / 100000) % 10}ms" }
+    "${ns / 1000000000}.${(ns / 100000000) % 10}s"
+}
+
 priv fn execute(
     jobs: Vec<Job>, opts: Options, mut plan: Schedule, mut active: Vec<Active>,
     watch: std.sys.SignalWatcher, fd: i32,
@@ -179,6 +187,9 @@ priv fn execute(
     std.os.EpollSys, std.os.Libc, std.sys.Clock,
 } {
     let code: u8 = 0
+    // Track each task from its first launched step to its final successful
+    // step, independently of other concurrent tasks and prerequisite time.
+    let starts: Vec<u64> = if opts.timings { Vec.filled(jobs.len(), 0) } else { [] }
     // A child in its own process group cannot read its parent's controlling
     // terminal. Inherit files and pipes, including redirected interactive input.
     let stdin: std.sys.StdinMode = if std.sys.Stdio.is_tty(0) { .Null } else { .Inherit }
@@ -199,10 +210,12 @@ priv fn execute(
                 finish(mut plan, id, false)
                 continue
             }
+            if opts.timings && step == 0 { starts[id] = std.sys.Clock.now() }
             if opts.dry_run {
                 if verbose {
                     for s in 0..jobs[id].commands.len() { report(jobs[id], s) }
                 }
+                if opts.timings { std.sys.Stdio.eprintln("[${jobs[id].name}] Finished in ${elapsed(starts[id])}") }
                 finish(mut plan, id, true)
                 continue
             }
@@ -251,6 +264,9 @@ priv fn execute(
         if rc == 0 && plan.step[id] < jobs[id].commands.len() {
             plan.ready.push(std.Reverse.new(id))
         } else {
+            if opts.timings && rc == 0 {
+                std.sys.Stdio.eprintln("[${jobs[id].name}] Finished in ${elapsed(starts[id])}")
+            }
             finish(mut plan, id, true)
         }
     }
@@ -283,12 +299,16 @@ pub fn run(jobs: Vec<Job>, opts: Options) -> u8 needs {
     // signal dispositions. The second descriptor above includes SIGCHLD.
     let watch = std.sys.Signals.open(signals) catch { e => { return failure("signals", e) } }
     let active = Vec.new_linear<Active>()
+    let start = if opts.timings { std.sys.Clock.now() } else { 0 }
     let rc = execute(jobs, opts, mut plan, mut active, watch, fd)
     for task in move active {
         let Active { child, .. } = move task
         std.sys.IoChild.abort(move child)
     }
     std.sys.Signals.close(move watch) catch { e => { return failure("signals", e) } }
+    if rc == 0 && opts.timings && !opts.quiet && !opts.silent && jobs.len() > 1 {
+        std.sys.Stdio.eprintln("Finished in ${elapsed(start)}")
+    }
     rc
 }
 

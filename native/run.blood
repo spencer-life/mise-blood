@@ -177,6 +177,7 @@ priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
     }
     mbl.runner.run(jobs, mbl.runner.Options {
         jobs: cli.jobs, quiet: cli.quiet, silent: cli.silent || cli.output_mode == "silent",
+        timings: cli.timings ?? false,
         force: cli.force, dry_run: cli.dry, continue_on_error: cli.keep_going,
     })
 }

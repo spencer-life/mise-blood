@@ -107,6 +107,37 @@ class NativeTasks(unittest.TestCase):
         record.unlink()
         self.compare("tasks", "--json")
 
+    def test_run_timings_report_each_completed_task_once(self):
+        self.config.write_text(
+            '[tasks.start]\nrun=["echo 1", "echo 2"]\n'
+            '[tasks.end]\ndepends=["start"]\nrun="echo 3"\n'
+            '[tasks.fail]\nrun="exit 7"\n'
+        )
+        for binary in (self.rust, self.blood):
+            result = self.call(
+                "run", "--timings", "-q", "-j", "1", "end", binary=binary
+            )
+            self.assertEqual(result.stdout, "1\n2\n3\n")
+            lines = result.stderr.splitlines()
+            self.assertEqual(len(lines), 2, result.stderr)
+            for name, line in zip(("start", "end"), lines, strict=True):
+                self.assertRegex(
+                    line, rf"^\[{name}\] Finished in [\d.]+(?:ns|µs|ms|s)$"
+                )
+            off = self.call(
+                "run",
+                "-q",
+                "--no-timings",
+                "start",
+                MISE_TASK_TIMINGS="true",
+                binary=binary,
+            )
+            self.assertEqual(off.stderr, "")
+            failed = self.call(
+                "run", "--timings", "-q", "fail", binary=binary, status=7
+            )
+            self.assertNotIn("Finished in", failed.stderr)
+
     def test_verbose_option_does_not_short_circuit_execution(self):
         self.config.write_text('[tasks]\nprobe="echo ran"\n')
         for args in (
