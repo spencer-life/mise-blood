@@ -4,7 +4,7 @@ priv fn plugin_name(name: str) -> bool {
     release_label(name) && !name.contains("+")
 }
 
-priv fn user_plugins() -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+priv fn user_plugins() -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     let base = std.path.join(mbl.layout.data_dir(), "plugins")
     let names: Vec<str> = []
     let meta = std.sys.Fs.lstat(base) catch {
@@ -13,9 +13,13 @@ priv fn user_plugins() -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { std
     }
     if !(meta.kind is .Dir) || std.path.resolve(base)? != base { fail std.sys.io(.Denied, "invalid plugin directory") }
     for entry in std.sys.Fs.list(base)? {
-        if (entry.kind is .Dir || entry.kind is .Symlink) && plugin_name(entry.name) {
-            names.push(entry.name.clone())
-        }
+        if !plugin_name(entry.name) { continue }
+        if entry.kind is .Dir {
+            let path = "$base/${entry.name}"
+            if (status_stat("$path/metadata.lua") ?? .None).is_none() &&
+                (status_stat("$path/bin/list-all") ?? .None).is_none() { continue }
+        } else if !(entry.kind is .Symlink) { continue }
+        names.push(entry.name.clone())
     }
     names.sort()
     names
@@ -38,14 +42,14 @@ priv fn plugin_registry(p: Project) -> Map<str, Vec<str>> needs { std.sys.Env } 
 }
 
 priv fn plugin_usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: miseblood plugins [ls | ls-remote] [OPTIONS]")
+    std.sys.Stdio.eprintln("usage: miseblood plugins [ls | ls-remote | link | uninstall] [OPTIONS]")
     2
 }
 
 // Listing draws only on the pinned registry and directory entries. A plugin
 // script cannot add output, run a hook or trigger a clone during discovery.
 priv fn plugin_list(p: Project, args: Vec<str>, remote: bool) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Problem } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError, Problem } {
     let core = false
     let user = false
     let urls = false
@@ -93,11 +97,14 @@ priv fn plugin_list(p: Project, args: Vec<str>, remote: bool) -> u8
 }
 
 priv fn plugins(p: Project, cli: Cli) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Problem } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, std.sys.Clock, mbl.tools.Publish }
+    fails { std.sys.IoError, Problem } {
     let sub = cli.rest.get(0) ?? ""
     if sub.is_empty() || sub.starts_with("-") { return plugin_list(p, cli.rest, false)? }
     let args = cli.rest.slice(1, cli.rest.len())
     match sub {
+        "link" | "ln" => link_plugin(p, cli, args)?
+        "uninstall" | "remove" | "rm" => uninstall_plugins(p, cli, args)?
         "ls" | "list" => plugin_list(p, args, false)?
         "ls-remote" | "list-remote" | "list-all" => plugin_list(p, args, true)?
         _ => plugin_usage()

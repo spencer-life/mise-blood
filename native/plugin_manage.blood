@@ -1,0 +1,74 @@
+namespace mbl
+
+priv fn plugin_label(raw: str) -> str fails { Problem } {
+    if !plugin_name(raw) { fail invalid("expected a bare plugin name") }
+    if raw == "nodejs" || raw == "golang" || raw == "dotnet-core" ||
+        mbl.registry.core_tools().contains(raw) { fail invalid("a plugin cannot replace a core tool") }
+    raw.clone()
+}
+
+priv fn infer_plugin(raw: str) -> str fails { Problem } {
+    let name = std.path.file_name(raw) ?? fail invalid("cannot infer plugin name")
+    name = std.text.strip_suffix(name, ".git") ?? name
+    for prefix in ["asdf-", "mise-", "vfox-"] {
+        if name.starts_with(prefix) { name = name[prefix.len()..].clone() }
+    }
+    plugin_label(name)?
+}
+
+priv fn link_plugin(p: Project, cli: Cli, args: Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, std.sys.Clock, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let names: Vec<str> = []
+    let force = false
+    for arg in args {
+        if arg == "--force" || arg == "-f" { force = true }
+        else if arg.is_empty() || arg.starts_with("-") { return plugin_usage() }
+        else { names.push(arg.clone()) }
+    }
+    if names.is_empty() || names.len() > 2 { return plugin_usage() }
+    let raw = std.path.join(p.cwd, names[names.len() - 1])
+    let source = std.path.normalize(raw)
+    let name = if names.len() == 1 { infer_plugin(source)? } else { plugin_label(names[0])? }
+    let data = plugin_store(p, cli)?
+    if !mbl.shell.safe_path(source) || std.path.resolve(raw)? != source ||
+        below(source, data) || below(data, source) ||
+        !authorized(p, source)? { fail invalid("link requires a trusted plugin directory outside the store") }
+    let identity = grant_identity(source) ?? fail invalid("expected a user-owned plugin directory without shared write access")
+    let _ = shim_executable("$source/bin/list-all") ?? fail invalid("expected an executable asdf bin/list-all")
+    let _ = shim_executable("$source/bin/install") ?? fail invalid("expected an executable asdf bin/install")
+    let previous = plugin_slot(data, name)?
+    if previous.is_some() && !force { fail invalid("plugin $name already exists. Use --force to replace it") }
+    let stage = plugin_stage(data)?
+    errdefer std.r#test.TempDir.close_quiet(move stage)
+    let dir = store_directory(stage.path(), true) ?? fail invalid("cannot open private plugin directory")
+    defer std.os.DirFd.close_quiet(move dir)
+    std.os.symlinkat(source, dir, "checkout") ?? fail invalid("cannot create plugin link")
+    publish_plugin(data, stage.path(), PluginRecord { name, identity }, previous)?
+    let _ = std.r#test.TempDir.keep(move stage)
+    0
+}
+
+priv fn uninstall_plugins(p: Project, cli: Cli, args: Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, std.sys.Clock, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let data = plugin_store(p, cli)?
+    let all = args == ["--all"] || args == ["-a"]
+    let requested = if all { user_plugins()? } else { args.clone() }
+    let slots: Vec<PluginSlot> = []
+    let seen: Set<str> = Set.new()
+    for arg in requested {
+        if arg.starts_with("-") { return plugin_usage() }
+        let name = plugin_label(arg)?
+        if !seen.insert(name.clone()) { continue }
+        if plugin_slot(data, name)? is .Some(slot) { slots.push(slot) }
+        else if !cli.quiet && !cli.silent { std.sys.Stdio.eprintln("miseblood: plugin $name is not installed") }
+    }
+    for slot in slots {
+        retire_plugin(data, slot)?
+        if !cli.quiet && !cli.silent {
+            std.sys.Stdio.eprintln("miseblood: retired ${slot.record.name} to ${std.text.escape_term_hazards(slot.generation)}")
+        }
+    }
+    0
+}

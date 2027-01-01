@@ -100,6 +100,8 @@ priv fn capabilities(command: str = "") -> Capabilities {
             example("registry --json"),
             example("plugins ls"),
             example("plugins ls-remote --urls"),
+            example("plugins link NAME DIR", ["write_store"]),
+            example("plugins uninstall NAME", ["write_store"]),
             example("search QUERY"),
             example("backends"),
             example("latest --installed TOOL"),

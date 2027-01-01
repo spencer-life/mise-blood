@@ -41,6 +41,8 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         "vars" => "--json --json-extended"
         "plugins" | "plugin" | "plugin-list" | "p" => match sub {
             "ls-remote" | "list-remote" | "list-all" => "--only-names -u --urls"
+            "link" | "ln" => "-f --force"
+            "uninstall" | "remove" | "rm" => "-a --all"
             _ => "-c --core --user -a --all"
         }
         "trust" => "--show --json --untrust"
@@ -77,7 +79,7 @@ priv fn completion_words(verb: str) -> str {
     match verb {
         "help" | "capabilities" => COMPLETE_COMMANDS
         "tasks" => "ls list info deps history validate run"
-        "plugins" | "plugin" | "plugin-list" | "p" => "ls list ls-remote list-remote list-all"
+        "plugins" | "plugin" | "plugin-list" | "p" => "ls list ls-remote list-remote list-all link ln uninstall remove rm"
         "config" => "ls list get set unset"
         "settings" => "ls list get set unset"
         "vars" | "backends" | "backend" | "backend-list" | "b" => "ls list"

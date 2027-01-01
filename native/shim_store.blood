@@ -37,7 +37,7 @@ pub fn store_directory(path: str, writing: bool) -> std.os.DirFd
     dir
 }
 
-priv fn private_shim_dir(dir: std.os.DirFd) needs { std.os.Libc } fails { std.os.Errno } {
+priv fn private_store_dir(dir: std.os.DirFd) needs { std.os.Libc } fails { std.os.Errno } {
     let raw = dir.borrow().fstat()?
     if std.os.current_euid() != .Some(std.sys.stat_uid(raw)) || (std.sys.stat_mode(raw) & 0o7777u16) != 0o700 {
         fail std.os.Errno { code: std.os.EPERM }
@@ -99,13 +99,13 @@ priv fn shim_store(data: str, names: Vec<str>, body: str, preview: bool) -> Vec<
     needs { std.sys.Fs, std.os.Libc, std.sys.Clock, mbl.tools.Publish } fails { std.os.Errno } {
     let store = store_directory(data, !preview)?
     defer std.os.DirFd.close_quiet(move store)
-    private_shim_dir(store)?
+    private_store_dir(store)?
     let dir = state_child(store, "shims", !preview) catch {
         std.os.Errno { code } if preview && code == std.os.ENOENT => return names.clone(),
         e => fail e,
     }
     defer std.os.DirFd.close_quiet(move dir)
-    private_shim_dir(dir)?
+    private_store_dir(dir)?
     let pending: Vec<str> = []
     for name in names {
         if !existing_shim(dir, name, body)? { pending.push(name.clone()) }
@@ -128,9 +128,9 @@ priv fn verify_shim(data: str, name: str, body: str) -> bool
     needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
     let store = store_directory(data, false)?
     defer std.os.DirFd.close_quiet(move store)
-    private_shim_dir(store)?
+    private_store_dir(store)?
     let dir = state_child(store, "shims", false)?
     defer std.os.DirFd.close_quiet(move dir)
-    private_shim_dir(dir)?
+    private_store_dir(dir)?
     existing_shim(dir, name, body)?
 }
