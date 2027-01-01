@@ -48,17 +48,26 @@ else
 fi
 "#
 
+// Fish handles escaping the resulting candidates. Keep the raw command
+// line on standard input, just like the Bash and Zsh backends.
+priv const COMPLETE_FISH: str = r#"function __miseblood_complete
+    builtin printf '%s' (builtin commandline -cp) | command @EXE@ --complete-line fish@MODE@ 2>/dev/null
+end
+builtin complete --command miseblood --no-files --arguments '(__miseblood_complete)'
+"#
+
 priv fn completion_script(cli: Cli) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
     let args = cli.rest.filter { word => word != "--no-config" }
-    if args.len() != 1 { fail invalid("expected completion bash|zsh") }
+    if args.len() != 1 { fail invalid("expected completion bash|fish|zsh") }
     let script = match args[0] {
         "bash" => COMPLETE_BASH
+        "fish" => COMPLETE_FISH
         "zsh" => COMPLETE_ZSH
-        _ => fail invalid("expected completion bash|zsh")
+        _ => fail invalid("expected completion bash|fish|zsh")
     }
     let exe = std.sys.Fs.read_link("/proc/self/exe")?
     if !mbl.shell.safe_path(exe) || exe.ends_with(" (deleted)") { fail invalid("invalid completion binary") }
     let mode = if cli.no_config { " --no-config" } else { "" }
-    output(script.replace("@MODE@", mode).replace("@EXE@", std.os.shell_quote(exe)))?
+    output(script.replace("@MODE@", mode).replace("@EXE@", mbl.shell.word(args[0], exe)))?
     0
 }

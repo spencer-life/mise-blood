@@ -124,7 +124,7 @@ class Capabilities(unittest.TestCase):
             self.call("--version").stdout.startswith(f"miseblood {info['version']} ")
         )
         self.assertEqual(info["platform"], "linux-x86_64")
-        self.assertEqual(info["shells"], ["bash", "zsh"])
+        self.assertEqual(info["shells"], ["bash", "fish", "zsh"])
         self.assertEqual(info["commands"], sorted(set(info["commands"])))
         effects = {}
         for row in info["examples"]:

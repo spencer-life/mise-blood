@@ -90,7 +90,7 @@ priv fn completion_words(verb: str) -> str {
         "config" => "ls list get set unset"
         "settings" => "ls list get set unset"
         "vars" | "backends" | "backend" | "backend-list" | "b" => "ls list"
-        "activate" | "deactivate" | "complete" | "completion" | "completions" => "bash zsh"
+        "activate" | "deactivate" | "complete" | "completion" | "completions" => "bash fish zsh"
         _ => ""
     }
 }
@@ -124,7 +124,7 @@ priv fn completion_context(mut cli: Cli, prefix: str) -> Suggestions {
     }
     let sub = cli.rest.get_cloned(0) ?? ""
     if (cli.verb == "hook-env" || cli.verb == "activate" || cli.verb == "env") && (last == "-s" || last == "--shell") {
-        return Suggestions { words: if cli.verb == "env" { "bash sh zsh" } else { "bash zsh" } }
+        return Suggestions { words: if cli.verb == "env" { "bash sh zsh" } else { "bash fish zsh" } }
     }
     if cli.verb == "hook-env" && last == "--reason" { return Suggestions { words: "precmd chpwd" } }
     if cli.verb == "search" && (last == "-m" || last == "--match-type") {
@@ -186,7 +186,7 @@ priv fn candidates(line: str, disabled: bool, colon: bool) -> Vec<str>
 priv fn complete_line(args: Vec<str>) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
     let shell = args.get_cloned(1) ?? ""
-    if shell != "bash" && shell != "zsh" { return 2 }
+    if shell != "bash" && shell != "fish" && shell != "zsh" { return 2 }
     for i in 2..args.len() {
         if args[i] != "--no-config" && !(shell == "bash" && args[i] == "--colon") { return 2 }
     }

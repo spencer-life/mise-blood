@@ -34,19 +34,13 @@ priv fn shell_options(cli: Cli) -> ShellOptions needs { std.sys.Env } fails { Pr
             opts.name = if flag == "-s" || flag == "--shell" { option_value(cli.rest, mut i)? }
                 else if flag.starts_with("--shell=") { flag[8..].clone() }
                 else if activate && !flag.starts_with("-") { flag.clone() }
-                else { fail invalid("expected a Bash or Zsh shell") }
+                else { fail invalid("expected Bash, Fish or Zsh") }
             if opts.name.is_empty() { fail invalid("empty shell name") }
         } else { fail invalid("unexpected shell option") }
         i += 1
     }
-    if opts.name.is_empty() {
-        // The activated shell can differ from the user's login shell.
-        let current = std.sys.Env.var_non_empty("__MISEBLOOD_SHELL") ??
-            std.sys.Env.var_non_empty("MISEBLOOD_SHELL") ?? std.sys.Env.var_non_empty("MISE_SHELL") ??
-            std.sys.Env.var("SHELL") ?? ""
-        opts.name = std.path.file_name(current) ?? ""
-    }
-    if opts.name != "bash" && opts.name != "zsh" { fail invalid("expected a Bash or Zsh shell") }
+    if opts.name.is_empty() { opts.name = mbl.shell.inferred() }
+    if opts.name != "bash" && opts.name != "fish" && opts.name != "zsh" { fail invalid("expected Bash, Fish or Zsh") }
     opts
 }
 
@@ -143,18 +137,19 @@ priv fn dynamic_shell(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.S
     let path = shell_path()?
     let exe = std.sys.Fs.read_link("/proc/self/exe")?
     if !mbl.shell.safe_path(exe) || exe.ends_with(" (deleted)") { fail invalid("invalid shell hook binary") }
-    let absolute = std.os.shell_quote(exe)
+    let absolute = mbl.shell.word(shell, exe)
     // Explicit profiles must survive the next prompt. Inherited profiles
     // still follow changes to the user's MISE_ENV between directory changes.
     if cli.explicit_profile {
         absolute.push(" -E ")
-        absolute.push(std.os.shell_quote(cli.profile))
+        absolute.push(mbl.shell.word(shell, cli.profile))
     }
     if cli.verb == "activate" {
         if cli.dir != "." || cli.no_config || cli.no_env || cli.global_only || cli.local_only {
             fail invalid("shell activation requires the current directory and ordinary discovery")
         }
-        output(prompt_script(shell, absolute, opts.manual, opts.quiet))?
+        if shell == "fish" { output(fish_prompt(absolute, opts))? }
+        else { output(prompt_script(shell, absolute, opts.manual, opts.quiet))? }
     } else {
         let delta = shell_delta(cli, path, shell_project(cli)?)?
         if cli.rest.contains("--_snapshot") {
@@ -163,13 +158,14 @@ priv fn dynamic_shell(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.S
         }
         if cli.dir != "." {
             absolute.push(" -C ")
-            absolute.push(std.os.shell_quote(cli.dir))
+            absolute.push(mbl.shell.word(shell, cli.dir))
         }
         if cli.no_env { absolute.push(" --no-env") }
         if cli.no_config { absolute.push(" --no-config") }
         if cli.global_only { absolute.push(" --global") }
         if cli.local_only { absolute.push(" --local") }
-        output(frame_script(shell, absolute, delta))?
+        if shell == "fish" { output(fish_frame(absolute, delta)?)? }
+        else { output(frame_script(shell, absolute, delta))? }
     }
     0
 }

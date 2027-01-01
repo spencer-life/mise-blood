@@ -42,3 +42,21 @@ test "dynamic shell quotes data exactly once and keeps callbacks absolute" {
         assert !prompt.contains("__MISE_DIFF") && !prompt.contains("MISE_SHELL")
     }
 }
+
+test "Fish shell code quotes paths and variables without expanding command substitutions" {
+    let value = "'quoted' @KEY@ @EXE@ (false) \\last\nline"
+    let exe = mbl.shell.word("fish", "/bin/a b'c @SHELL@")
+    let delta = ShellDelta { keys: ["EXAMPLE", "GONE"], paths: ["/tools/it's @KEY@"] }
+    delta.variables.insert("EXAMPLE", value.clone())
+    delta.aliases.insert("hello", "echo 'hi'")
+    let frame = fish_frame(exe, delta)?
+    let quoted = mbl.shell.fish_quote(value)
+    assert frame.contains("builtin set -gx EXAMPLE $quoted")
+    assert frame.contains("builtin set -eg GONE")
+    assert frame.contains(mbl.shell.fish_quote(delta.paths[0]))
+    assert frame.contains("command $exe hook-env -s fish")
+    assert frame.contains("function hello")
+    let prompt = fish_prompt(exe, ShellOptions { manual: true })
+    assert !prompt.contains("--on-variable") && !prompt.contains("--on-event")
+    assert (try fish_frame(exe, ShellDelta { keys: ["fish_function_path"] })).is_err()
+}

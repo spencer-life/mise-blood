@@ -6,7 +6,7 @@ test "shell completion parses flags and contexts without reading config for stat
         assert candidates("miseblood --no-config task v", false, false) == ["validate"]
         assert candidates("miseblood r --dry", false, false) == ["--dry-run"]
         assert candidates("miseblood -C '/a b' run --output ", false, false) == ["interleave", "silent"]
-        assert candidates("miseblood hook-env -s ", true, false) == ["bash", "zsh"]
+        assert candidates("miseblood hook-env -s ", true, false) == ["bash", "fish", "zsh"]
         assert candidates("miseblood registry --hide", false, false) == ["--hide-aliased"]
         assert candidates("command /bin/miseblood cfg g", true, false) == ["get"]
         for line in [
@@ -34,7 +34,8 @@ test "shell completion is a line protocol separate from dispatch and task execut
         std.sys.Stdio.Capture.clear_stdout()
         std.sys.Stdio.Capture.feed_text("miseblood run ")
         assert complete_line(["--complete-line", "zsh", "--no-config"])? == 0
-        assert complete_line(["--complete-line", "fish"])? == 2
+        assert complete_line(["--complete-line", "fish", "--no-config"])? == 0
+        assert complete_line(["--complete-line", "unknown"])? == 2
         assert complete_line(["--complete-line", "bash", "--upstream"])? == 2
         assert std.sys.Stdio.Capture.stdout_bytes().is_empty()
         assert std.sys.Stdio.Capture.stderr_bytes().is_empty()

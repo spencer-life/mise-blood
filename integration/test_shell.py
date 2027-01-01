@@ -913,12 +913,12 @@ line ☂ @KEY@ @SHELL@"""
 
     def test_unsupported_forms_and_unsafe_paths_emit_nothing(self):
         for args in (
-            ["activate", "fish"],
+            ["activate", "unknown"],
             ["activate", "zsh", "--no-hook"],
-            ["activate", "fish", "--shims"],
+            ["activate", "unknown", "--shims"],
             ["activate", "bash", "--shims", "--status"],
-            ["deactivate", "fish"],
-            ["hook-env", "-s", "fish"],
+            ["deactivate", "unknown"],
+            ["hook-env", "-s", "unknown"],
             ["hook-env", "--unknown"],
         ):
             self.invoke([self.blood, *args], self.env, ok=False)

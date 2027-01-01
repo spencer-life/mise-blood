@@ -204,7 +204,7 @@ class ShellCompletion(unittest.TestCase):
             self.assertNotIn(str(self.project), code)
         for args in (
             ["completion"],
-            ["completions", "fish"],
+            ["completions", "unknown"],
             ["completion", "bash", "--install"],
             ["completion", "bash", "zsh"],
         ):

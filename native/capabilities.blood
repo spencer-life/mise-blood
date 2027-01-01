@@ -17,7 +17,7 @@ priv struct Capabilities {
     platform: str = "linux-x86_64",
     commands: Vec<str>,
     aliases: Map<str, str> = Map.new(),
-    shells: Vec<str> = ["bash", "zsh"],
+    shells: Vec<str> = ["bash", "fish", "zsh"],
     examples: Vec<Invocation>,
 }
 

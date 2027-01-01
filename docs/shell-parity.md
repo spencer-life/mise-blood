@@ -1,7 +1,8 @@
 # Shell integration
 
-Run the following commands in a new Bash 5.1+ or Zsh session. They affect
-only the current session. Inspect the generated script before evaluating it.
+Run the following commands in a fresh Bash 5.1+, Fish or Zsh session.
+Inspect the generated script before evaluating it. Loading a script changes
+only the current session.
 
 ## Manual refresh
 
@@ -34,6 +35,29 @@ always checks the current project. It starts no background operations.
 all print the same [completion script](port.md#completion-and-prompt-behavior)
 for the selected shell.
 
+## Fish
+
+Fish 3.7 can load the generated scripts directly. The first two commands
+enable automatic updates and completions. The last command restores the
+environment and removes the session hooks.
+
+```fish
+miseblood activate fish | source
+miseblood completion fish | source
+miseblood deactivate
+```
+
+For manual control, use `miseblood activate fish --no-hook-env | source`
+and `miseblood hook-env | source`. For a fixed shim directory instead, use
+`miseblood activate fish --shims | source` followed by
+`miseblood deactivate fish | source` when finished.
+
+Automatic activation listens to Fish's directory and prompt events. It
+preserves existing functions and refuses to overwrite universal variables
+or private shell variables. A project alias becomes a temporary Fish
+function only when the name is free. Its command must be valid Fish code.
+Completion registration is independent and remains after deactivation.
+
 ## Directory changes
 
 In Bash, automatic activation wraps `cd`, `pushd` and `popd` only when the
@@ -63,9 +87,9 @@ miseblood shell-alias get proj
 miseblood shell-alias --json
 ```
 
-An automatic Bash or Zsh session refreshes aliases when the project
-changes. Deactivation restores a preexisting alias and preserves changes
-you made manually. Tasks and `exec` receive no aliases. Setting
+Automatic sessions refresh aliases when the project changes. Bash and Zsh
+restore preexisting aliases on deactivation. All three shells preserve
+changes you make manually. Tasks and `exec` receive no aliases. Setting
 `--no-env` on a manual refresh suppresses alias application.
 
 For a user default, first review and approve the exact private configuration

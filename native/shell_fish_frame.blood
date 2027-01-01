@@ -1,0 +1,161 @@
+namespace mbl
+
+// Preserve existing lists, path variables and empty strings without parsing
+// their exported representation. Never export the private snapshots.
+priv const FISH_FRAME: str = r#"if builtin set -q __MISEBLOOD_SHIMS_BEFORE; or builtin set -q __MISEBLOOD_SHIMS_AFTER
+    builtin printf '%s\n' 'miseblood: deactivate static shims before applying a hook' >&2
+    builtin false
+else if builtin test "$__MBL_FRAME" = v1-fish; and builtin contains -- __miseblood_restore (builtin functions --all --names)
+    if __miseblood_restore
+        command @EXE@ hook-env -s fish | builtin source
+        builtin test "$pipestatus" = '0 0'
+    else
+        builtin false
+    end
+"#
+
+priv const FISH_APPLY: str = r#"else if builtin contains -- __miseblood_apply (builtin functions --all --names)
+    builtin printf '%s\n' 'miseblood: private apply function already exists' >&2
+    builtin false
+else
+    function __miseblood_apply
+        if builtin contains -- __miseblood_restore (builtin functions --all --names); or builtin set --names | builtin string match -rq '^__MBL_(FRAME|KEYS|PRIOR_PATH|CURRENT_PATH|PATHS|SAVED_|LAST_|ALIAS_|DIRECTORY|SNAPSHOT)'
+            builtin printf '%s\n' 'miseblood: private shell state already exists' >&2
+            return 1
+        end
+        builtin set -l __keys @KEYS@
+        for __key in $__keys
+            if builtin set -qU $__key; or begin; builtin set -q $__key; and not builtin set -qgx $__key; end
+                builtin printf 'miseblood: protected shell variable %s\n' "$__key" >&2
+                return 1
+            end
+        end
+        if not builtin set -qgx PATH[1]
+            builtin printf '%s\n' 'miseblood: protected PATH' >&2
+            return 1
+        end
+        builtin set -gu --unpath __MBL_FRAME v1-fish
+        builtin set -gu --unpath __MBL_DIRECTORY "$PWD"
+        builtin set -gu --unpath __MBL_KEYS $__keys
+        for __key in $__keys
+            if builtin set -qg $__key
+                builtin set -gu --unpath __MBL_SAVED_$__key $$__key
+            end
+        end
+        builtin set -gu --unpath __MBL_PRIOR_PATH $PATH
+"#
+
+priv const FISH_RESTORE: str = r#"        builtin set -gu --unpath __MBL_CURRENT_PATH "$PATH"
+        function __miseblood_restore
+            if builtin test "$argv[1]" = unchanged
+                builtin test "$PATH" = "$__MBL_CURRENT_PATH"; or return 1
+            end
+            for __key in $__MBL_KEYS
+                builtin set -l __saved __MBL_SAVED_$__key
+                builtin set -l __last __MBL_LAST_$__key
+                builtin set -l __same no
+                if builtin set -qg $__last
+                    if builtin set -qgx $__key; and builtin test "$$__key" = "$$__last"
+                        builtin set __same yes
+                    end
+                else if not builtin set -q $__key
+                    builtin set __same yes
+                end
+                switch "$argv[1]"
+                    case unchanged
+                        builtin test "$__same" = yes; or return 1
+                    case original
+                        # Function-local exports let the child see the pre-hook
+                        # environment without changing the interactive session.
+                        if builtin test "$__same" = yes
+                            if builtin set -qg $__saved
+                                builtin set -fx $__key $$__saved
+                            else
+                                builtin set -fu $__key
+                            end
+                        end
+                    case '*'
+                        if builtin test "$__same" = yes
+                            if builtin set -qg $__saved
+                                builtin set -gx $__key $$__saved
+                            else
+                                builtin set -eg $__key
+                            end
+                        end
+                        builtin set -eg $__saved $__last
+                end
+            end
+            if builtin test "$argv[1]" = unchanged
+                return 0
+            end
+            builtin set -l __path $PATH
+            if builtin test "$PATH" = "$__MBL_CURRENT_PATH"
+                builtin set __path $__MBL_PRIOR_PATH
+            else
+                for __dir in $__MBL_PATHS
+                    if builtin set -l __index (builtin contains --index -- "$__dir" $__path)
+                        builtin set -e __path[$__index]
+                    end
+                end
+            end
+            if builtin test "$argv[1]" = original
+                builtin set -fx PATH $__path
+                command $argv[2..]
+                return $status
+            end
+            if builtin set -qgx PATH[1]; and builtin set -q __path[1]
+                builtin set -gx PATH $__path
+            end
+"#
+
+priv const FISH_FINISH: str = r#"            builtin set -eg __MBL_FRAME __MBL_KEYS __MBL_PATHS __MBL_PRIOR_PATH __MBL_CURRENT_PATH __MBL_DIRECTORY __MBL_SNAPSHOT
+            builtin functions --erase __miseblood_restore
+        end
+    end
+    if __miseblood_apply
+        builtin functions --erase __miseblood_apply
+    else
+        builtin functions --erase __miseblood_apply
+        builtin false
+    end
+end
+"#
+
+priv fn fish_frame(executable: str, delta: ShellDelta) -> str fails { Problem } {
+    let code = FISH_FRAME.replace("@EXE@", executable)
+    if delta.keys.is_empty() && delta.paths.is_empty() && delta.aliases.is_empty() {
+        code.push("end\n")
+        return code
+    }
+    code.push(FISH_APPLY.replace("@KEYS@", std.text.join(delta.keys, " ")))
+    let snapshot = mbl.shell.fish_quote(std.json.encode(delta))
+    code.push("        builtin set -gu --unpath __MBL_SNAPSHOT $snapshot\n")
+    for key in delta.keys {
+        if key.starts_with("fish_") || key == "FISH_VERSION" || key == "version" ||
+            key == "CMD_DURATION" || key == "pipestatus" || key == "umask" || key == "hostname" {
+            fail invalid("refusing a Fish control variable")
+        }
+        if delta.variables.get_view(key) is .Some(value) {
+            let quoted = mbl.shell.fish_quote(value)
+            code.push("        builtin set -gx $key $quoted\n")
+            code.push(r#"        builtin set -gu --unpath __MBL_LAST_@KEY@ "$@KEY@"
+"#.replace("@KEY@", key))
+        } else {
+            code.push("        builtin set -eg $key\n")
+        }
+    }
+    code.push("        builtin set -gu --unpath __MBL_PATHS")
+    for path in delta.paths {
+        code.push(" ")
+        code.push(mbl.shell.fish_quote(path))
+    }
+    code.push("\n")
+    if !delta.paths.is_empty() { code.push(r#"        builtin set -gx PATH $__MBL_PATHS $PATH
+"#) }
+    let undo = ""
+    fish_alias_frame(mut code, mut undo, delta.aliases)?
+    code.push(FISH_RESTORE)
+    code.push(undo)
+    code.push(FISH_FINISH)
+    code
+}
