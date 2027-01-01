@@ -1,0 +1,104 @@
+namespace mbl
+
+priv fn bom_property(mut item: BomComponent, name: str, value: str) {
+    let pair = BomProperty { name: "mise:$name", value: value.clone() }
+    if !item.properties.contains(pair) { item.properties.push(pair) }
+}
+
+priv fn bom_reference(mut item: BomComponent, reference: BomReference) {
+    if !reference.url.is_empty() && !item.references.contains(reference) { item.references.push(reference.clone()) }
+}
+
+// The SBOM records expected hashes. Inventory never authenticates a download.
+priv fn bom_hash(checksum: str) -> Option<BomHash> {
+    let parts = std.text.splitn(checksum, ":", 2)
+    if parts.len() != 2 { return .None }
+    let (alg, size) = match parts[0] {
+        "sha256" => ("SHA-256", 64u64),
+        "sha512" => ("SHA-512", 128u64),
+        "sha384" => ("SHA-384", 96u64),
+        "sha1" => ("SHA-1", 40u64),
+        "md5" => ("MD5", 32u64),
+        "blake3" => ("BLAKE3", 64u64),
+        _ => return .None,
+    }
+    let hex = parts[1]
+    if hex.len() != size { return .None }
+    for i in 0..size { if !std.text.is_ascii_hexdigit(hex.byte(i)) { return .None } }
+    .Some(BomHash { alg, content: std.text.ascii_lower_str(hex) })
+}
+
+priv fn bom_artifact(mut item: BomComponent, platform: str, asset: toml.Value) {
+    let api = bom_url(asset.get_str("url_api") ?? "")
+    let url = if !api.is_empty() && !api.starts_with("https://api.github.com/") {
+        api
+    } else { bom_url(asset.get_str("url") ?? "") }
+    let checksum = asset.get_str("checksum") ?? ""
+    let hashes: Vec<BomHash> = []
+    if !url.is_empty() && bom_hash(checksum) is .Some(hash) {
+        hashes.push(hash)
+    } else if !checksum.is_empty() {
+        let pair = std.text.splitn(checksum, ":", 2)
+        if pair.len() == 2 && release_label(pair[0]) && pair[1].len() <= 256 {
+            let safe = true
+            for i in 0..pair[1].len() { if !std.text.is_ascii_hexdigit(pair[1].byte(i)) { safe = false } }
+            if safe { bom_property(mut item, "checksum:$platform", checksum) }
+        }
+    }
+    bom_reference(mut item, BomReference { r#type: "distribution", comment: platform.clone(), url, hashes })
+}
+
+priv fn bom_platform(mut item: BomComponent, platform: str, asset: toml.Value) fails { Problem } {
+    bom_artifact(mut item, platform, asset)
+    for extra in asset.get_array("additional_artifacts") ?? [] {
+        bom_artifact(mut item, platform, extra)
+    }
+    if asset.get("provenance") is .Some(proof) {
+        if proof is .Str(kind) {
+            if !release_label(kind) { fail invalid("invalid SBOM provenance type") }
+            bom_property(mut item, "provenance:$platform", kind)
+        } else if proof.get_table("slsa") is .Some(data) {
+            bom_property(mut item, "provenance:$platform", "slsa")
+            let url = bom_url(data.get_str("url") ?? "")
+            bom_reference(mut item, BomReference { r#type: "attestation", comment: platform.clone(), url })
+        } else { fail invalid("invalid SBOM provenance") }
+    }
+    for key in ["signer", "attested_by", "checksum_source", "install"] {
+        let .Some(value) = asset.get_str(key) else { continue }
+        if value.contains("://") {
+            let pieces = std.text.splitn(value, "https://", 2)
+            if pieces.len() != 2 || (!pieces[0].is_empty() && pieces[0] != "sigstore-oidc:") { continue }
+            let url = bom_url("https://${pieces[1]}")
+            if !url.is_empty() { bom_property(mut item, "$key:$platform", "${pieces[0]}$url") }
+        } else if std.text.escape_term_hazards(value) == value && !value.contains("@") && !value.contains("?") {
+            bom_property(mut item, "$key:$platform", value)
+        }
+    }
+}
+
+priv fn bom_platforms(row: toml.Value) -> Vec<str> fails { Problem } {
+    let keys: Vec<str> = []
+    if row is .Table(fields) {
+        for field in fields {
+            if field.key == "platforms" {
+                let .Table(nested) = field.value else { fail invalid("invalid lock platform table") }
+                for entry in nested { keys.push(entry.key.clone()) }
+            } else if field.key.starts_with("platforms.") { keys.push(field.key[10..].clone()) }
+        }
+    }
+    for key in keys { if !release_label(key) { fail invalid("invalid lock platform name") } }
+    keys.sort()
+    keys
+}
+
+test "SBOM distribution and attestation references contain only public URL parts and typed checksums" {
+    let url = "https://login:private@example.org/dist?token=private&id=2"
+    let digest = "ABCD0123".repeat(8)
+    let row = parsed("url='$url'\nchecksum='sha256:$digest'\nprovenance={slsa={url='https://example.org/proof'}}", "lock")?
+    let item = BomComponent { name: "test", backend: "test", version: "1.2.3", identity: BomIdentity {} }
+    bom_platform(mut item, "linux-x64", row)?
+    assert item.references.len() == 2 && item.references[0].url == "https://example.org/dist?id=2"
+    assert item.references[0].hashes[0].alg == "SHA-256" && item.references[1].r#type == "attestation"
+    let json = std.json.encode(item.references)
+    assert json.contains("\"type\":\"distribution\"") && !json.contains("private")
+}

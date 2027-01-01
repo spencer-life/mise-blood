@@ -1,0 +1,142 @@
+namespace mbl
+
+@derive(std.Json, Eq)
+priv struct BomProperty {
+    name: str,
+    value: str,
+}
+
+@derive(std.Json, Eq)
+priv struct BomHash {
+    alg: str,
+    content: str,
+}
+
+@derive(std.Json, Eq)
+priv struct BomReference {
+    r#type: str,
+    url: str,
+    @std.Json(omit_empty)
+    comment: str = "",
+    @std.Json(omit_empty)
+    hashes: Vec<BomHash> = [],
+}
+
+priv struct BomComponent {
+    name: str,
+    backend: str,
+    version: str,
+    identity: BomIdentity,
+    references: Vec<BomReference> = [],
+    properties: Vec<BomProperty> = [],
+}
+
+priv struct Bom {
+    project: str,
+    components: Vec<BomComponent> = [],
+    pending: Vec<BomComponent> = [],
+}
+
+priv fn bom_ref(item: BomComponent, mut used: Set<str>) -> str {
+    let base = item.identity.purl.clone()
+    if base.is_empty() {
+        base = item.backend.clone()
+        if !item.version.is_empty() { base.push("@${item.version}") }
+    }
+    let id = base.clone()
+    let i: u64 = 1
+    while !used.insert(id.clone()) {
+        i += 1
+        id = "$base#$i"
+    }
+    id
+}
+
+priv fn bom_component(mut w: std.json.Writer, item: BomComponent, id: str) {
+    w.begin_object()
+    w.field_str("type", "application")
+    w.field_str("bom-ref", id)
+    w.field_str("name", item.name)
+    if !item.version.is_empty() { w.field_str("version", item.version) }
+    if !item.identity.purl.is_empty() { w.field_str("purl", item.identity.purl) }
+    if !item.references.is_empty() { w.field("externalReferences", item.references) }
+    w.field("properties", item.properties)
+    w.end_object()
+}
+
+priv fn bom_metadata(mut w: std.json.Writer, name: str, timestamp: str) {
+    w.key("metadata")
+    w.begin_object()
+    w.field_str("timestamp", timestamp)
+    w.key("lifecycles")
+    w.begin_array()
+    w.begin_object()
+    w.field_str("phase", "pre-build")
+    w.end_object()
+    w.end_array()
+    w.key("tools")
+    w.begin_object()
+    w.key("components")
+    w.begin_array()
+    w.begin_object()
+    w.field_str("type", "application")
+    w.field_str("name", "miseblood")
+    w.field_str("version", CLI_VERSION)
+    w.end_object()
+    w.end_array()
+    w.end_object()
+    w.key("component")
+    w.begin_object()
+    w.field_str("type", "application")
+    w.field_str("bom-ref", "project")
+    w.field_str("name", name)
+    w.end_object()
+    w.end_object()
+}
+
+priv fn bom_document(bom: Bom) -> str needs { std.sys.Clock, std.sys.Random } fails { Problem } {
+    let timestamp = std.time.format_rfc3339(std.sys.Clock.wall())
+    let serial = std.Uuid.v4() ?? fail invalid("could not assign an SBOM serial number")
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("$$schema", "http://cyclonedx.org/schema/bom-1.6.schema.json")
+    w.field_str("bomFormat", "CycloneDX")
+    w.field_str("specVersion", "1.6")
+    w.field_str("serialNumber", "urn:uuid:${serial.text()}")
+    w.field_u64("version", 1)
+    bom_metadata(mut w, bom.project, "${timestamp[0..19]}Z")
+    let used: Set<str> = Set.new()
+    let _ = used.insert("project")
+    let refs: Vec<str> = []
+    w.key("components")
+    w.begin_array()
+    for item in bom.components {
+        let id = bom_ref(item, mut used)
+        bom_component(mut w, item, id)
+        refs.push(id)
+    }
+    for item in bom.pending {
+        let id = bom_ref(item, mut used)
+        bom_component(mut w, item, id)
+        refs.push(id)
+    }
+    w.end_array()
+    w.key("dependencies")
+    w.begin_array()
+    w.begin_object()
+    w.field_str("ref", "project")
+    w.field("dependsOn", refs)
+    w.end_object()
+    w.end_array()
+    if !refs.is_empty() {
+        w.key("compositions")
+        w.begin_array()
+        w.begin_object()
+        w.field_str("aggregate", "unknown")
+        w.field("dependencies", refs)
+        w.end_object()
+        w.end_array()
+    }
+    w.end_object()
+    std.json.format_pretty(std.json.Writer.finish(move w)) ?? fail invalid("SBOM exceeds JSON output limits")
+}
