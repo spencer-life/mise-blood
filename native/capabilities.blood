@@ -102,6 +102,7 @@ priv fn capabilities(command: str = "") -> Capabilities {
             example("bin-paths --json"),
             example("where TOOL"),
             example("current TOOL"),
+            example("tool-stub FILE", ["execute"]),
             example("registry --json"),
             example("plugins ls"),
             example("plugins ls-remote --urls"),

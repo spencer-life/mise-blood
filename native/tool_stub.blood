@@ -1,0 +1,168 @@
+namespace mbl
+
+priv struct Stub {
+    path: str,
+    tool: str,
+    version: str,
+    program: str,
+}
+
+// A generated bootstrap may contain arbitrary shell code. Only the marked
+// TOML comment block is data. Never run or source the surrounding script.
+priv fn stub_text(content: str) -> str fails { Problem } {
+    if !content.contains("# MISE_TOOL_STUB:") { return content.clone() }
+    let started = false
+    let ended = false
+    let text = ""
+    for line in content.lines() {
+        if line.trim() == "# MISE_TOOL_STUB:" {
+            if started { fail invalid("duplicate stub metadata") }
+            started = true
+        } else if line.trim() == "# :MISE_TOOL_STUB" {
+            if !started || ended { fail invalid("unexpected end of stub metadata") }
+            ended = true
+        } else if started && !ended {
+            let value = if line == "#" || line.is_empty() { "" } else {
+                std.text.strip_prefix(line, "# ") ?? fail invalid("expected commented stub metadata")
+            }
+            text.push("$value\n")
+        }
+    }
+    if !ended { fail invalid("missing end of stub metadata") }
+    text
+}
+
+priv fn stub_program(doc: toml.Value, default_name: str) -> str fails { Problem } {
+    let .Table(fields) = doc else { fail invalid("expected stub metadata") }
+    let program = default_name.clone()
+    let platform: Option<str> = .None
+    for field in fields {
+        match field.key {
+            "tool" | "version" => {}
+            "bin" => program = doc.get_str("bin") ?? fail invalid("expected a stub executable")
+            "os" => {
+                let .Array(items) = field.value else { fail invalid("expected a stub OS list") }
+                if !(items.any { item => item is .Str(name) && name == "linux" }) { fail invalid("stub excludes Linux") }
+            }
+            "platforms" => {
+                let .Table(platforms) = field.value else { fail invalid("expected a platform table") }
+                for entry in platforms {
+                    let .Table(options) = entry.value else { fail invalid("expected a platform entry") }
+                    if options.len() != 1 { fail invalid("expected a platform bin setting") }
+                    let value = entry.value.get_str("bin") ?? fail invalid("expected a platform executable")
+                    if entry.key == "linux-x64" {
+                        if platform.is_some() { fail invalid("ambiguous Linux stub executable") }
+                        platform = .Some(value)
+                    }
+                }
+            }
+            "platforms_linux_x64_bin" | "platforms.linux-x64" => {
+                if platform.is_some() { fail invalid("ambiguous Linux stub executable") }
+                if field.key == "platforms_linux_x64_bin" {
+                    platform = .Some(doc.get_str(field.key) ?? fail invalid("expected a Linux stub executable"))
+                } else {
+                    let .Table(options) = field.value else { fail invalid("expected a platform entry") }
+                    if options.len() != 1 { fail invalid("expected a platform bin setting") }
+                    platform = .Some(field.value.get_str("bin") ?? fail invalid("expected a Linux stub executable"))
+                }
+            }
+            _ => fail unsupported("tool stub option ${field.key}")
+        }
+    }
+    platform ?? program
+}
+
+priv fn read_stub(p: Project, file: str) -> Stub needs { std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { Problem, std.sys.IoError } {
+    if file.is_empty() || file.starts_with("-") { fail invalid("tool-stub expects a file path") }
+    let input = std.path.join(p.cwd, file)
+    let path = std.path.normalize(input)
+    let name = std.path.file_name(path) ?? fail invalid("expected a stub filename")
+    require_trust(p, path)?
+    if (std.sys.Fs.resolve(input) ?? "") != path { fail invalid("expected a regular stub without symlinks") }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 1024 * 1024)?
+    let content = bytes.to_str() ?? fail invalid("expected a UTF-8 tool stub")
+    let doc = parsed(stub_text(content)?, path)?
+    let tool = if doc.get("tool").is_none() { name.clone() } else {
+        doc.get_str("tool") ?? fail invalid("expected a stub tool name")
+    }
+    let version = if doc.get("version").is_none() { "latest" } else {
+        doc.get_str("version") ?? fail invalid("expected a stub version")
+    }
+    if tool.len() > 160 || tool.contains("@path:") || version == "system" || version.contains("@") ||
+        version.starts_with("path:") || version.is_empty() {
+        fail invalid("expected an installed tool version")
+    }
+    let program = stub_program(doc, name)?
+    Stub { path, tool, version, program }
+}
+
+// Resolve the stub against the nearest base config above its own file.
+// The invocation directory supplies the process environment separately.
+priv fn stub_catalog(project: Project, stub: Stub) -> mbl.tools.Catalog
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let owner = ""
+    for layer in project.files {
+        require_trust(project, layer.source)?
+        if layer.global || layer.version_file.is_some() || !layer.asdf.is_empty() { continue }
+        let name = std.path.file_name(layer.source) ?? ""
+        if name == "mise.toml" || name == ".mise.toml" || name == "config.toml" {
+            owner = layer.source.clone()
+        }
+    }
+    let catalog = tool_catalog(project)?
+    if owner.is_empty() && (catalog.locked || flag_env("MISE_LOCKED")?) {
+        fail invalid("locked tool stub requires a project configuration")
+    }
+    let python = catalog.requests.lookup("python")
+    catalog.requests = Map.new()
+    if stub.tool.starts_with("pipx:") && python is .Some(request) { catalog.requests.insert("python", request.clone()) }
+    if !mbl.tools.set_request(mut catalog, "${stub.tool}@${stub.version}", owner) {
+        fail invalid("invalid stub tool request")
+    }
+    catalog
+}
+
+priv fn tool_stub(p: Project, cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, std.sys.ProcSys, ExecDir }
+    fails { Problem, std.sys.IoError } {
+    if cli.no_config || cli.local_only || cli.global_only { fail invalid("tool stubs need full project discovery") }
+    if std.sys.Env.var_bytes("MISE_OS").is_some() || std.sys.Env.var_bytes("MISE_ARCH").is_some() {
+        fail unsupported("tool stub platform override")
+    }
+    for layer in p.files { require_trust(p, layer.source)? }
+    let file = cli.rest.get_cloned(0) ?? fail invalid("expected tool-stub FILE [ARGUMENTS...]")
+    let stub = read_stub(p, file)?
+    let scope = cli.clone()
+    scope.dir = std.path.parent(stub.path) ?? fail invalid("expected a stub directory")
+    let project = if scope.dir == p.cwd { p.clone() } else { discover(scope)? }
+    check_policy(project)?
+    for layer in project.files {
+        if layer.doc.get_table("settings") is .Some(settings) &&
+            (settings.get("os").is_some() || settings.get("arch").is_some()) {
+            fail unsupported("tool stub platform override")
+        }
+    }
+    let catalog = stub_catalog(project, stub)?
+    let tools = mbl.tools.resolve(catalog, false)?
+    if tools.selected.is_empty() || !tools.unsupported.is_empty() { fail invalid("disabled or unsupported tool stub") }
+    let changes = if cli.no_env { Changes {} } else { project_env(p)? }
+    runtime_paths(mut tools, p, changes)?
+    let _ = changes.remove.remove("PATH")
+    let _ = changes.set.remove("PATH")
+    activate(mut changes, tools, p)?
+    child_profiles(mut changes, cli)?
+    // Only the stub request is marked CLI. An auxiliary interpreter must
+    // never satisfy the stub when the requested application was disabled.
+    let targets = tools.selected.filter { item => catalog.requests.get_view(item.name) is .Some(r) && r.cli }
+    if targets.len() != 1 || mbl.tools.disabled_names(tool_catalog(p)?.disabled).contains(targets[0].name) {
+        fail invalid("expected one enabled tool for the stub")
+    }
+    let program = checked_program(project, tools, targets[0], stub.program)?
+    if std.sys.Fs.stat(program)?.file_id() == std.sys.Fs.stat(stub.path)?.file_id() {
+        fail invalid("recursive tool stub")
+    }
+    let argv = cli.rest.clone()
+    argv[0] = program
+    run_external(argv, changes, p.cwd, inherited)?
+}

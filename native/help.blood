@@ -12,6 +12,7 @@ Tools
   install, link                   Install releases or link an existing tool
   lock                            Pin releases or check the project lockfile
   reshim                          Create missing launchers for active tools
+  tool-stub                       Run a tool specified in a trusted TOML stub
   use, unuse                      Update project or user tool selections
   uninstall                       Move one native release to recovery
   current, ls, tool               Inspect configured and installed versions
@@ -110,6 +111,16 @@ Show installed plugins or the built-in tools. --all includes registry names.
       Link a trusted asdf plugin. Keep any displaced revision.
   plugins uninstall NAME... | --all
       Retire managed plugins without removing tools or sources.
+"""
+        "tool-stub" => """
+tool-stub FILE [ARGUMENTS...]
+Read a trusted TOML stub and run the selected executable. The tool and bin
+default to the filename. Version defaults to latest. All arguments after
+FILE pass through literally. Add this first line to an executable stub.
+
+  #!/usr/bin/env -S miseblood tool-stub
+
+A stub uses its own project's lockfile and runs in the caller's directory.
 """
         "install" | "i" => """
 install [OPTIONS] [TOOL@VERSION ...]

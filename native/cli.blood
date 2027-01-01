@@ -97,13 +97,6 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
     c.yes = flag_env("MISE_YES")?
     c.no_env = flag_env("MISE_NO_ENV")?
     c.no_config = flag_env("MISE_NO_CONFIG")?
-    // These two flags affect discovery even after a task name. Only the
-    // first standalone delimiter makes later arguments entirely literal.
-    for value in a {
-        if value == "--" { break }
-        if value == "--no-config" { c.no_config = true }
-        if value == "--no-env" { c.no_env = true }
-    }
     c.quiet = flag_env("MISE_QUIET")?
     c.silent = flag_env("MISE_SILENT")?
     c.output_mode = std.sys.Env.var_non_empty("MISE_TASK_OUTPUT") ?? ""
@@ -238,6 +231,14 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
     if c.verb == "tasks" { normalize_list_scope(mut c.rest) }
     if c.plan_json && !c.dry { fail invalid("run --json requires --dry-run (-n)") }
     if c.verb.is_empty() { c.verb = "help" }
+    // Scope flags after the verb affect discovery until a delimiter, except
+    // for stubs, which forward everything after the file path literally.
+    if c.verb == "tool-stub" && c.rest.len() > 1 { return c }
+    for value in a {
+        if value == "--" { break }
+        if value == "--no-config" { c.no_config = true }
+        if value == "--no-env" { c.no_env = true }
+    }
     // Once a task name is present the task's usage schema owns its flags.
     // A child's arguments after -- are always literal, including --help.
     if c.verb != "help" && c.verb != "run" {

@@ -6,7 +6,7 @@ priv const COMPLETE_COMMANDS: str = """
 activate backends backend backend-list b bin-paths capabilities skills skill complete completion completions config cfg toml
 current deactivate dirs doctor dr en env e exec x fmt help hook-env install i latest link ln
 list ls list-all list-remote ls-remote outdated registry reshim run r search set ev env-vars settings shell sh status tasks task t
-tool trust untrust uninstall upgrade up unuse rm remove unset use u vars version v where which plugins p plugin plugin-list shell-alias lock prune cache generate gen g
+tool trust untrust uninstall upgrade up unuse rm remove unset use u vars version v where which plugins p plugin plugin-list shell-alias lock prune cache generate gen g tool-stub
 """
 
 priv const COMPLETE_GLOBALS: str = """
