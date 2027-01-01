@@ -137,7 +137,7 @@ priv fn tool_info(r: Resolved, args: Vec<str>, context: Inspection)
     let requested: Vec<str> = []
     let source: Option<Map<str, str>> = .None
     let location = "[none]"
-    let backend = inventory_backend(r.roots, name)
+    let backend = r.aliases.backends.lookup(name) ?? inventory_backend(r.roots, name)
     let configured = false
     for v in r.selected {
         if v.name != name { continue }

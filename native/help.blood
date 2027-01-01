@@ -20,6 +20,7 @@ Tools
   use, unuse                      Update project or user tool selections
   uninstall                       Move one native release to recovery
   current, ls, tool               Inspect configured and installed versions
+  tool-alias                      Show backend and version aliases
   which, where, bin-paths         Locate executables and installation paths
   skills                          Discover local and tool-provided agent skills
   cache                           Inspect, age and clear private cached files\n  outdated, upgrade, prune        Compare releases, upgrade and retire unused tools
@@ -457,6 +458,16 @@ Use --local for this trusted project or --override for user overrides.
   settings unset [--local | --override] KEY
 
 Example: miseblood settings set --local jobs 4
+"""
+        "tool-alias" | "alias" | "aliases" => """
+tool-alias [-p TOOL] [--no-header]
+List version aliases from trusted files and the built-in Node and Java
+backends. Run tool TOOL --backend to see a backend alias.
+
+  tool-alias ls [TOOL]
+  tool-alias get TOOL ALIAS
+
+Example: miseblood tool-alias get node lts
 """
         "config" | "cfg" | "toml" => """
 config ls [-J | --json] [--no-header]

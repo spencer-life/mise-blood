@@ -418,10 +418,17 @@ pub fn rust_release(version: str) -> bool {
 }
 
 priv fn resolve_version(
-    dirs: Roots, name: str, request: str, source: str, pinned: Option<Pin>, python: str = "", config_root: str = "",
+    dirs: Roots, name: str, request: str, source: str, pinned: Option<Pin>, aliases: ToolAliases,
+    python: str = "", config_root: str = "",
 ) -> Option<Version> needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
     let backend = if pinned.is_none() { installed_backend(dirs, name) } else { guess_backend(name) }
-    let spec = request.clone()
+    if aliases.backends.lookup(name) is .Some(override) {
+        check_alias_backend(dirs, name, override, pinned)?
+        backend = override
+    }
+    // Preserve the original spelling for lock matching, reports and CLI
+    // lookups. Like mise, follow at most one version alias.
+    let spec = version_alias(aliases, name, request) ?? request.clone()
     let repository = pipx_repository(name)
     if repository { check_repository_pin(name, spec, pinned)? }
     if spec.starts_with("path:") {
@@ -488,7 +495,7 @@ priv fn resolve_version(
     }
     let display = if version == spec { version } else { display_version(backend, version) }
     let selected = Version {
-        name: name.clone(), version: display, requested: spec, source: source.clone(), backend,
+        name: name.clone(), version: display, requested: request.clone(), source: source.clone(), backend,
         install_path: path, installed, bins, linked, graph_pin: !label.is_empty(),
     }
     // Explicit queries for an inactive version also need its recorded paths.
@@ -527,7 +534,7 @@ pub fn resolve(c: Catalog, use_environment: bool = true) -> Resolved needs { std
     let dirs = roots()
     dirs.trusted = c.trusted_lock_roots.clone()
     dirs.other_grants = c.other_grants.clone()
-    let r = Resolved { roots: dirs.clone(), unsupported: c.unsupported.clone() }
+    let r = Resolved { roots: dirs.clone(), aliases: c.aliases.clone(), unsupported: c.unsupported.clone() }
     if identity_layout(c) {
         if !identity_enabled(c) || custom_identity_store() {
             r.unsupported.push("identity layout requires experimental mode and the default installation store")
@@ -551,6 +558,7 @@ pub fn resolve(c: Catalog, use_environment: bool = true) -> Resolved needs { std
     }
     for key in requests.keys_view() {
         if disabled.contains(key) { continue }
+        if c.aliases.backends.lookup(key) is .Some(backend) && disabled.contains(unalias(backend)) { continue }
         let .Some(req) = requests.lookup(key) else { continue }
         let owner = c.requests.lookup(key) ?? req.clone()
         if dirs.identity && owner.identity_options {
@@ -600,8 +608,7 @@ pub fn resolve(c: Catalog, use_environment: bool = true) -> Resolved needs { std
                 fail std.sys.io(.Denied, "$key request is not in the lockfile (${lock_path(source)})")
             }
             let idiomatic = c.version_files.contains(req.source)
-            let lookup = if idiomatic && key == "node" { node_alias(spec) ?? spec.clone() } else { spec.clone() }
-            let .Some(v) = resolve_version(dirs, key, lookup, req.source, pinned, python, req.root)? else {
+            let .Some(v) = resolve_version(dirs, key, spec, req.source, pinned, c.aliases, python, req.root)? else {
                 r.unsupported.push("unsupported version request for $key")
                 continue
             }

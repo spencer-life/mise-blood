@@ -210,7 +210,8 @@ priv fn tool_catalog(p: Project, retiring: bool = false) -> mbl.tools.Catalog ne
         cwd: p.cwd.clone(), trusted_lock_roots: p.trusted.clone(), other_grants: p.other_grants.clone(),
     }
     for f in p.files {
-        if f.doc.get("tools").is_some() || !f.asdf.is_empty() || f.doc.get("settings").is_some() || f.doc.get("tool_config").is_some() {
+        if f.doc.get("tools").is_some() || f.doc.get("tool_alias").is_some() || f.doc.get("alias").is_some() ||
+            !f.asdf.is_empty() || f.doc.get("settings").is_some() || f.doc.get("tool_config").is_some() {
             require_trust(p, f.source)?
         }
         if f.version_file is .Some(meta) {

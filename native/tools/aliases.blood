@@ -1,0 +1,124 @@
+namespace mbl.tools
+
+// The short tool name still owns its installation directory. Only the
+// request and the backend used to find bin directories may be aliased.
+pub struct ToolAliases {
+    pub versions: Map<str, Map<str, str>> = Map.new(),
+    pub backends: Map<str, str> = Map.new(),
+    pub invalid: bool = false,
+}
+
+pub fn alias_tool(name: str) -> Option<str> {
+    if !valid_name(name) || name.contains("@") && !name.contains(":@") { return .None }
+    .Some(unalias(name))
+}
+
+// No credentials, URLs, inline backend options, templates or path selectors
+// are interpreted by the local resolver. In particular, reading an alias
+// must not invoke a backend plugin to discover its other aliases.
+pub fn alias_backend(value: str) -> bool {
+    let pair = std.text.splitn(value, ":", 2)
+    if pair.len() != 2 || !valid_name(pair[0]) || pair[0].contains("/") || pair[0].contains("@") ||
+        pair[1].is_empty() || !valid_name(value) || pair[1].contains(":") { return false }
+    if !pair[1].contains("@") { return !pair[1].starts_with(".") }
+    pair[1].starts_with("@") && !pair[1][1..].contains("@") && pair[1].contains("/")
+}
+
+pub fn alias_label(name: str) -> bool {
+    name != "system" && valid_name(name) && !name.contains("@") && !name.contains(":") &&
+        (!name.contains("/") || name.starts_with("lts/"))
+}
+
+pub fn alias_value(value: str) -> bool {
+    let spec = std.text.strip_prefix(value, "prefix:") ?? value.clone()
+    (alias_label(spec) && !spec.contains("/")) || spec == "*"
+}
+
+priv fn read_aliases(mut aliases: ToolAliases, name: str, item: toml.Value) -> bool {
+    if alias_tool(name).is_none() { return false }
+    if item is .Str(backend) {
+        if !alias_backend(backend) { return false }
+        aliases.backends.insert(name.clone(), backend.clone())
+        return true
+    }
+    let .Table(entries) = item else { return false }
+    let versions = aliases.versions.lookup(name) ?? Map.new()
+    for entry in entries {
+        if entry.key == "backend" {
+            let .Str(backend) = entry.value else { return false }
+            if !alias_backend(backend) { return false }
+            aliases.backends.insert(name.clone(), backend.clone())
+        } else if entry.key == "versions" {
+            let .Table(fields) = entry.value else { return false }
+            for field in fields {
+                let .Str(value) = field.value else { return false }
+                if !alias_label(field.key) || !alias_value(value) { return false }
+                versions.insert(field.key.clone(), value.clone())
+            }
+        } else {
+            // Legacy [alias.TOOL] entries are direct version mappings.
+            let .Str(value) = entry.value else { return false }
+            if !alias_label(entry.key) || !alias_value(value) { return false }
+            versions.insert(entry.key.clone(), value.clone())
+        }
+    }
+    aliases.versions.insert(name.clone(), versions)
+    true
+}
+
+priv fn load_aliases(mut c: Catalog, doc: toml.Value) {
+    for key in ["alias", "tool_alias"] {
+        let .Some(section) = doc.get(key) else { continue }
+        // Installation and removal require backend-aware ownership checks.
+        c.management_unsupported = true
+        if section is .Table(entries) {
+            for entry in entries {
+                if key == "alias" && doc.get("tool_alias") is .Some(current) && current.get(entry.key).is_some() {
+                    continue
+                }
+                if !read_aliases(mut c.aliases, entry.key, entry.value) { c.aliases.invalid = true }
+            }
+        } else { c.aliases.invalid = true }
+    }
+    if c.aliases.invalid && !c.unsupported.contains("unsupported tool alias") {
+        c.unsupported.push("unsupported tool alias")
+    }
+}
+
+priv fn version_alias(aliases: ToolAliases, name: str, request: str) -> Option<str> {
+    if aliases.versions.get_view(name) is .Some(versions) && versions.lookup(request) is .Some(value) {
+        return .Some(value)
+    }
+    if name == "node" { return node_alias(request) }
+    if name == "java" && request == "lts" { return .Some("25") }
+    .None
+}
+
+priv fn check_alias_backend(dirs: Roots, name: str, backend: str, pinned: Option<Pin>)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if pinned is .Some(pin) && !pin.backend.is_empty() && pin.backend != backend {
+        fail std.sys.io(.Denied, "tool alias conflicts with the locked backend")
+    }
+    if metadata(dirs, name) is .Some(record) && record.backend != backend {
+        fail std.sys.io(.Denied, "tool alias conflicts with the installed backend")
+    }
+}
+
+test "version aliases preserve source order and only apply once" {
+    let c = Catalog {}
+    load(mut c, toml.parse("[tool_alias.node.versions]\nproject='24'\nfrozen='project'\n")?, "/global")
+    load(mut c, toml.parse("[tool_alias.node.versions]\nproject='22'\n")?, "/local")
+    assert version_alias(c.aliases, "node", "project") == .Some("22")
+    assert version_alias(c.aliases, "node", "frozen") == .Some("project")
+    assert version_alias(c.aliases, "node", "lts-krypton") == .Some("24")
+    assert version_alias(c.aliases, "java", "lts") == .Some("25")
+    assert !c.aliases.invalid && c.management_unsupported
+}
+
+test "tool aliases accept simple backend names and reject executable input" {
+    assert alias_backend("npm:@org/tool") && alias_backend("aqua:acme/sample")
+    for backend in ["https://example.invalid", "github:../repo", "npm:user@example", "foo[option=x]", "foo:{{x}}"] {
+        assert !alias_backend(backend)
+    }
+    for value in ["../path", "path:/tmp", "{{exec()}}", "ref:main", "x\n"] { assert !alias_value(value) }
+}

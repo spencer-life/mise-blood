@@ -72,3 +72,36 @@ environment files, tool version requests and common task fields including
 Review the resulting command before running a task. Structured options,
 protected directives and unsupported policy settings are left intact.
 A rejected edit leaves the original file in place.
+
+## Tool aliases
+
+A backend alias names the tool's backend. A version alias gives a version
+request a reusable name in `[tools]`, task environments or CLI arguments.
+
+```toml
+[tool_alias]
+fmt = "npm:prettier"
+
+[tool_alias.node.versions]
+project = "24"
+
+[tools]
+node = "project"
+fmt = "3"
+```
+
+```sh
+miseblood tool-alias
+miseblood tool-alias ls node
+miseblood tool-alias get node project
+miseblood tool fmt --backend
+miseblood exec node@project -- node --version
+```
+
+The trusted configuration layers supply the aliases. A nearer file can
+override a version alias, including a built-in Node or Java LTS alias. The
+installed tool stays under its short name. A locked request keeps its original
+specifier, such as `node@project`, and a conflicting backend record blocks
+activation. The local resolver follows one alias at a time. It accepts simple
+backend identifiers and version requests, without running plugins or resolving
+templates. Alias-aware installation and removal are unavailable.

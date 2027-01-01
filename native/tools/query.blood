@@ -47,7 +47,7 @@ priv fn named(r: Resolved, spec: str, runtime: bool = false) -> Option<Version> 
             for v in r.selected {
                 if v.name == name && v.version == pin.version { return .Some(v.clone()) }
             }
-            return resolve_version(r.roots, name, version, "", .Some(pin))?
+            return resolve_version(r.roots, name, version, "", .Some(pin), r.aliases)?
         }
     }
     for v in r.selected {
@@ -58,7 +58,7 @@ priv fn named(r: Resolved, spec: str, runtime: bool = false) -> Option<Version> 
     }
     if version.is_empty() && r.inactive.contains(name) { return .None }
     let request = if version.is_empty() { "latest" } else { version }
-    let result = resolve_version(r.roots, name, request, "", .None)?
+    let result = resolve_version(r.roots, name, request, "", .None, r.aliases)?
     if !runtime || !r.roots.identity { return result }
     let .Some(found) = result else { return .None }
     // An explicit version is independent of a differently worded active

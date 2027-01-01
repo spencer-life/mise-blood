@@ -112,6 +112,93 @@ class ToolCompatibility(unittest.TestCase):
         self.assertEqual(*outputs, msg=str(args))
         return outputs[1]
 
+    def test_version_aliases_merge_and_resolve_without_backend_execution(self):
+        user = Path(self.env["MISE_CONFIG_DIR"]) / "config.toml"
+        user.write_text('[tool_alias.node.versions]\nfirst="26"\nshared="26"\n')
+        self.env["MISE_TRUSTED_CONFIG_PATHS"] += f":{user.parent}"
+        self.config.write_text(
+            '[tool_alias.node.versions]\nproject="24"\nshared="24"\nfuture="26"\n'
+            '[alias.demo.versions]\nold="1"\nnew="2"\n[tools]\nnode="project"\n'
+        )
+        for args in (
+            ("tool-alias",),
+            ("tool-alias", "list", "nodejs", "--no-header"),
+            ("alias", "-p", "demo"),
+            ("aliases", "--plugin=java"),
+            ("tool-alias", "get", "node", "shared"),
+            ("tool-alias", "get", "node", "lts/krypton"),
+            ("tool-alias", "get", "java", "lts"),
+            ("tool-alias", "ls", "unknown"),
+            ("current", "node"),
+            ("ls", "--json"),
+            ("env", "--json"),
+            ("tool", "node", "--requested"),
+            ("where", "node@future"),
+            ("bin-paths", "node@lts"),
+            ("exec", "node@future", "--", "node"),
+        ):
+            with self.subTest(args=args):
+                self.compare(*args)
+        self.compare("tool-alias", "get", "node", "missing", status=1)
+
+    def test_backend_aliases_keep_the_short_install_name_and_match_records(self):
+        self.config.write_text('[tool_alias]\nfmt="npm:prettier"\n[tools]\nfmt="3"\n')
+        script(self.installs / "fmt/3.1.2/bin/prettier", SUCCESS)
+        for args in (
+            ("tool", "fmt", "--json"),
+            ("search", "-m", "equal", "fmt"),
+            ("env", "--json"),
+            ("current", "fmt"),
+        ):
+            with self.subTest(args=args):
+                self.compare(*args)
+        (self.installs / "fmt/.mise.backend.toml").write_text(
+            'short="fmt"\nfull="github:acme/fmt"\n'
+        )
+        self.assert_refused("env", "--json")
+        self.assert_refused("exec", "--", "prettier")
+
+    def test_locked_aliases_require_the_original_specifier_and_backend(self):
+        self.config.write_text(
+            '[tool_alias.node]\nbackend="core:node"\nversions.project="24"\n'
+            '[tools]\nnode="project"\n'
+        )
+        self.env["MISE_LOCKED"] = "1"
+        lock = self.project / "mise.lock"
+        pin = (
+            'lockfile_version=1\n[[tools.node]]\nversion="24.9.0"\n'
+            'backend="core:node"\nspecifiers=["project"]\n'
+        )
+        lock.write_text(pin)
+        self.assertEqual(self.compare("current", "node"), "24.9.0\n")
+        for invalid in (
+            pin.replace("project", "24"),
+            pin.replace("core:node", "asdf:node"),
+        ):
+            lock.write_text(invalid)
+            self.assert_refused("env", "--json")
+
+    def test_alias_only_layers_require_trust_and_never_execute_dynamic_values(self):
+        self.config.write_text('[tool_alias.node.versions]\nproject="24"\n')
+        trust = self.env.pop("MISE_TRUSTED_CONFIG_PATHS")
+        self.assert_refused("tool-alias", "get", "node", "project")
+        self.assert_refused("exec", "node@project", "--", "node")
+        self.env["MISE_TRUSTED_CONFIG_PATHS"] = trust
+        for source in (
+            '[tool_alias.node.versions]\nproject="path:/bin"',
+            '[tool_alias.node.versions]\nsystem="24"',
+            "[tool_alias.node.versions]\nproject=\"{{exec(command='touch marker')}}\"",
+            '[tool_alias]\nfmt="https://user:private@example.invalid/tool"',
+            '[tool_alias]\nfmt="github:acme/fmt[api_url=https://example.invalid]"',
+        ):
+            self.config.write_text(source)
+            for args in (("tool-alias",), ("env", "--json"), ("search", "fmt")):
+                proc = self.invoke(self.blood, *args)
+                self.assertNotEqual(proc.returncode, 0, args)
+                self.assertNotIn("private", proc.stdout + proc.stderr)
+                self.assertEqual(proc.stdout, "")
+            self.assertFalse((self.project / "marker").exists())
+
     def managed_rustup(self, root, *versions):
         # The shell is available, but no host Rustup or Cargo can be probed.
         shells = self.project / "shells"

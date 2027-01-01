@@ -21,6 +21,7 @@ pub struct VersionFile {
 }
 
 pub struct Catalog {
+    pub aliases: ToolAliases = ToolAliases {},
     pub version_files: Map<str, VersionFile> = Map.new(),
     pub cwd: str = "",
     pub requests: Map<str, Request> = Map.new(),
@@ -67,6 +68,7 @@ pub struct Roots {
 }
 
 pub struct Resolved {
+    pub aliases: ToolAliases = ToolAliases {},
     pub runtime_env: Map<str, str> = Map.new(),
     pub paths: Vec<str> = [],
     pub missing: Vec<str> = [],
@@ -186,7 +188,8 @@ priv fn include_version(v: toml.Value) -> bool {
 
 pub fn load(mut c: Catalog, doc: toml.Value, source: str, root: str = "", retiring: bool = false) {
     if !local_config(doc, retiring) { c.management_unsupported = true }
-    for key in ["include", "tool_alias", "wrappers"] {
+    load_aliases(mut c, doc)
+    for key in ["include", "wrappers"] {
         if doc.get(key).is_some() { c.unsupported.push("unsupported tool configuration: $key") }
     }
     if doc.get_table("tool_config") is .Some(config) {
