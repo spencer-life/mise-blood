@@ -289,6 +289,47 @@ class LockCompatibility(unittest.TestCase):
             self.assertIn("python@3.13.18", result.stderr)
         self.assertFalse((self.c.installs / "python").exists())
 
+    def test_human_preview_lists_platform_and_metadata_changes(self):
+        self.c.env["MISE_OFFLINE"] = "1"
+        self.config.write_text(CONFIG)
+        self.lock.write_text(LOCK)
+        self.c.compare("lock", "--dry-run")
+        self.lock.write_text(
+            LOCK.replace("lockfile_version = 5\n", "").replace(
+                'specifiers = ["22"]\n', ""
+            )
+        )
+        self.c.compare("lock", "--dry-run", "--upgrade", "-p", "linux-x64")
+        self.lock.unlink()
+        self.config.write_text('[tools]\npython="3.13.18"\n')
+        args = ("-p", "linux-x64")
+        self.assertIn("(new entry)", self.run_lock("-n", *args).stdout)
+        self.run_lock(*args)
+        before = self.snapshot()
+        text = self.run_lock("-n", "-p", "linux-x64,macos-x64").stdout
+        self.assertIn("linux-x64 (unchanged)", text)
+        self.assertIn("macos-x64 (new platform)", text)
+        self.assertIn("1 of 2 platform entries would change", text)
+        update = self.run_lock("--dry-run", "python@3.14.11").stdout
+        self.assertIn("(version change from 3.13.18)", update)
+        self.assertIn("Would update python from 3.13.18 to 3.14.11", update)
+        self.assertEqual(self.snapshot(), before)
+        self.lock.write_text(
+            "\n".join(
+                line
+                for line in self.lock.read_text().splitlines()
+                if not line.startswith("checksum")
+            )
+            + "\n"
+        )
+        before = self.snapshot()
+        repair = self.run_lock("--dry-run").stdout
+        self.assertIn("linux-x64 (checksum filled)", repair)
+        self.assertNotIn("https://", repair)
+        self.assertEqual(self.run_lock("-n", "-q").stdout, "")
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse((self.c.installs / "python").exists())
+
     def test_common_platforms_and_complete_version_replacement(self):
         self.config.write_text('[tools]\npython="3.13.18"\n')
         self.run_lock()

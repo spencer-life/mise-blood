@@ -15,6 +15,7 @@ priv struct LockDraft {
     text: str,
     config: str,
     changes: Vec<LockChange>,
+    preview: str,
 }
 
 priv fn lock_plan(p: Project, target: LockTarget, o: LockOptions) -> Option<LockPlan>
@@ -66,7 +67,10 @@ priv fn lock_draft(p: Project, plan: LockPlan, o: LockOptions) -> LockDraft
         if !check.problems.is_empty() { fail invalid(check.problems[0]) }
     }
     let changes = lock_changes(plan.original, doc, plan.target)?
-    LockDraft { target: plan.target.clone(), pair: plan.pair.clone(), text, config: plan.config.clone(), changes }
+    let preview = if o.dry && !o.quiet && !o.json {
+        preview_lock(plan, doc, text != plan.pair.lock_text, o)?
+    } else { "" }
+    LockDraft { target: plan.target.clone(), pair: plan.pair.clone(), text, config: plan.config.clone(), changes, preview }
 }
 
 priv fn lock_changed(draft: LockDraft) -> bool {
@@ -74,13 +78,13 @@ priv fn lock_changed(draft: LockDraft) -> bool {
 }
 
 priv fn describe_lock(draft: LockDraft, o: LockOptions) -> str {
+    if o.dry { return draft.preview.clone() }
     let path = std.text.escape_term_hazards(draft.target.path)
     if !lock_changed(draft) { return "✓ $path is up to date\n" }
-    let action = if o.dry { "Would update" } else { "Updated" }
-    let summary = "$action $path\n"
+    let summary = "Updated $path\n"
     if draft.config != draft.pair.config_text {
         let config = std.text.escape_term_hazards(std.path.join(draft.pair.cwd, draft.pair.config_file))
-        summary.push("$action $config\n")
+        summary.push("Updated $config\n")
     }
     for change in draft.changes {
         let old = if change.old_versions.is_empty() { "" } else { "${std.text.join(change.old_versions, ", ")} → " }

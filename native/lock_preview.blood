@@ -1,0 +1,109 @@
+namespace mbl
+
+priv struct LockPreview {
+    seen: Set<str> = Set.new(),
+    count: u64 = 0,
+    changes: u64 = 0,
+    platform_only: bool = true,
+    body: str = "",
+}
+
+// Only report field names. A trusted download URL can still contain private
+// details that should never appear in logs or in a preview.
+priv fn preview_fields(old: toml.Value, new: toml.Value) -> str {
+    let edits: Vec<str> = []
+    for field in ["checksum", "url", "provenance", "url_api"] {
+        let previous = old.get_str(field)
+        let after = new.get_str(field)
+        if previous == after { continue }
+        let change = if previous.is_none() { "filled" } else if after.is_none() { "removed" } else { "changed" }
+        edits.push("$field $change")
+    }
+    if edits.is_empty() { "unchanged" } else { std.text.join(edits, ", ") }
+}
+
+priv fn preview_line(mut report: LockPreview, tool: str, key: str, change: str) {
+    if !report.seen.insert("$tool $key") { return }
+    let icon = match change {
+        "unchanged" | "nothing resolved" => "=",
+        "new entry" | "new platform" => "+",
+        _ if change.starts_with("version change") => "+",
+        _ => "~",
+    }
+    let platform = if key.is_empty() { "" } else { " for $key" }
+    report.body.push("  $icon $tool$platform ($change)\n")
+    report.count += 1
+    if icon != "=" { report.changes += 1 }
+    if key.is_empty() { report.platform_only = false }
+}
+
+priv fn preview_request(mut report: LockPreview, before: toml.Value, after: toml.Value,
+    req: LockRequest, platforms: Vec<str>) -> str fails { Problem } {
+    let name = req.name.clone()
+    let pins = lock_records(after, name)?
+    let index = lock_slot(pins, req.spec)? ?? fail invalid("missing preview binding")
+    let version = pins[index].version.clone()
+    let row = lock_row(after, name, index)?
+    let tool = "$name@$version"
+    let old = lock_records(before, name)?
+    let retained = locked_versions(pins)
+    let removed = locked_versions(old).filter { v => !retained.contains(v) }
+    let added = if removed.is_empty() { "new entry" } else { "version change from ${std.text.join(removed, ", ")}" }
+    let prior: Option<toml.Value> = .None
+    for i in 0..old.len() {
+        if old[i].version == version { prior = .Some(lock_row(before, name, i)?) }
+    }
+    if prior.is_none() && version_only_tool(name) {
+        preview_line(mut report, tool, "", added)
+        return tool
+    }
+    let exclusions = field_list(row, "unsupported_platforms")?
+    for key in request_platforms(req, platforms, true) {
+        let asset = lock_platform(row, key)?
+        if asset.is_none() && exclusions.contains(key) { continue }
+        if asset is .Some(next) {
+            if prior is .Some(previous) {
+                let change = if lock_platform(previous, key)? is .Some(current) { preview_fields(current, next) }
+                    else { "new platform" }
+                preview_line(mut report, tool, key, change)
+            } else { preview_line(mut report, tool, key, added) }
+        } else { preview_line(mut report, tool, key, "nothing resolved") }
+    }
+    tool
+}
+
+priv fn preview_lock(plan: LockPlan, after: toml.Value, changed: bool, o: LockOptions) -> str fails { Problem } {
+    let file = std.text.escape_term_hazards(plan.target.path)
+    let requested = lock_platforms(plan.original, o, plan.target.requests)?
+    let platforms = lock_platforms(after, o)?
+    let report = LockPreview {}
+    let tools: Vec<str> = []
+    let edits = ""
+    let source = parsed(plan.pair.config_text, "config")?
+    for req in plan.target.requests {
+        let tool = preview_request(mut report, plan.original, after, req, platforms)?
+        if !tools.contains(tool) { tools.push(tool) }
+        if !req.editable || plan.config == plan.pair.config_text { continue }
+        let .Some(table) = source.get_table("tools") else { continue }
+        let .Some(original) = table.get_str(req.key) else { continue }
+        if original != req.spec {
+            let path = std.text.escape_term_hazards(std.path.join(plan.pair.cwd, plan.pair.config_file))
+            edits.push("Would update ${req.name} from $original to ${req.spec} in $path\n")
+        }
+    }
+    let summary = "→ Targeting ${requested.len()} platform(s) for $file: ${std.text.join(requested, ", ")}\n"
+    summary.push("→ Processing ${tools.len()} tool(s): ${std.text.join(tools, ", ")}\n")
+    let state = if report.changes == 0 { "already up to date" } else { "would update" }
+    summary.push("→ Dry run - $state:\n${report.body}")
+    let kind = if report.platform_only { "platform entries" } else { "entries" }
+    summary.push("→ ${report.changes} of ${report.count} $kind would change\n")
+    let from = lock_revision_number(plan.original)?
+    let to = lock_revision_number(after)?
+    if !plan.pair.lock_text.trim().is_empty() && from != to {
+        summary.push("→ Would upgrade $file from lockfile version $from to $to\n")
+    } else if changed && report.changes == 0 {
+        summary.push("→ Would update version bindings or platform exclusions in $file\n")
+    }
+    summary.push(edits)
+    summary
+}

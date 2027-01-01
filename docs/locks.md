@@ -40,7 +40,8 @@ has no reviewed archive, locking stops without substituting another release.
 `backend`, `lockfile`, `old_versions` and `new_versions` for each version
 change. An empty array means the versions stayed the same. Metadata,
 platforms and format revisions can still change. Use a human-readable
-preview or inspect the file diff for those edits.
+preview to see new platforms, version changes and missing fields that
+would be filled. It shows field names without printing the download URLs.
 
 ## Inspect a lock
 
