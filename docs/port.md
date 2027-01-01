@@ -17,6 +17,8 @@ CLI can execute a supported workflow with no Rust mise on `PATH`.
 | `run NAME -- ARGS` | Run shell commands or executable file tasks in their configured directory with project and task variables. |
 | `run -j 4 A ::: B` | Schedule several roots with bounded concurrency. Share identical dependencies and respect `depends`, `depends_post` and `wait_for`. |
 | `run --timings NAME` | Print elapsed time for successful tasks to standard error. |
+| `run --timeout 30s NAME` | Limit the time spent running the entire graph. A task's own `timeout` limits each command separately. |
+| `run --global NAME`, `run --no-global NAME` | Select global or local task definitions. The latter keeps global environment settings. |
 | `run --dry-run NAME`, `run --force NAME` | Plan without execution or bypass `skip_if` and source/output freshness checks. |
 
 The scheduler validates the selected jobs before launch. It respects task
@@ -26,6 +28,19 @@ task directory with the task environment and all three standard streams
 redirected to `/dev/null`. Exit zero skips the task, a nonzero exit runs it,
 and a timeout or signal fails it. Parallel output is interleaved. Rust's default prefixes, colors,
 progress bars, interactive selection and full output modes can differ.
+
+Use `[settings.task]` or the corresponding environment variables to set
+`skip`, `skip_depends`, `quiet`, `timeout` and `timings`. For example,
+`MISE_TASK_SKIP=unit,lint` leaves both tasks in the graph but skips their
+commands, even with `--force`. A wildcard can match a task's own name, an
+alias or a file task's name with its extension. Dependencies run once per
+unique task and argument list.
+
+Freshness compares the newest source or task definition to the oldest output.
+The setting `task.source_freshness_equal_mtime_is_fresh` allows equal timestamps.
+This port does not persist source snapshots, so replacing inputs while preserving
+older timestamps can change the result relative to Rust. Use `--force` when
+timestamps are unreliable. Content hashing requires upstream mise.
 
 Named templates can supply task defaults. For arguments, use a TOML `usage`
 string or `#USAGE` declarations in a task file. The parser handles required and
@@ -61,8 +76,9 @@ Do not rely on it for projects whose correctness depends on those features.
 
 ## Configuration and environment
 
-- Use `-C DIR` to select a project, `-E PROFILE` to request a profile and
-  `--no-config` to skip configuration discovery. Normal discovery handles
+- Use `-C DIR` to select a project, repeated `-E PROFILE` flags to layer profiles
+  in order, and `--no-config` to skip configuration discovery. Pass a literal
+  `--no-config` to a task after `--`. Normal discovery handles
   layered TOML, local variants, selected global files and `.tool-versions`.
 - `config ls --json` lists sources. `vars --json-extended` includes sources for
   resolved variables. `settings get KEY` reads an explicit setting and

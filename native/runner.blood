@@ -13,6 +13,7 @@ pub struct Job {
     pub silent: bool = false,
     /// Step zero is a silent skip_if check. Only an ordinary exit can decide it.
     pub condition: bool = false,
+    pub skip: bool = false,
     /// Absolute paths of defining configuration and file tasks, for freshness.
     pub definitions: Vec<str> = [],
     /// Human-readable labels, separate from the potentially sensitive argv.
@@ -29,6 +30,7 @@ pub struct Options {
     pub force: bool = false,
     pub continue_on_error: bool = false,
     pub equal_mtime_is_fresh: bool = false,
+    pub timeout_ns: u64 = 0,
 }
 
 priv struct Schedule {
@@ -193,6 +195,11 @@ priv fn execute(
     std.os.EpollSys, std.os.Libc, std.sys.Clock,
 } {
     let code: u8 = 0
+    // This deadline spans the entire graph, including checks and children
+    // still running when another command finishes. Keep-going cannot reset it.
+    let limit = if opts.timeout_ns == 0 { std.u64.MAX } else {
+        std.num.min(std.u64.saturating_add(std.sys.Clock.now(), opts.timeout_ns), std.u64.MAX - 1)
+    }
     // Track each task from its first launched step to its final successful
     // step, independently of other concurrent tasks and prerequisite time.
     let starts: Vec<u64> = if opts.timings { Vec.filled(jobs.len(), 0) } else { [] }
@@ -204,10 +211,15 @@ priv fn execute(
             let .Some(slot) = plan.ready.pop() else { break }
             let interrupted = std.sys.Signals.try_recv(watch) catch { e => { return failure("signals", e) } }
             if interrupted is .Some(sig) { return 128 + sig.number().to_u8() }
+            if limit != std.u64.MAX && std.sys.Clock.now() >= limit {
+                std.sys.Stdio.eprintln("mise-blood: run timed out")
+                return 1
+            }
             let id = slot.value
             let step = plan.step[id]
             let verbose = !(opts.quiet || opts.silent || jobs[id].quiet || jobs[id].silent)
-            if jobs[id].commands.is_empty() {
+            if jobs[id].skip || jobs[id].commands.is_empty() {
+                if jobs[id].skip && verbose { std.sys.Stdio.eprintln("[${jobs[id].name}] skipping task") }
                 finish(mut plan, id, false)
                 continue
             }
@@ -227,8 +239,13 @@ priv fn execute(
             }
             if verbose && !(jobs[id].condition && step == 0) { report(jobs[id], step) }
             let budget = jobs[id].commands[step].timeout_ns
-            let deadline = if budget == 0 { std.u64.MAX } else {
-                std.num.min(std.u64.saturating_add(std.sys.Clock.now(), budget), std.u64.MAX - 1)
+            let now = if budget == 0 && limit == std.u64.MAX { 0 } else { std.sys.Clock.now() }
+            if now >= limit {
+                std.sys.Stdio.eprintln("mise-blood: run timed out")
+                return 1
+            }
+            let deadline = if budget == 0 { limit } else {
+                std.num.min(std.u64.saturating_add(now, budget), limit)
             }
             let child = launch(jobs[id], step, opts, stdin) catch {
                 e => {
@@ -245,6 +262,11 @@ priv fn execute(
         let done = match completed(active, fd) {
             .Ok(event) => event,
             .Err(rc) => { return rc },
+        }
+        if done.expired && active[done.index].deadline == limit {
+            // The owner of active will cancel and reap every process group.
+            std.sys.Stdio.eprintln("mise-blood: run timed out")
+            return 1
         }
         let result = active.swap_remove(done.index) catch { NotFound {} => { return 1 } }
         let Active { id, child, .. } = move result

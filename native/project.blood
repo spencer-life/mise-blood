@@ -15,8 +15,14 @@ priv struct Project {
     roots: Vec<str> = [],
     files: Vec<Layer> = [],
     trusted: Vec<str> = [],
-    hidden_layers: Vec<Layer> = [],
+    unfiltered: Vec<Layer> = [],
     config_dir: str,
+}
+
+// Task selection filters definitions, not the precedence of settings. Keep
+// the original layer order when a scope flag removes configuration files.
+priv fn settings_layers(p: Project) -> view Vec<Layer> from { p } {
+    if p.unfiltered.is_empty() { p.files } else { p.unfiltered }
 }
 
 priv fn below(path: str, root: str) -> bool {
@@ -136,7 +142,7 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env } fails { 
     let p = Project { cwd: cwd.clone(), config_dir: config_dir_abs.clone() }
     let global = cli.global_only || (cli.verb == "tasks" && (cli.rest.contains("--global") || cli.rest.contains("-g")))
     let local = cli.local_only || (cli.verb == "tasks" && (cli.rest.contains("--local") || cli.rest.contains("-l") || cli.rest.contains("--no-global")))
-    if global && local { fail invalid("select only one configuration scope") }
+    if global && (local || cli.no_global_tasks) { fail invalid("select only one configuration scope") }
     let trusted = std.sys.Env.var_non_empty("MISE_TRUSTED_CONFIG_PATHS") ?? ""
     for value in trusted.split(":") {
         if value.is_empty() { continue }
@@ -217,9 +223,9 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env } fails { 
                         fail invalid("filtered scope cannot omit tool restrictions")
                     }
                 }
-                p.hidden_layers.push(f.clone())
             }
         }
+        if all.len() != p.files.len() { p.unfiltered = all }
         if global { p.roots.clear() }
     }
     p

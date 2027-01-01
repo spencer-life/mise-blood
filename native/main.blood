@@ -73,8 +73,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     if cli.verbose && !cli.silent {
         std.sys.Stdio.eprintln("mise-blood: loaded ${p.files.len()} configuration files")
     }
-    task_settings(mut cli, p.hidden_layers)?
-    task_settings(mut cli, p.files)?
+    task_settings(mut cli, settings_layers(p))?
     if reading_values {
         read_values(p, cli)?
         return 0
@@ -114,7 +113,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     }
     match cli.verb {
         "install" | "i" | "link" | "ln" => {
-            if !p.hidden_layers.is_empty() { fail invalid("tool management needs the full configuration view") }
+            if !p.unfiltered.is_empty() { fail invalid("tool management needs the full configuration view") }
             for layer in p.files { require_trust(p, layer.source)? }
             let catalog = tool_catalog(p)?
             let result = mbl.tools.manage(catalog, args_for(cli), p.cwd, p.trusted)?

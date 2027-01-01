@@ -11,6 +11,7 @@ Usage: mise-blood [-C DIR] [-E ENV] [--no-config] <command> [arguments]
   tasks validate                          Check tasks without running them
   run [-qnf] [-j N] TASK [-- ARGS]       Run tasks and their dependencies
   run --timings TASK                     Time each completed task
+  run --timeout 30s TASK                 Limit the entire task graph
   env [--json]                            Print the configured environment
   exec [TOOL@VERSION ...] -- CMD [ARGS]  Run inside that environment
   activate bash|zsh --shims               Print static user shim setup
@@ -38,6 +39,7 @@ priv struct Cli {
     rest: Vec<str> = [],
     quiet: bool = false,
     verbose: bool = false,
+    timeout: Option<str> = .None,
     timings: Option<bool> = .None,
     timings_set: bool = false,
     silent: bool = false,
@@ -45,6 +47,7 @@ priv struct Cli {
     no_env: bool = false,
     no_config: bool = false,
     local_only: bool = false,
+    no_global_tasks: bool = false,
     jobs: u64 = 8,
     jobs_set: bool = false,
     force: bool = false,
@@ -97,9 +100,16 @@ priv fn task_settings(mut cli: Cli, layers: Vec<Layer>) fails { Problem } {
 
 priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
     let c = Cli {}
-    c.profile = std.sys.Env.var("MISE_ENV") ?? ""
+    let profiles: Vec<str> = []
     c.no_env = flag_env("MISE_NO_ENV")?
     c.no_config = flag_env("MISE_NO_CONFIG")?
+    // These two flags affect discovery even after a task name. Only the
+    // first standalone delimiter makes later arguments entirely literal.
+    for value in a {
+        if value == "--" { break }
+        if value == "--no-config" { c.no_config = true }
+        if value == "--no-env" { c.no_env = true }
+    }
     c.quiet = flag_env("MISE_QUIET")?
     c.silent = flag_env("MISE_SILENT")?
     c.output_mode = std.sys.Env.var_non_empty("MISE_TASK_OUTPUT") ?? ""
@@ -122,7 +132,11 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
         }
         match s {
             "-C" | "--cd" => c.dir = option_value(a, mut i)?
-            "-E" | "--env" => c.profile = option_value(a, mut i)?
+            "-E" | "--env" | "-P" | "--profile" => profiles.push(option_value(a, mut i)?)
+            _ if s.starts_with("--env=") => profiles.push(s[6..].clone())
+            _ if s.starts_with("--profile=") => profiles.push(s[10..].clone())
+            _ if s.starts_with("-E=") || s.starts_with("-P=") => profiles.push(s[3..].clone())
+            _ if s.starts_with("-E") || s.starts_with("-P") => profiles.push(s[2..].clone())
             "-q" | "--quiet" => c.quiet = true
             "-S" | "--silent" => c.silent = true
             "-s" | "--shell" if c.verb == "run" => c.shell = option_value(a, mut i)?
@@ -156,7 +170,7 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
             "--no-config" => c.no_config = true
             "--no-color" | "--offline" | "--no-config-warnings" => {}
             "-g" | "--global" if c.verb.is_empty() || c.verb == "run" => c.global_only = true
-            "--no-global" if c.verb == "run" => c.local_only = true
+            "--no-global" if c.verb == "run" => c.no_global_tasks = true
             "-l" | "--local" if c.verb.is_empty() => c.local_only = true
             "-n" | "--dry-run" if c.verb == "run" => c.dry = true
             "-f" | "--force" if c.verb == "run" => c.force = true
@@ -166,6 +180,8 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
                 c.timings_set = true
             }
             "--skip-deps" if c.verb == "run" => c.skip_deps = true
+            "--timeout" if c.verb == "run" => c.timeout = .Some(option_value(a, mut i)?)
+            _ if c.verb == "run" && s.starts_with("--timeout=") => c.timeout = .Some(s[10..].clone())
             "--skip-tools" if c.verb == "run" => c.skip_tools = true
             "-o" | "--output" if c.verb == "run" => c.output_mode = option_value(a, mut i)?
             "-d" | "--dir" if c.verb == "run" => c.task_dir = option_value(a, mut i)?
@@ -192,6 +208,16 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
         }
         i += 1
     }
+    let selected: Vec<str> = []
+    for flags in profiles {
+        for name in flags.split(",") { if !name.is_empty() { selected.push(name.clone()) } }
+    }
+    if selected.is_empty() {
+        let defaults = std.sys.Env.var("MISE_ENV") ?? std.sys.Env.var("MISE_PROFILE") ??
+            std.sys.Env.var("MISE_ENVIRONMENT") ?? ""
+        for name in defaults.split(",") { if !name.is_empty() { selected.push(name.clone()) } }
+    }
+    c.profile = std.text.join(selected, ",")
     c.rest = a.slice(i, a.len())
     if c.verb.is_empty() || (c.verb != "run" && c.verb != "exec" && c.rest.contains("--help") && !c.rest.contains("--")) {
         c.verb = "help"

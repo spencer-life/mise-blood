@@ -271,6 +271,164 @@ later = { depends = ["explicit"], run = "touch marker" }
             self.call("run", "a", status=None)
             self.assertFalse(self.marker.exists())
 
+    def test_skipped_vertices_preserve_order_without_starting_their_commands(self):
+        tasks = """[tasks]
+prepare = "echo first"
+finish = "echo last"
+[tasks.work]
+alias = "w"
+depends = ["prepare"]
+depends_post = ["finish"]
+run = "echo middle"
+"""
+        for config, env in (
+            ("", {"MISE_TASK_SKIP": "work"}),
+            ("", {"MISE_TASK_SKIP": "other, work"}),
+            ('[settings.task]\nskip=["work"]\n', {}),
+            ('[settings]\ntask_skip=["work"]\n', {}),
+            ('[settings.task]\nskip=["prepare"]\n', {"MISE_TASK_SKIP": "work"}),
+            (
+                "[settings.task]\nskip_depends=true\n",
+                {"MISE_TASK_SKIP": "work", "MISE_TASK_SKIP_DEPENDS": "0"},
+            ),
+        ):
+            with self.subTest(config=config, env=env):
+                self.config.write_text(config + tasks)
+                self.assertEqual(
+                    self.compare("run", "-q", "--force", "w", **env),
+                    "first\nlast\n",
+                )
+        self.config.write_text(tasks)
+        self.compare("run", "-q", "w", MISE_TASK_SKIP="w")
+        self.compare("run", "-q", "w", MISE_TASK_SKIP="prepare,finish")
+        self.compare("run", "-q", "w", MISE_TASK_SKIP_DEPENDS="1")
+        self.config.write_text(
+            tasks
+            + """skip_if = "touch marker"
+usage = 'arg "<required>"'
+"""
+        )
+        self.compare("run", "-q", "w", MISE_TASK_SKIP="work")
+        self.assertFalse(self.marker.exists())
+        self.config.write_text('[settings.task]\nskip="work"\n' + tasks)
+        self.compare("run", "-q", "work", status=1)
+
+    def test_whole_run_timeout_covers_multiple_commands_and_other_workers(self):
+        tasks = """[tasks]
+first = ["sleep 0.12", "sleep 0.12; echo late >> marker"]
+second = "sleep 0.25; echo late >> marker"
+fast = "echo done"
+"""
+        for cfg, flags, env in (
+            ("", ["--timeout", "180ms"], {}),
+            ("", [], {"MISE_TASK_TIMEOUT": "180ms"}),
+            ('[settings.task]\ntimeout="180ms"\n', [], {}),
+        ):
+            with self.subTest(cfg=cfg, env=env, flags=flags):
+                self.config.write_text(cfg + tasks)
+                for binary in (self.rust, self.blood):
+                    result = self.call(
+                        "run",
+                        "-q",
+                        *flags,
+                        "-c",
+                        "-j",
+                        "2",
+                        "first",
+                        ":::",
+                        "second",
+                        status=1,
+                        binary=binary,
+                        **env,
+                    )
+                    self.assertIn("timed out", result.stderr)
+        self.compare("run", "-q", "--timeout=2s", "fast", MISE_TASK_TIMEOUT="1ms")
+        self.assertFalse(self.marker.exists())
+
+    def test_task_quiet_hides_commands_but_keeps_program_output(self):
+        for cfg, env in (
+            ("", {"MISE_TASK_QUIET": "true"}),
+            ("[settings.task]\nquiet=true\n", {}),
+        ):
+            self.config.write_text(cfg + '[tasks]\nshow="echo output"\n')
+            for binary in (self.rust, self.blood):
+                result = self.call("run", "show", binary=binary, **env)
+                self.assertEqual(result.stdout, "output\n")
+                self.assertEqual(result.stderr, "")
+
+    def test_freshness_settings_can_treat_equal_times_as_fresh(self):
+        tasks = """[tasks.build]
+sources = ["input"]
+outputs = ["output"]
+run = "touch marker"
+"""
+        # Rust persists metadata snapshots by task name. Keep one identity
+        # per test so changing the config cannot invalidate an earlier snapshot.
+        for task, cfg, env in (
+            ("first", "", {"MISE_TASK_SOURCE_FRESHNESS_EQUAL_MTIME_IS_FRESH": "true"}),
+            (
+                "build",
+                "[settings.task]\nsource_freshness_equal_mtime_is_fresh=true\n",
+                {},
+            ),
+        ):
+            self.config.write_text(cfg + tasks.replace("tasks.build", f"tasks.{task}"))
+            stamp = self.config.stat().st_mtime_ns + 5_000_000_000
+            for name in ("input", "output"):
+                path = self.p / name
+                path.touch()
+                os.utime(path, ns=(stamp, stamp))
+            self.compare("run", "-q", task, **env)
+            self.assertFalse(self.marker.exists())
+        self.call(
+            "run",
+            "-q",
+            "build",
+            status=1,
+            MISE_TASK_SOURCE_FRESHNESS_HASH_CONTENTS="true",
+        )
+        self.assertFalse(self.marker.exists())
+
+    def test_mise_header_requires_column_zero_and_a_literal_space(self):
+        check = self.p / "mise-tasks/check"
+        check.parent.mkdir()
+        for prefix in ("  #MISE ", "\t#MISE ", "#MISE", "#MISE\t", "#[MISE]"):
+            with self.subTest(prefix=prefix):
+                check.write_text(
+                    f'#!/bin/sh\n{prefix}skip_if="touch marker; true"\necho main\n'
+                )
+                check.chmod(0o700)
+                self.assertEqual(self.compare("run", "-q", "check"), "main\n")
+                self.assertFalse(self.marker.exists())
+        check.write_text("""#!/bin/sh
+# MISE env . FOO="ok"
+#MISE raw_args=true
+#[MISE] skip_if='test "$FOO" = "ok"'
+touch marker
+""")
+        self.compare("run", "-q", "check")
+        self.assertFalse(self.marker.exists())
+
+    def test_wildcard_dependencies_include_aliases_once_and_propagate_failure(self):
+        self.config.write_text("""[tasks.verify]
+alias = ["front:test", "front:unit"]
+run = "exit 7"
+[tasks."front:lint"]
+run = "true"
+[tasks.check]
+depends = ["front:*"]
+run = "touch marker"
+""")
+        self.compare("run", "-q", "-j", "1", "check", status=7)
+        self.assertFalse(self.marker.exists())
+        self.config.write_text(self.config.read_text().replace("exit 7", "echo once"))
+        self.assertEqual(self.compare("run", "-q", "-j", "1", "front:*"), "once\n")
+        script = self.p / "mise-tasks/probe.sh"
+        script.parent.mkdir()
+        script.write_text("#!/bin/sh\necho file\n")
+        script.chmod(0o700)
+        self.compare("run", "-q", "*.sh")
+
     def test_invalid_task_field_types_stop_before_any_prerequisite(self):
         for field in (
             "timeout = 2",
@@ -485,6 +643,71 @@ run = "echo work"
         self.assertEqual(json.loads(result)["CHOICE"], "local")
         self.compare("env", "--json", MISE_NO_ENV="true")
         self.compare("exec", "--", "sh", "-c", "echo $CHOICE", MISE_NO_ENV="1")
+
+    def test_late_no_config_flag_blocks_discovery_until_literal_delimiter(self):
+        for args in (
+            ["run", "-q", "probe", "--no-config"],
+            ["probe", "--no-config"],
+            ["run", "-q", "probe", ":::", "second", "--no-config"],
+        ):
+            self.compare(*args, status=1)
+            self.assertFalse(self.marker.exists())
+        self.config.write_text('[tasks]\nargs="echo"\n')
+        self.compare("run", "-q", "args", "--", "--no-config")
+
+    def test_repeated_profiles_reach_every_child_in_order(self):
+        command = 'echo "$A $B $V $MISE_ENV $__MISE_ENV_GIVEN $__MISE_ENV_SELECTED"'
+        self.config.write_text(f"[tasks]\nprobe='{command}'\n")
+        (self.p / "mise.qa.toml").write_text('[env]\nA="a"\nV="first"\n')
+        (self.p / "mise.dev.toml").write_text('[env]\nB="b"\nV="last"\n')
+        for flags, env in (
+            (["-E", "qa", "-E", "dev"], {}),
+            (["--profile=qa", "-Pdev"], {}),
+            (["-Eqa,dev"], {"MISE_ENV": "dev"}),
+            ([], {"MISE_PROFILE": "qa,dev"}),
+            ([], {"MISE_ENVIRONMENT": "qa,dev"}),
+        ):
+            with self.subTest(flags=flags, env=env):
+                self.compare(*flags, "run", "-q", "probe", **env)
+                self.compare(*flags, "exec", "--", "sh", "-c", command, **env)
+        self.config.write_text(PROBE)
+        (self.p / "mise.qa.toml").write_text("[settings.sandbox]\ndeny_env=true\n")
+        self.call("-E", "qa", "-E", "dev", "run", "probe", status=1)
+        self.call("run", "probe", MISE_PROFILE="qa", status=1)
+        self.assertFalse(self.marker.exists())
+
+    def test_no_global_filters_tasks_but_keeps_environment_for_skip_if(self):
+        directory = Path(self.env["MISE_CONFIG_DIR"])
+        (directory / "config.toml").write_text(
+            '[env]\nALREADY_DONE="1"\n[tasks]\nother="echo global"\n'
+        )
+        self.env["MISE_TRUSTED_CONFIG_PATHS"] += ":" + str(directory)
+        self.config.write_text("""[tasks.check]
+skip_if = 'test "$ALREADY_DONE" = 1'
+run = "echo ran >> marker"
+""")
+        self.compare("run", "--no-global", "-q", "check")
+        self.compare("run", "--no-global", "-q", "other", status=1)
+        self.assertFalse(self.marker.exists())
+
+    def test_global_task_filter_preserves_settings_precedence(self):
+        directory = Path(self.env["MISE_CONFIG_DIR"])
+        self.env["MISE_TRUSTED_CONFIG_PATHS"] += ":" + str(directory)
+        (directory / "config.toml").write_text("""[settings.task]
+skip = ["first"]
+[tasks]
+first = "echo prepare"
+check = {depends=["first"], run="echo main"}
+""")
+        self.config.write_text('[settings.task]\nskip=["check"]\n')
+        args = ("run", "-q", "--global", "check")
+        self.assertEqual(self.compare(*args), "prepare\n")
+        self.config.write_text("[settings.task]\nskip=[]\n")
+        self.assertEqual(self.compare(*args), "prepare\nmain\n")
+        (directory / "config.override.toml").write_text(
+            '[settings.task]\nskip=["first"]\n'
+        )
+        self.assertEqual(self.compare(*args), "main\n")
 
     def test_legacy_system_directory_cannot_bypass_restrictions(self):
         legacy = self.root / "legacy"

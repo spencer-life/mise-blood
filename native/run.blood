@@ -6,7 +6,7 @@ priv fn timeout_ns(s: str) -> u64 fails { Problem } {
     while i < s.len() && std.text.is_ascii_digit(s.byte(i)) { i += 1 }
     let factor: u64 = match s[i..] {
         "ms" => 1000000
-        "s" => 1000000000
+        "s" | "" => 1000000000
         "m" => 60000000000
         "h" => 3600000000000
         "d" => 86400000000000
@@ -71,6 +71,7 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
         else { t.root.clone() }
     if !(std.sys.Fs.stat(cwd)?.kind is .Dir) { fail invalid("invalid task directory: $cwd") }
     let file = if t.file.is_empty() { t.source.clone() } else { t.file.clone() }
+    child_profiles(mut env, cli)?
     assign(mut env, "MISE_ORIGINAL_CWD", std.path.resolve(".")?)?
     assign(mut env, "MISE_PROJECT_ROOT", t.root)?
     assign(mut env, "MISE_TASK_NAME", t.name)?
@@ -176,7 +177,10 @@ priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
         if !t.usage.is_empty() { output("${t.usage}\n")? }
         return 0
     }
-    let plan = plan_tasks(b, requested, cli.skip_deps)?
+    let cfg = run_settings(p, cli)?
+    if cli.timeout is .Some(limit) && limit.is_empty() { fail invalid("missing timeout") }
+    let budget = timeout_ns(cfg.timeout)?
+    let plan = plan_tasks(b, requested, cfg.skip_deps)?
     let scopes: Map<str, TaskScope> = Map.new()
     let positions: Vec<u64> = Vec.filled(plan.calls.len(), 0)
     let jobs: Vec<mbl.runner.Job> = []
@@ -185,17 +189,27 @@ priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
     for index in plan.order {
         let call = plan.calls[index]
         let .Some(t) = b.tasks.get_view(call.name) else { fail invalid("unknown task: ${call.name}") }
-        let root = if t.global { p.cwd } else { t.root }
-        if !scopes.contains(root) { scopes.insert(root.clone(), scope_for(p, root, cli)?) }
-        let .Some(ctx) = scopes.get_view(root) else { fail invalid("missing project scope") }
-        let job = task_job(t, call, p, cli, ctx.base, ctx.catalog, ctx.resolved)?
+        let job = if cfg.skip.contains(t.name) {
+            // Keep the vertex to order its dependencies. The skipped task
+            // must never prepare arguments, resolve tools or run skip_if.
+            require_trust(p, t.source)?
+            mbl.runner.Job { name: t.name.clone(), skip: true }
+        } else {
+            if cfg.hash_sources && !t.sources.is_empty() && !cli.force {
+                fail unsupported("content-hash source freshness")
+            }
+            let root = if t.global { p.cwd } else { t.root }
+            if !scopes.contains(root) { scopes.insert(root.clone(), scope_for(p, root, cli)?) }
+            let .Some(ctx) = scopes.get_view(root) else { fail invalid("missing project scope") }
+            task_job(t, call, p, cli, ctx.base, ctx.catalog, ctx.resolved)?
+        }
         for dep in call.deps { job.deps.push(positions[dep]) }
         positions[index] = jobs.len()
         jobs.push(job)
     }
     mbl.runner.run(jobs, mbl.runner.Options {
-        jobs: cli.jobs, quiet: cli.quiet, silent: cli.silent || cli.output_mode == "silent",
-        timings: cli.timings ?? false,
+        jobs: cli.jobs, quiet: cfg.quiet, silent: cli.silent || cli.output_mode == "silent",
+        timings: cli.timings ?? false, equal_mtime_is_fresh: cfg.equal_mtime, timeout_ns: budget,
         force: cli.force, dry_run: cli.dry, continue_on_error: cli.keep_going,
     })
 }

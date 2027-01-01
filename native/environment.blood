@@ -1,5 +1,14 @@
 namespace mbl
 
+// Keep nested commands on the same profiles as this invocation. Automatic
+// profile expansion and rc-file selection are refused during discovery.
+priv fn child_profiles(mut env: Changes, cli: Cli) fails { Problem } {
+    if cli.profile.is_empty() { return }
+    for key in ["MISE_ENV", "__MISE_ENV_GIVEN", "__MISE_ENV_SELECTED"] {
+        assign(mut env, key, cli.profile)?
+    }
+}
+
 /// Keep the delta separate. env --json must not dump the inherited environment.
 priv struct Changes {
     set: Map<str, str> = Map.new(),

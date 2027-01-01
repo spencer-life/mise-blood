@@ -14,8 +14,7 @@ priv fn exclude(mut b: Book, root: str, name: str) needs { std.sys.Fs, std.sys.E
 }
 
 priv fn load_exclusions(mut b: Book, p: Project) needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
-    exclude_layers(mut b, p.hidden_layers)?
-    exclude_layers(mut b, p.files)?
+    exclude_layers(mut b, settings_layers(p))?
     for value in (std.sys.Env.var_non_empty("MISE_TASK_DISABLE_PATHS") ?? "").split(":") {
         if !value.is_empty() { exclude(mut b, p.cwd, value)? }
     }

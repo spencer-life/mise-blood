@@ -56,7 +56,13 @@ priv fn expand_names(b: Book, pattern: str) -> Vec<str> from {} fails { Problem 
         for key in b.tasks.keys_view() {
             if walk.glob_at(glob, 0, key.replace(":", "/"), 0, .Sensitive) { names.push(key.clone()) }
         }
+        for alias in b.aliases.keys_view() {
+            if walk.glob_at(glob, 0, alias.replace(":", "/"), 0, .Sensitive) {
+                names.push(canonical_name(b, alias))
+            }
+        }
         names.sort()
+        names.dedup()
         if !names.is_empty() { return names }
     }
     fail invalid("unknown task: $pattern")

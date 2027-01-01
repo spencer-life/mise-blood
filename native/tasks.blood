@@ -106,35 +106,56 @@ priv struct TaskHeaders {
     usage: str = "",
 }
 
+// Distinguish a TOML key (including quoted or spaced dotted parts) from a
+// usage directive with properties. Parse the key even when its value is
+// malformed so the caller's TOML parser reports the invalid declaration.
+priv fn header_assignment(line: str) -> bool {
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < line.len() {
+        let ch = line.byte(i)
+        if quote != 0 {
+            if quote == '"' && ch == '\\' { i += 1 }
+            else if ch == quote { quote = 0 }
+        } else if ch == '\'' || ch == '"' { quote = ch }
+        else if ch == '=' {
+            let key = line[0..i].trim()
+            if std.text.split_whitespace(key).len() == 1 { return true }
+            return (try toml.parse("$key = true")).is_ok()
+        }
+        i += 1
+    }
+    false
+}
+
 // A single block of usage comments, optionally interleaved with MISE
 // configuration or empty comments. Ignore later examples in the script body.
 priv fn task_headers(text: str) -> TaskHeaders {
     let headers = TaskHeaders {}
     let ended = false
     for line in text.lines() {
-        let trimmed = line.trim()
         let header = false
         for mark in ["#", "//", "::", "--"] {
-            if !trimmed.starts_with(mark) { continue }
-            let body = trimmed[mark.len()..].trim()
+            if !line.starts_with(mark) { continue }
+            let body = line[mark.len()..].trim()
             if body.is_empty() { header = true; break }
             let off: u64 = if body.starts_with("USAGE") { 5 }
                 else if body.starts_with("[USAGE]") { 7 }
                 else if body.starts_with("MISE") { 4 }
                 else if body.starts_with("[MISE]") { 6 }
                 else { 0 }
-            if off == 0 { break }
+            if off == 0 || off == body.len() || !std.text.is_ascii_space(body.byte(off)) { break }
             let declaration = body[off..].trim()
-            if off == 4 || off == 6 {
-                let eq = declaration.find_from("=", 0) ?? declaration.len()
-                if eq < declaration.len() && std.text.split_whitespace(declaration[0..eq].trim()).len() == 1 {
-                    headers.config.push(declaration)
-                    headers.config.push("\n")
-                    header = true
-                    break
-                }
+            if (off == 4 || off == 6) && header_assignment(declaration) {
+                // Config requires a literal space after MISE. Usage supports
+                // tabs too. Neither can start inside an indented shell block.
+                if body.byte(off) != ' ' { break }
+                headers.config.push(declaration)
+                headers.config.push("\n")
+                header = true
+                break
             }
-            if !ended && line.starts_with(mark) {
+            if !ended {
                 headers.usage.push(declaration)
                 headers.usage.push("\n")
                 header = true
@@ -235,7 +256,7 @@ priv fn task_book(p: Project, cli: Cli) -> Book needs { std.sys.Fs, std.sys.Rand
     let b = Book { tasks: std.SecureMap.new()?, aliases: std.SecureMap.new()? }
     if cli.no_config { return b }
     load_exclusions(mut b, p)?
-    if !cli.local_only && !(cli.verb == "tasks" && (cli.rest.contains("-l") || cli.rest.contains("--local") || cli.rest.contains("--no-global"))) {
+    if !cli.local_only && !cli.no_global_tasks && !(cli.verb == "tasks" && (cli.rest.contains("-l") || cli.rest.contains("--local") || cli.rest.contains("--no-global"))) {
         tasks_at(mut b, p, p.config_dir, true)?
     }
     for root in p.roots { tasks_at(mut b, p, root, false)? }

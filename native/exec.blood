@@ -103,6 +103,7 @@ priv fn with_environment(p: Project, cli: Cli) -> u8 needs {
         print_env(changes, cli.rest, resolved)?
         return 0
     }
+    child_profiles(mut changes, cli)?
     run_external(argv, changes, p.cwd)?
 }
 
