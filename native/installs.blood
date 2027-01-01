@@ -1,0 +1,21 @@
+namespace mbl
+
+priv fn installs(p: Project, cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let catalog = tool_catalog(p)?
+    if !mbl.tools.identity_enabled(catalog) {
+        fail invalid("installs requires experimental = true and install_layout = \"identity\"")
+    }
+    if mbl.layout.value("MISE_INSTALL_STORE_DIR").is_some() ||
+        mbl.layout.value("MISE_SHARED_INSTALL_DIRS").is_some() {
+        fail unsupported("custom or shared identity stores")
+    }
+    let action = cli.rest.get_cloned(0) ?? "ls"
+    let args: Vec<str> = []
+    for i in 1..cli.rest.len() { args.push(cli.rest[i].clone()) }
+    match action {
+        "ls" | "list" => output(mbl.tools.list_identities(args)?)?
+        _ => fail invalid("usage: installs ls [--json] [--no-header] [TOOL...]")
+    }
+    0
+}

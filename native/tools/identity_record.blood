@@ -1,0 +1,142 @@
+namespace mbl.tools
+
+// Format 1 from mise 2026.12.19. The digest identifies a request and its
+// pinned inputs. Downloads still require independent SHA-256 verification.
+priv struct InstallKey {
+    mode: str = "fallback",
+    backend: str,
+    version: str,
+    platform: str = "linux-x64",
+    options: Map<str, str> = Map.new(),
+    inputs: Map<str, str> = Map.new(),
+}
+
+priv fn identity_field(mut out: std.bytes.Bytes, tag: u8, text: str) {
+    out.push_byte(tag)
+    out.push_u64_le(text.len())
+    out.push_str(text)
+}
+
+priv fn identity_map(mut out: std.bytes.Bytes, tag: u8, entries: Map<str, str>) {
+    let keys = entries.keys()
+    keys.sort()
+    out.push_byte(tag)
+    out.push_u64_le(keys.len())
+    for key in keys {
+        identity_field(mut out, 'k', key)
+        identity_field(mut out, 'x', entries.lookup(key) ?? "")
+    }
+}
+
+priv fn identity_hash(bytes: [u8]) -> str {
+    let digest = std.hash.blake3(bytes)
+    std.text.ascii_lower_str(std.enc.base32_str(digest, .StandardNoPad))
+}
+
+priv fn identity_id(key: InstallKey) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("mise-install-identity")
+    out.push_byte(0)
+    out.push_u32_le(1)
+    identity_field(mut out, 'm', key.mode)
+    identity_field(mut out, 'b', key.backend)
+    identity_field(mut out, 'v', key.version)
+    identity_field(mut out, 'p', key.platform)
+    identity_map(mut out, 'o', key.options)
+    identity_map(mut out, 'i', key.inputs)
+    identity_hash(out.view_of())
+}
+
+priv fn identity_bucket(backend: str) -> str {
+    identity_hash(std.bytes.of_str(backend))[0..13].clone()
+}
+
+priv fn unbound_identity(key: InstallKey) -> InstallKey {
+    let request = key.clone()
+    request.mode = "fallback"
+    request.inputs = Map.new()
+    for name in key.inputs.keys_view() {
+        if name == "generation" || name.starts_with("artifact.") { continue }
+        request.inputs.insert(name.clone(), key.inputs.lookup(name) ?? "")
+    }
+    request
+}
+
+priv fn identity_text(value: str) -> bool {
+    if value.len() > 8192 { return false }
+    for ch in value.chars() {
+        let cp: u32 = ch
+        if cp < 32 || (cp >= 127 && cp <= 159) { return false }
+    }
+    true
+}
+
+priv fn identity_fields(value: toml.Value) -> Option<Map<str, str>> {
+    let .Table(items) = value else { return .None }
+    if items.len() > 256 { return .None }
+    let fields: Map<str, str> = Map.new()
+    for item in items {
+        let .Str(s) = item.value else { return .None }
+        if !identity_text(item.key) || !identity_text(s) { return .None }
+        fields.insert(item.key.clone(), s.clone())
+    }
+    .Some(fields)
+}
+
+priv fn identity_key(t: toml.Value) -> Option<InstallKey> {
+    let mode = t.get_str("mode") ?? return .None
+    let backend = t.get_str("backend") ?? return .None
+    let version = t.get_str("version") ?? return .None
+    let platform = t.get_str("platform") ?? return .None
+    if (mode != "fallback" && mode != "resolved") || !valid_name(backend) ||
+        !valid_version(version) || !identity_text(version) || !asset_label(platform) { return .None }
+    let options = identity_fields(t.get("options") ?? return .None) ?? return .None
+    let inputs = identity_fields(t.get("inputs") ?? return .None) ?? return .None
+    .Some(InstallKey { mode, backend, version, platform, options, inputs })
+}
+
+priv fn identity_document(path: str) -> Option<toml.Value> needs { std.sys.Fs } {
+    let parent = std.path.parent(path) ?? return .None
+    if !canonical(parent) { return .None }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, 256 * 1024) ?? return .None
+    let text = raw.to_str() ?? return .None
+    .Some(toml.parse(text) ?? return .None)
+}
+
+priv fn identity_matches(doc: toml.Value, dir: str, digest: str) -> bool {
+    if doc.get_int("format") != .Some(1) || doc.get_str("algorithm") != .Some("blake3") ||
+        doc.get_str("dir") != .Some(dir.clone()) || doc.get_str("digest") != .Some(digest.clone()) ||
+        doc.get("removing").is_some() { return false }
+    let key = identity_key(doc.get("identity") ?? return false) ?? return false
+    identity_id(key) == digest
+}
+
+priv fn identity_record(root: str, key: InstallKey, id: str) -> str {
+    "$root/.mise/identities/${identity_bucket(key.backend)}/$id.toml"
+}
+
+priv fn identity_selection(root: str, key: InstallKey) -> str {
+    "$root/.mise/selections/${identity_id(unbound_identity(key))}.toml"
+}
+
+priv fn selected_identity(root: str, key: InstallKey) -> Option<str> needs { std.sys.Fs } {
+    let selected = identity_document(identity_selection(root, key)) ?? return .None
+    if selected.get("root").is_some() { return .None }
+    let request = identity_key(selected.get("request") ?? return .None) ?? return .None
+    if identity_id(request) != identity_id(unbound_identity(key)) { return .None }
+    selected.get_str("selected")
+}
+
+test "format 1 agrees with the Rust identity and backend bucket vectors" {
+    let key = InstallKey { backend: "aqua:FiloSottile/age", version: "1.2.1" }
+    let digest = identity_id(key)
+    assert digest == "hlencrstldyjkqnpak2zyr453avqxfjf6so4vopt7au5nsxvzska"
+    assert identity_bucket(key.backend) == "a526e5vry3igy"
+    key.mode = "resolved"
+    key.inputs.insert("artifact.checksum", "sha256:example")
+    key.inputs.insert("generation", "2")
+    assert identity_id(key) != digest
+    assert identity_id(unbound_identity(key)) == digest
+    key.options.insert("version", "other")
+    assert identity_id(unbound_identity(key)) != digest
+}

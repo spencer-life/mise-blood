@@ -150,6 +150,7 @@ priv fn capabilities(command: str = "") -> Capabilities {
             example("install-into --dry-run --json node@24 ./node24"),
             example("install-into --locked --archive FILE TOOL@VERSION PATH", ["write_path"]),
             example("install-into TOOL@VERSION PATH", ["network", "write_path"]),
+            example("installs ls TOOL"),
             example("link TOOL@VERSION DIR", ["write_store"]),
             example("uninstall --dry-run TOOL@X.Y.Z"),
             example("uninstall TOOL@X.Y.Z", ["write_store"]),

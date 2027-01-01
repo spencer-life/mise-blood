@@ -26,6 +26,7 @@ pub struct Catalog {
     pub unsupported: Vec<str> = [],
     pub disabled: Vec<str> = [],
     pub identity: bool = false,
+    pub experimental: bool = false,
     pub management_unsupported: bool = false,
     pub trusted_lock_roots: Vec<str> = [],
     pub other_grants: Vec<mbl.Grant> = [],
@@ -202,6 +203,7 @@ pub fn load(mut c: Catalog, doc: toml.Value, source: str, root: str = "", retiri
             else { c.unsupported.push("invalid lockfile setting") }
         }
         if settings.get_str("install_layout") is .Some(layout) { c.identity = layout == "identity" }
+        if settings.get_bool("experimental") is .Some(enabled) { c.experimental = enabled }
         if settings.get_array("disable_tools") is .Some(disabled) {
             c.disabled.clear()
             for item in disabled {
