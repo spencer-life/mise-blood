@@ -1,0 +1,182 @@
+namespace mbl
+
+priv struct DepOptions {
+    provider: str = "",
+    only: Vec<str> = [],
+    skip: Vec<str> = [],
+    list: bool = false,
+    explain: bool = false,
+    dry: bool = false,
+    force: bool = false,
+    monorepo: bool = false,
+    quiet: bool = false,
+    json: bool = false,
+}
+
+priv fn dep_options(cli: Cli) -> DepOptions needs { std.sys.Env } fails { Problem } {
+    let opts = DepOptions { quiet: cli.quiet || cli.silent, monorepo: flag_env("MISE_MONOREPO")? }
+    let args = cli.rest
+    let i: u64 = if (args.get(0) ?? "") == "install" { 1 } else { 0 }
+    while i < args.len() {
+        let arg = args[i]
+        match arg {
+            "--list" => opts.list = true
+            "--explain" => opts.explain = true
+            "-n" | "--dry-run" => opts.dry = true
+            "-f" | "--force" => opts.force = true
+            "--monorepo" => opts.monorepo = true
+            "--quiet" | "-q" | "--silent" | "-S" => opts.quiet = true
+            "--json" | "-J" => opts.json = true
+            "--only" => opts.only.push(option_value(args, mut i)?)
+            "--skip" => opts.skip.push(option_value(args, mut i)?)
+            _ if arg.starts_with("--only=") && arg.len() > 7 => opts.only.push(arg[7..].clone())
+            _ if arg.starts_with("--skip=") && arg.len() > 7 => opts.skip.push(arg[7..].clone())
+            "add" | "remove" | "rm" | "upgrade" => fail invalid("dependency editing is unavailable")
+            _ if opts.provider.is_empty() && !arg.starts_with("-") && !arg.is_empty() => opts.provider = arg.clone()
+            _ => fail invalid("unexpected dependency inspection option")
+        }
+        i += 1
+    }
+    if !opts.list && !opts.explain && !opts.dry {
+        fail invalid("dependency inspection requires --list, --explain PROVIDER or --dry-run")
+    }
+    if !opts.list && opts.explain && opts.provider.is_empty() { fail invalid("--explain requires a provider") }
+    if !opts.provider.is_empty() { opts.only.push(opts.provider.clone()) }
+    opts
+}
+
+priv fn dep_discover(p: Project, cli: Cli, monorepo: bool) -> Vec<DepProvider>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let providers: Vec<DepProvider> = []
+    if monorepo {
+        let projects = inventory_projects(p, cli, true)?
+        let root = projects[0].cwd
+        let nearest = dep_nearest(p)
+        for current in [true, false] {
+            for child in projects {
+                if (child.cwd == nearest) == current { dep_collect(child, root, mut providers)? }
+            }
+        }
+    } else { dep_collect(p, "", mut providers)? }
+    if (providers.any { provider => provider.report.active }) { inventory_experimental(p, "deps")? }
+    providers
+}
+
+priv fn dep_text(paths: Vec<DepPath>, marks: bool) -> str needs { std.sys.Env } {
+    let text = ""
+    for file in paths {
+        let name = std.text.escape_term_hazards(bom_path(file.path))
+        if marks { text.push("  ${if file.exists { "+" } else { "-" }} $name\n") }
+        else {
+            if !text.is_empty() { text.push(", ") }
+            text.push(name)
+        }
+    }
+    text
+}
+
+priv fn dep_list(rows: Vec<DepReport>) -> str needs { std.sys.Env } {
+    if rows.is_empty() { return "No deps providers found for this project\n" }
+    let text = "Available deps providers:\n"
+    for row in rows {
+        let state = if row.active { "active" } else { "inactive (${row.reason})" }
+        text.push("  ${row.name}\n    status: $state\n    sources: ${dep_text(row.sources, false)}\n")
+        let outputs = row.outputs.clone()
+        for extra in row.optional_outputs { outputs.push(extra.clone()) }
+        text.push("    outputs: ${dep_text(outputs, false)}\n")
+    }
+    text
+}
+
+priv fn dep_explanation(row: DepReport, label: str) -> str needs { std.sys.Env } {
+    let text = "Provider: ${row.name}\nAuto: ${if row.auto { "yes" } else { "no" }}\n"
+    text.push("Sources:\n${dep_text(row.sources, true)}Outputs:\n${dep_text(row.outputs, true)}")
+    if !row.optional_outputs.is_empty() {
+        text.push("Optional outputs:\n${dep_text(row.optional_outputs, true)}")
+    }
+    text.push("Command: $label\n\nStatus: stale (${row.reason})\n")
+    text
+}
+
+// --skip and --only select the working set before considering inactive
+// dependencies. Propagate inactivity across the set without recursive walks.
+priv fn dep_blocked(providers: Vec<DepProvider>, opts: DepOptions) -> Map<str, str> fails { Problem } {
+    let blocked: Map<str, str> = Map.new()
+    let selected: Vec<u64> = []
+    for i in 0..providers.len() {
+        let row = providers[i].report
+        if opts.skip.contains(row.name) || (!opts.only.is_empty() && !opts.only.contains(row.name)) { continue }
+        if !row.active {
+            if !opts.only.is_empty() { fail invalid("provider '${row.name}' is inactive: ${row.reason}") }
+            blocked.insert(row.name.clone(), row.reason.clone())
+        } else { selected.push(i) }
+    }
+    let changed = true
+    while changed && !blocked.is_empty() {
+        changed = false
+        for index in selected {
+            let row = providers[index].report
+            if blocked.contains(row.name) { continue }
+            for other in row.depends {
+                let .Some(reason) = blocked.lookup(other) else { continue }
+                let detail = if reason.starts_with("skipped") { "skipped due to inactive dependency" }
+                    else { "skipped because dependency '$other' is inactive: $reason" }
+                blocked.insert(row.name.clone(), detail)
+                changed = true
+                break
+            }
+        }
+    }
+    blocked
+}
+
+priv fn dep_dry(providers: Vec<DepProvider>, opts: DepOptions) -> u8
+    needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let blocked = dep_blocked(providers, opts)?
+    let rows: Vec<DepReport> = []
+    let warnings = ""
+    let plan = ""
+    for provider in providers {
+        let row = provider.report
+        if !row.active || opts.skip.contains(row.name) || (!opts.only.is_empty() && !opts.only.contains(row.name)) { continue }
+        if blocked.lookup(row.name) is .Some(reason) {
+            warnings.push("miseblood WARN  deps provider '${row.name}' $reason\n")
+            continue
+        }
+        if row.skip_if && !opts.force { fail invalid("cannot evaluate skip_if in a read-only report") }
+        let item = row.clone()
+        if opts.force { item.reason = "forced" }
+        plan.push("miseblood [dry-run] Would install: ${item.name} (${item.reason})\n")
+        rows.push(item)
+    }
+    if opts.json { output("${std.json.encode_pretty(rows)}\n")? }
+    if !opts.quiet {
+        std.sys.Stdio.write_err_bytes(warnings)?
+        if !opts.json { std.sys.Stdio.write_err_bytes(plan)? }
+    }
+    0
+}
+
+priv fn deps_command(p: Project, cli: Cli) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let opts = dep_options(cli)?
+    let providers = dep_discover(p, cli, opts.monorepo)?
+    if opts.list {
+        let rows: Vec<DepReport> = []
+        for provider in providers { rows.push(provider.report.clone()) }
+        if opts.json { output("${std.json.encode_pretty(rows)}\n")? }
+        else { output(dep_list(rows))? }
+        return 0
+    }
+    if !opts.explain { return dep_dry(providers, opts)? }
+    if opts.skip.contains(opts.provider) { fail invalid("cannot explain a skipped provider") }
+    let .Some(provider) = providers.find { item => item.report.name == opts.provider } else {
+        fail invalid("dependency provider not found")
+    }
+    let row = provider.report
+    if !row.active { fail invalid("provider '${row.name}' is inactive: ${row.reason}") }
+    if row.skip_if { fail invalid("cannot evaluate skip_if in a read-only report") }
+    if opts.json { output("${std.json.encode_pretty(row)}\n")? }
+    else { output(dep_explanation(row, provider.label))? }
+    fail invalid("provider '${row.name}' is stale")
+}

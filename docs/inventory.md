@@ -64,3 +64,38 @@ package is transitive.
 
 These inspection commands never invoke Conda, Nix or a task. Adding,
 removing, solving or installing native libraries is outside their scope.
+
+## Inspect dependency providers
+
+Use `deps`, `dep` or `prepare` to inspect the project's `[deps]` declarations.
+The report includes inactive providers and the file each one needs to
+become active. Projects with active providers require experimental mode.
+
+```sh
+MISE_EXPERIMENTAL=1 miseblood deps --list
+MISE_EXPERIMENTAL=1 miseblood deps install --dry-run --only npm
+MISE_EXPERIMENTAL=1 miseblood deps --explain uv
+MISE_EXPERIMENTAL=1 miseblood deps --monorepo --list --json
+```
+
+| Command | What to check |
+| --- | --- |
+| `--list` | Review each provider's activity, sources and outputs. Add `--json` for file existence, automatic mode, optional outputs and dependencies. |
+| `--dry-run` | Preview active providers. Use `--only` and `--skip` with names, or `--force` to preview a forced run. Inactive dependencies can block another provider in the same selection. |
+| `--explain NAME` | Check individual paths. A plus sign means present and a minus sign means missing. An unconfirmed or stale provider exits with status 1. |
+
+The built-in providers are Aube, Bun, npm, pnpm, Yarn, Deno, Go, pip,
+Poetry, uv, Bundler, Composer, Dart, Flutter and Git submodules. Custom
+providers can declare a static relative directory, file patterns, a
+description and local dependencies. Use `--monorepo` with explicit
+configuration roots to qualify provider names such as `//apps/api:uv`.
+As with the tool inventory, review file paths before sharing JSON.
+
+Inspection never runs a package manager, shell command or `skip_if` check.
+The list marks a conditional check as unevaluated. Explanations and
+ordinary previews refuse to guess its result. Human explanations show
+descriptions or built-in command names and hide custom shell commands.
+An existing output directory alone cannot establish freshness. There
+is no native installation receipt yet, so an active provider whose
+outputs exist can still report `no previous state`. Dependency changes
+and installation remain unavailable through this command.

@@ -177,6 +177,7 @@ priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 nee
         "skills" | "skill" => return skills_command(p, cli)?
         "sbom" => return sbom_command(p, cli)?
         "packages" | "pkg" => return packages_command(p, cli)?
+        "deps" | "dep" | "prepare" => return deps_command(p, cli)?
         "lock" => return lock_command(p, cli)?
         "install-into" => return install_into(p, cli)?
         "installs" => return installs(p, cli)?

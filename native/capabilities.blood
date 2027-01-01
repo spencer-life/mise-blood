@@ -33,6 +33,7 @@ priv fn command_name(word: str) -> str {
         "bs" => "bootstrap"
         "cfg" | "toml" => "config"
         "complete" | "completions" => "completion"
+        "dep" | "prepare" => "deps"
         "dr" => "doctor"
         "e" => "env"
         "g" | "gen" => "generate"
@@ -172,6 +173,9 @@ priv fn capabilities(command: str = "") -> Capabilities {
             example("sbom --no-global --json"),
             example("packages ls"),
             example("packages why PACKAGE"),
+            example("deps --list --json"),
+            example("deps --explain PROVIDER"),
+            example("deps install --dry-run"),
             example("lock --sidecars --json"),
             example("lock --dry-run --json", ["network"]),
             example("lock", ["network", "write_project"]),

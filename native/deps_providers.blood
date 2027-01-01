@@ -1,0 +1,209 @@
+namespace mbl
+
+priv struct DepDefaults {
+    sources: Vec<str> = [],
+    outputs: Vec<str> = [],
+    optional: Vec<str> = [],
+    command: str = "",
+}
+
+@derive(std.Json)
+priv struct DepReport {
+    name: str,
+    active: bool,
+    auto: bool,
+    skip_if: bool,
+    reason: str,
+    sources: Vec<DepPath>,
+    outputs: Vec<DepPath>,
+    optional_outputs: Vec<DepPath>,
+    depends: Vec<str>,
+}
+
+// Human explanations include known command labels and descriptions.
+// Keep configured shell commands and environment values out of reports.
+priv struct DepProvider {
+    report: DepReport,
+    label: str,
+}
+
+priv fn dep_defaults(id: str) -> DepDefaults {
+    match id {
+        "npm" => DepDefaults { sources: ["package-lock.json", "package.json"],
+            outputs: ["node_modules"], command: "npm install" }
+        "pnpm" | "aube" => DepDefaults { sources: ["$id-lock.yaml", "package.json"],
+            outputs: ["node_modules"], command: "$id install" }
+        "bun" => DepDefaults { sources: ["bun.lockb", "package.json"],
+            outputs: ["node_modules"], command: "bun install" }
+        "yarn" => DepDefaults { sources: ["yarn.lock", "package.json"],
+            outputs: ["node_modules"], command: "yarn install" }
+        "deno" => DepDefaults { sources: ["deno.lock", "deno.json", "deno.jsonc", "package.json"],
+            optional: ["node_modules"], command: "deno install" }
+        "go" => DepDefaults { sources: ["go.mod", "go.sum"], optional: ["vendor"], command: "go mod download" }
+        "pip" => DepDefaults { sources: ["requirements.txt"], optional: [".venv"], command: "pip install" }
+        "poetry" => DepDefaults { sources: ["poetry.lock", "pyproject.toml"], optional: [".venv"], command: "poetry install" }
+        "uv" => DepDefaults { sources: ["uv.lock", "pyproject.toml"], optional: [".venv"], command: "uv sync" }
+        "bundler" => DepDefaults { sources: ["Gemfile.lock", "Gemfile"],
+            optional: ["vendor/bundle"], command: "bundle install" }
+        "composer" => DepDefaults { sources: ["composer.lock", "composer.json"],
+            outputs: ["vendor"], command: "composer install" }
+        "dart" | "flutter" => DepDefaults { sources: ["pubspec.yaml", "pubspec.lock"],
+            outputs: [".dart_tool/package_config.json"], command: "$id pub get" }
+        "git-submodule" => DepDefaults { sources: [".gitmodules"], command: "git submodule update --init --recursive" }
+        _ => DepDefaults {}
+    }
+}
+
+priv fn dep_applicability(id: str, dir: str, doc: toml.Value, mut defaults: DepDefaults) -> str
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if defaults.sources.is_empty() {
+        let .Some(run) = doc.get_str("run") else { return "missing run command" }
+        if run.trim().is_empty() { return "run command is empty" }
+        return ""
+    }
+    let file = defaults.sources[0]
+    if !dep_file(dir, file)? {
+        if id != "bun" { return "missing $file" }
+        if !dep_file(dir, "bun.lock")? {
+            defaults.sources = ["package.json"]
+            return "missing bun.lockb or bun.lock"
+        }
+        defaults.sources = ["bun.lock", "package.json"]
+    }
+    if id == "git-submodule" {
+        let body = status_text(std.path.join(dir, ".gitmodules"))?
+        if body.is_empty() { return "empty .gitmodules" }
+        if doc.get("outputs").is_none() { defaults.outputs = dep_submodules(body)? }
+    }
+    if id == "go" && dep_stat(std.path.join(dir, "vendor"))?.is_some() { defaults.command = "go mod vendor" }
+    ""
+}
+
+priv fn dep_workspace(id: str, dir: str, mut sources: Vec<str>)
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if id == "uv" {
+        for member in dep_uv_members(dir)? { sources.push(member.clone()) }
+    }
+    if id != "aube" && id != "pnpm" { return }
+    let chosen = ""
+    for file in ["aube-workspace.yaml", "pnpm-workspace.yaml"] {
+        if !dep_file(dir, file)? { continue }
+        if chosen.is_empty() { chosen = file.clone() }
+        if id == "aube" || file == "pnpm-workspace.yaml" { sources.push(file.clone()) }
+    }
+    if chosen.is_empty() || sources.len() == 2 { return }
+    for member in dep_node_members(dir, chosen)? { sources.push(member.clone()) }
+}
+
+priv fn dep_fields(doc: toml.Value) fails { Problem } {
+    let .Table(fields) = doc else { fail invalid("expected a deps provider table") }
+    for item in fields {
+        let valid = match item.key {
+            "auto" => doc.get_bool("auto").is_some()
+            "depends" | "sources" | "outputs" => item.value is .Array(_)
+            "run" | "skip_if" | "dir" | "description" | "timeout" => item.value is .Str(_)
+            "env" | "upgrade" => item.value is .Table(_)
+            _ => false
+        }
+        if !valid { fail invalid("unknown or invalid deps provider field") }
+    }
+}
+
+priv fn dep_reason(sources: Vec<DepPath>, outputs: Vec<DepPath>, optional: Vec<DepPath>) -> str {
+    if (outputs.any { file => !file.exists }) { return "outputs missing" }
+    if sources.is_empty() && outputs.is_empty() && optional.is_empty() { return "no sources or outputs defined" }
+    // An existing directory cannot establish freshness without a native receipt.
+    "no previous state"
+}
+
+priv fn dep_provider(id: str, prefix: str, root: str, doc: toml.Value) -> Option<DepProvider>
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    dep_fields(doc)?
+    let defaults = dep_defaults(id)
+    if defaults.command.is_empty() && doc.get("upgrade").is_some() && doc.get("run").is_none() { return .None }
+    let directory = doc.get_str("dir") ?? "."
+    if dep_glob(directory) || directory.contains("{") { fail invalid("expected a literal dependency directory") }
+    let dir = dep_relative(root, directory)?
+    if dep_stat(dir)? is .Some(meta) && !(meta.kind is .Dir) { fail invalid("invalid deps provider directory") }
+    let inactive = dep_applicability(id, dir, doc, mut defaults)?
+    if doc.get("sources").is_some() { defaults.sources = field_list(doc, "sources")? }
+    else { dep_workspace(id, dir, mut defaults.sources)? }
+    if doc.get("outputs").is_some() {
+        defaults.outputs = field_list(doc, "outputs")?
+        defaults.optional = []
+    }
+    let sources = dep_paths(dir, defaults.sources, false)?
+    let outputs = dep_paths(dir, defaults.outputs, true)?
+    if (id == "dart" || id == "flutter") && doc.get("outputs").is_none() {
+        if dep_dart_output(dir, root)? is .Some(file) { outputs = [file] }
+    }
+    let optional = dep_paths(dir, defaults.optional, false)?
+    let depends: Vec<str> = []
+    for other in field_list(doc, "depends")? {
+        if !release_label(other) { fail invalid("expected a local deps provider name") }
+        depends.push("$prefix$other")
+    }
+    let active = inactive.is_empty()
+    let conditional = doc.get("skip_if").is_some()
+    let reason = if !active { inactive } else if conditional { "skip_if unevaluated" }
+        else { dep_reason(sources, outputs, optional) }
+    let report = DepReport { name: "$prefix$id", active, auto: doc.get_bool("auto") ?? false, skip_if: conditional,
+        reason, sources, outputs, optional_outputs: optional, depends }
+    let fallback = if doc.get("run").is_some() { "custom command (hidden)" } else { defaults.command.clone() }
+    let label = doc.get_str("description") ?? fallback
+    .Some(DepProvider { report, label: std.text.escape_term_hazards(label) })
+}
+
+priv fn dep_nearest(p: Project) -> str {
+    let root = p.cwd.clone()
+    for layer in p.files {
+        if !layer.global { root = layer.root.clone() }
+    }
+    root
+}
+
+priv fn dep_collect(p: Project, monorepo: str, mut providers: Vec<DepProvider>)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let ordinary = monorepo.is_empty()
+    let root = if ordinary { dep_nearest(p) } else { p.cwd.clone() }
+    let name = if root == monorepo || ordinary { "" } else { std.path.relative(monorepo, root) }
+    if std.text.escape_term_hazards(name) != name || name.contains(":") { fail invalid("invalid dependency project name") }
+    let prefix = if ordinary { "" } else { "//$name:" }
+    let disabled: Set<str> = Set.new()
+    let seen: Set<str> = Set.new()
+    let layers = p.files.clone()
+    layers.reverse()
+    for layer in layers {
+        if layer.global && !ordinary || !layer.global && layer.root != root { continue }
+        let .Some(doc) = layer.doc.get("deps") else { continue }
+        require_trust(p, layer.source)?
+        for id in field_list(doc, "disable")? { let _ = disabled.insert(id.clone()) }
+    }
+    for layer in layers {
+        if layer.global && !ordinary || !layer.global && layer.root != root { continue }
+        let .Some(doc) = layer.doc.get("deps") else { continue }
+        let .Table(entries) = doc else { fail invalid("expected a deps table") }
+        let ids: Vec<str> = []
+        for entry in entries {
+            let id = entry.key
+            if id == "disable" || disabled.contains(id) || !seen.insert(id.clone()) { continue }
+            if !release_label(id) { fail invalid("invalid deps provider name") }
+            ids.push(id.clone())
+        }
+        ids.sort()
+        for id in ids {
+            let data = doc.get(id) ?? fail invalid("missing provider")
+            if dep_provider(id, prefix, layer.root, data)? is .Some(row) { providers.push(row) }
+            if providers.len() > 1024 { fail invalid("too many dependency providers") }
+        }
+    }
+}
+
+test "dependency activation and freshness distinguish missing required and optional outputs" {
+    let missing: Vec<DepPath> = [DepPath { path: "vendor", exists: false }]
+    assert dep_reason([], [], []) == "no sources or outputs defined"
+    assert dep_reason([], missing, []) == "outputs missing"
+    assert dep_reason([], [], missing) == "no previous state"
+    assert dep_defaults("bun").sources[0] == "bun.lockb"
+    assert dep_defaults("unknown").sources.is_empty()
+}

@@ -15,6 +15,7 @@ Tools
   lock                            Pin releases or check the project lockfile
   sbom                            Export CycloneDX JSON for project tools
   packages, pkg                   List or explain native library requirements
+  deps, dep, prepare              Inspect project dependency providers
   reshim                          Create missing launchers for active tools
   tool-stub                       Run a tool specified in a trusted TOML stub
   test-tool                       Check installed commands and their completions
@@ -368,6 +369,17 @@ select an installed version until deactivation. Use 'miseblood sh -u node'
 to follow project configuration again. --unset --all clears Blood selectors
 such as MISEBLOOD_TOOL_NODE and leaves MISE_NODE_VERSION untouched.
 This command never installs tools or edits files.
+"""
+        "deps" | "dep" | "prepare" => """
+deps [install] --list [--monorepo] [--json]
+deps [install] --explain PROVIDER [--monorepo] [--json]
+deps [install] --dry-run [PROVIDER] [--only NAME] [--skip NAME] [--force]
+               [--monorepo] [--json]
+
+Inspect configured dependency providers without executing project commands
+or installing packages. Enable active providers with MISE_EXPERIMENTAL=1.
+An explanation exits with status 1 when freshness cannot be confirmed.
+Use --list to inspect a provider whose skip_if check would run a command.
 """
         "packages" | "pkg" => """
 packages [ls|list] [--task TASK] [--json]
