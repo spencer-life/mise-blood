@@ -20,6 +20,17 @@ priv fn task_doc_list(mut text: str, heading: str, items: Vec<str>) {
     text.push(std.text.join(values, ", "))
 }
 
+// Generated documentation is often committed. Keep per-call argument
+// values and task-local environment assignments out of the document.
+priv fn doc_dependencies(deps: Vec<Dependency>) -> Vec<str> {
+    let names: Vec<str> = []
+    for d in deps {
+        if !d.tag.is_empty() { names.push("tag:${std.text.join(d.tag, ",")}") }
+        if !d.task.is_empty() { names.push(d.task.clone()) }
+    }
+    names
+}
+
 priv fn task_markdown(task: Task, detailed: bool) -> str {
     let name = task_label(task)
     let invocation = std.os.shell_quote(name)
@@ -29,10 +40,10 @@ priv fn task_markdown(task: Task, detailed: bool) -> str {
         text.push(markdown_text(task.description))
     }
     task_doc_list(mut text, "Aliases", task.aliases)
-    task_doc_list(mut text, "Dependencies", task.depends)
+    task_doc_list(mut text, "Dependencies", doc_dependencies(task.depends))
     if detailed {
-        task_doc_list(mut text, "Runs afterward", task.post)
-        task_doc_list(mut text, "Waits for", task.wait_for)
+        task_doc_list(mut text, "Runs afterward", doc_dependencies(task.post))
+        task_doc_list(mut text, "Waits for", doc_dependencies(task.wait_for))
         task_doc_list(mut text, "Tags", task.tags)
         task_doc_list(mut text, "Inputs", task.sources)
         task_doc_list(mut text, "Outputs", task.outputs)

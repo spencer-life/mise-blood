@@ -30,3 +30,9 @@ test "generate file destinations reject traversal and Git internals" {
     assert !generation_hook("../../outside")
     assert generation_hook("commit-msg")
 }
+
+test "generated task documentation omits dependency arguments and environment" {
+    let dep = Dependency { task: "prepare", args: ["internal-argument"] }
+    dep.env.insert("OPT", "internal-setting")
+    assert doc_dependencies([dep, Dependency { tag: ["fast"] }]) == ["prepare", "tag:fast"]
+}
