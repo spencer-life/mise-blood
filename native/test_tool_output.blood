@@ -1,0 +1,108 @@
+namespace mbl
+
+priv fn test_expected(rule: mbl.registry.RegistryCheck, version: str) -> str fails { Problem } {
+    let expected = rule.expected
+    let pieces = version.split(".")
+    if expected.contains("{minor}") && pieces.len() < 2 { fail invalid("expected a version with a minor component") }
+    let triple = std.text.join(pieces.slice(0, std.num.min(3, pieces.len())), ".")
+    let base = std.text.strip_suffix(version, "-lts") ?? version.clone()
+    let release = std.text.strip_suffix(base, "-stable") ?? base
+    expected.replace("{release}", release)
+        .replace("{prefix}", version.split("-")[0])
+        .replace("{without-v}", std.text.strip_prefix(version, "v") ?? version.clone())
+        .replace("{minor}", pieces.get(1) ?? "")
+        .replace("{azure}", std.text.strip_prefix(version, "azure-dev-cli_") ?? version.clone())
+        .replace("{triple}", triple)
+        .replace("{hyphens}", version.replace("_", "-"))
+        .replace("{version}", version)
+}
+
+priv fn clean_test_output(text: str) -> str fails { Problem } {
+    if text.len() > 2097152 { fail invalid("tool test output exceeds 2 MiB") }
+    let bytes = std.bytes.Bytes.new()
+    let pending: ansi.Pending = .None
+    ansi.strip_into(text, mut pending, .All, mut bytes)
+    bytes.to_str() ?? fail invalid("invalid tool test output")
+}
+
+priv fn numeric_triples(line: str) -> str {
+    let results: Vec<str> = []
+    let i: u64 = 0
+    while i < line.len() {
+        if !std.text.is_ascii_digit(line.byte(i)) { i += 1; continue }
+        let start = i
+        let segments: u64 = 0
+        while segments < 3 {
+            while i < line.len() && std.text.is_ascii_digit(line.byte(i)) { i += 1 }
+            segments += 1
+            if i + 1 >= line.len() || line.byte(i) != '.' || !std.text.is_ascii_digit(line.byte(i + 1)) { break }
+            if segments != 3 { i += 1 }
+        }
+        if segments == 3 { results.push(line[start..i].clone()) }
+    }
+    std.text.join(results, "\n")
+}
+
+priv fn probe_line(name: str, line: str) -> str {
+    let words = std.text.split_whitespace(line)
+    match name {
+        "doggo" => words.get(0) ?? ""
+        "fastfetch" => std.text.join(words.slice(0, std.num.min(2, words.len())), " ")
+        "docker-cli" => (words.get(2) ?? "").replace(",", "")
+        "typstyle" => if line.contains("Version:") { words.get(1) ?? "" } else { "" }
+        "mailpit" => if line.contains("mailpit v") { words.get(1) ?? "" } else { "" }
+        "godot" => line.split(".stable")[0].clone()
+        "skeema" => line.split(",")[0].clone()
+        "wash" => words.get(1) ?? ""
+        "zmx" => numeric_triples(line)
+        "sing-box" => words.get(2) ?? ""
+        _ => line.clone()
+    }
+}
+
+// Mirror the pinned registry's output pipelines with data operations. No
+// downloaded program can supply a command or a shell expression here.
+priv fn probe_data(name: str, program: str, text: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    match name {
+        "doggo" | "fastfetch" | "docker-cli" | "typstyle" | "mailpit" | "godot" | "skeema" =>
+            std.text.join(text.lines().map { line => probe_line(name, line) }, "\n")
+        "tusd" | "wash" | "sing-box" | "zmx" => probe_line(name, text.lines().get(0) ?? "")
+        "workerd" => text.replace("-", "")
+        "mole" if text.contains("without sudo") => {
+            let dir = std.path.parent(program) ?? fail invalid("missing tool directory")
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow("$dir/VERSION", 4096)?
+            bytes.to_str() ?? fail invalid("invalid tool version file")
+        }
+        "kubeone" => {
+            let tree = std.json.Cursor.new(text)
+            let node = tree.field("kubeone") ?? fail invalid("missing kubeone metadata")
+            let field = node.field("gitVersion") ?? fail invalid("missing kubeone version")
+            field.as_str() ?? fail invalid("invalid kubeone version")
+        }
+        _ => text.clone()
+    }
+}
+
+priv fn completion_marker(shell: str) -> str {
+    match shell {
+        "bash" | "fish" => "complete -"
+        "zsh" => "compdef"
+        "powershell" => "Register-ArgumentCompleter"
+        _ => ""
+    }
+}
+
+test "registry templates and literal data filters" {
+    let version = "1.2.3-rc1"
+    let cmake = mbl.registry.check_for("cmake", false) ?? fail invalid("expected cmake")
+    assert test_expected(cmake, version)?.contains("1.2.3-rc1\n\nCMake")
+    let docker = mbl.registry.check_for("docker-cli", false) ?? fail invalid("expected docker")
+    assert test_expected(docker, version)? == version
+    assert probe_line("docker-cli", "Docker version 1.2.3, build abc") == "1.2.3"
+    assert clean_test_output("\x1b[32mhello\x1b[0m")? == "hello"
+    assert completion_marker("zsh") == "compdef"
+    assert probe_line("zmx", "v1.2.3 build 22.7 and 0.1.0") == "1.2.3\n0.1.0"
+    provide { std.sys.MemFs } {
+        assert probe_data("kubeone", "/bin/tool", "{\"kubeone\":{\"gitVersion\":\"v1.2.3\"}}")? == "v1.2.3"
+    }
+}

@@ -15,6 +15,7 @@ Tools
   lock                            Pin releases or check the project lockfile
   reshim                          Create missing launchers for active tools
   tool-stub                       Run a tool specified in a trusted TOML stub
+  test-tool                       Check installed commands and their completions
   use, unuse                      Update project or user tool selections
   uninstall                       Move one native release to recovery
   current, ls, tool               Inspect configured and installed versions
@@ -122,6 +123,17 @@ Show installed plugins or the built-in tools. --all includes registry names.
       Link a trusted asdf plugin. Keep any displaced revision.
   plugins uninstall NAME... | --all
       Retire managed plugins without removing tools or sources.
+"""
+        "test-tool" => """
+test-tool [--jobs N] TOOL... | --all-config | --all
+Run pinned registry checks against installed tools in temporary workspaces.
+Check version output and completion scripts without removing existing tools.
+Missing installations fail. Tools without checks are skipped by default.
+
+  --all-config          Test registry tools selected by the project
+  -a, --all             Check every supported registry recipe
+  --include-non-defined Run --version and report undefined tests as failures
+  --raw                 Run one tool at a time
 """
         "tool-stub" => """
 tool-stub FILE [ARGUMENTS...]

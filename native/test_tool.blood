@@ -1,0 +1,275 @@
+namespace mbl
+
+priv struct TestTools {
+    names: Vec<str> = [],
+    all: bool = false,
+    config: bool = false,
+    include: bool = false,
+    jobs: u64 = 4,
+}
+
+priv fn test_options(cli: Cli) -> TestTools needs { std.sys.Env } fails { Problem } {
+    let opts = TestTools {}
+    if cli.jobs_set { opts.jobs = cli.jobs }
+    else if std.sys.Env.var("MISE_TEST_TOOL_JOBS") is .Some(value) { opts.jobs = numeric(value)? }
+    let raw = false
+    let i: u64 = 0
+    while i < cli.rest.len() {
+        let word = cli.rest[i]
+        match word {
+            "--all" | "-a" => opts.all = true
+            "--all-config" => opts.config = true
+            "--include-non-defined" => opts.include = true
+            "--raw" => raw = true
+            "--jobs" | "-j" => opts.jobs = numeric(option_value(cli.rest, mut i)?)?
+            _ if word.starts_with("--jobs=") => opts.jobs = numeric(word[7..].clone())?
+            _ if word.starts_with("-j") => opts.jobs = numeric(word[2..].clone())?
+            _ if word.starts_with("-") => fail invalid("unsupported test-tool option $word")
+            _ => opts.names.push(word.clone())
+        }
+        i += 1
+    }
+    if (opts.all && opts.config) || (opts.all || opts.config) != opts.names.is_empty() {
+        fail invalid("provide test-tool TOOL..., --all-config or --all")
+    }
+    if raw { opts.jobs = 1 }
+    if opts.jobs == 0 || opts.jobs > 64 { fail invalid("test-tool expects 1 to 64 jobs") }
+    opts
+}
+
+priv struct ToolTest {
+    key: str,
+    spec: str,
+    rule: mbl.registry.RegistryCheck,
+}
+
+priv fn test_targets(opts: TestTools, catalog: mbl.tools.Catalog) -> Vec<ToolTest>
+    needs { std.sys.Env } fails { Problem } {
+    let names = if opts.all { mbl.registry.check_names() } else { opts.names.clone() }
+    if opts.config {
+        for name in catalog.requests.keys_view() {
+            if mbl.registry.check_name(name).is_some() { names.push(name.clone()) }
+        }
+        names.sort()
+    }
+    let count = numeric(std.sys.Env.var_non_empty("TEST_TRANCHE_COUNT") ?? "0")?
+    let shard = numeric(std.sys.Env.var_non_empty("TEST_TRANCHE") ?? "0")?
+    if count > 0 && shard >= count { fail invalid("invalid test-tool shard") }
+    let disabled = mbl.tools.disabled_names(catalog.disabled)
+    let targets: Vec<ToolTest> = []
+    for i in 0..names.len() {
+        let split = std.text.splitn(names[i], "@", 2)
+        let name = split[0]
+        let canonical = mbl.registry.check_name(name) ?? fail invalid("tool not found in registry")
+        let key = if (name.contains(":") && !name.starts_with("core:")) || catalog.requests.contains(name) {
+            name.clone()
+        } else { canonical.clone() }
+        let spec = key.clone()
+        if split.len() == 2 {
+            if !release_label(split[1]) || split[1] == "system" { fail invalid("invalid test-tool version") }
+            spec = "$key@${split[1]}"
+        }
+        if count > 0 && i % count != shard { continue }
+        if disabled.contains(key) || disabled.contains(canonical) { continue }
+        if catalog.requests.get_view(key) is .Some(entry) && entry.versions.is_empty() { continue }
+        let .Some(rule) = mbl.registry.check_for(canonical, opts.include) else { continue }
+        targets.push(ToolTest { key, spec, rule })
+    }
+    targets
+}
+
+priv fn check_selection(c: mbl.tools.Catalog, request: ToolTest) -> mbl.tools.Resolved
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let catalog = c.clone()
+    catalog.requests = Map.new()
+    let specs: Vec<str> = [request.spec.clone()]
+    for extra in request.rule.tools { specs.push(extra.clone()) }
+    for spec in specs {
+        let name = std.text.splitn(spec, "@", 2)[0]
+        if c.requests.lookup(name) is .Some(configured) { catalog.requests.insert(name.clone(), configured) }
+        if !mbl.tools.set_request(mut catalog, spec) { fail invalid("unsupported registry tool request") }
+    }
+    let selected = mbl.tools.resolve(catalog, false)?
+    if !selected.missing.is_empty() || selected.selected.is_empty() {
+        fail invalid("missing installation for ${request.spec} or a registry dependency")
+    }
+    if !selected.unsupported.is_empty() { fail invalid("unsupported registry test tool configuration") }
+    for spec in specs {
+        let name = std.text.splitn(spec, "@", 2)[0]
+        if !(selected.selected.any { v => v.name == name }) { fail invalid("disabled registry dependency $name") }
+    }
+    selected
+}
+
+priv struct ToolProbe {
+    cmd: std.sys.Command,
+    expected: str,
+    shell: str = "",
+    prepare: bool = false,
+}
+
+priv struct ProbeGroup {
+    name: str,
+    probes: Vec<ToolProbe> = [],
+    undefined: bool = false,
+    error: str = "",
+    result: str = "",
+}
+
+priv fn test_environment(p: Project, selected: mbl.tools.Resolved, scratch: str) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let dirs: Vec<str> = []
+    for dir in selected.paths {
+        if !std.sys.Fs.exists(dir)? { continue }
+        let _ = shim_tree(p, selected, dir)?
+        dirs.push(dir.clone())
+    }
+    dirs.push("/usr/bin")
+    dirs.push("/bin")
+    let path = std.text.join(dirs, ":")
+    let env: Vec<str> = ["PATH=$path", "HOME=$scratch", "TMPDIR=$scratch", "XDG_CACHE_HOME=$scratch/cache",
+        "XDG_CONFIG_HOME=$scratch/config", "XDG_DATA_HOME=$scratch/data", "XDG_STATE_HOME=$scratch/state",
+        "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "NO_COLOR=1", "TERM=dumb"]
+    let defaults = Changes {}
+    backend_env(mut defaults, selected, p)?
+    for (key, value) in defaults.set.entries() { env.push("$key=$value") }
+    env
+}
+
+priv struct ProbeContext {
+    work: str,
+    env: Vec<str>,
+    tools: mbl.tools.Resolved,
+    tool: mbl.tools.Version,
+}
+
+priv fn make_probe(p: Project, ctx: ProbeContext, text: str, expected: str, shell: str = "") -> ToolProbe
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let words = std.text.split_whitespace(text)
+    if words.is_empty() { fail invalid("empty registry command") }
+    // Cargo prefixes a subcommand executable with cargo- and supplies
+    // the subcommand name as its first argument. Skip the host proxy.
+    let name = if words[0] == "cargo" && words.len() > 1 { "cargo-${words[1]}" } else { words[0].clone() }
+    let file = checked_program(p, ctx.tools, ctx.tool, name)?
+    let cmd = std.sys.command(file)
+    cmd.args = words.slice(1, words.len())
+    cmd.cwd = ctx.work.clone()
+    cmd.env = .Some(ctx.env.clone())
+    cmd.timeout_ns = 30000000000
+    ToolProbe { cmd, expected: expected.clone(), shell: shell.clone() }
+}
+
+priv fn test_group(p: Project, c: mbl.tools.Catalog, request: ToolTest, work: str) -> ProbeGroup
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let rule = request.rule
+    let selected = check_selection(c, request)?
+    let matching = selected.selected.filter { v => v.name == request.key }
+    if matching.is_empty() { fail invalid("registry test resolved another tool") }
+    std.sys.Fs.create_dir_mode(work, 0o700)?
+    let ctx = ProbeContext { work: work.clone(), env: test_environment(p, selected, work)?,
+        tool: matching[0].clone(), tools: selected }
+    let group = ProbeGroup { name: rule.name.clone(), undefined: rule.undefined }
+    if rule.name == "luau" { std.sys.write_text("$work/probe.luau", "print(_VERSION)\n")? }
+    if rule.name == "lean" {
+        let preflight = make_probe(p, ctx, "lean --version", "")?
+        preflight.prepare = true
+        group.probes.push(preflight)
+    }
+    if rule.command.starts_with("which ") {
+        let name = rule.command[6..].clone()
+        group.result = checked_program(p, ctx.tools, ctx.tool, name)?
+    } else if !rule.command.is_empty() {
+        group.probes.push(make_probe(p, ctx, rule.command, test_expected(rule, ctx.tool.version)?)?)
+    }
+    let shells: Vec<str> = ["bash", "zsh", "fish", "powershell"]
+    for task in rule.completions {
+        let count = numeric(task[0..1].clone())?
+        if count == 0 || count > shells.len() { fail invalid("invalid registry completion list") }
+        for i in 0..count {
+            let shell = shells[i]
+            let command = task[2..].clone().replace("{shell}", shell)
+            group.probes.push(make_probe(p, ctx, command, completion_marker(shell), shell)?)
+        }
+    }
+    group
+}
+
+priv fn probe_result(mut group: ProbeGroup, index: u64, result: std.sys.Output)
+    needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let probe = group.probes[index]
+    if result.timed_out { fail invalid("registry command timed out") }
+    let .Code(status) = result.status else { fail invalid("registry command terminated") }
+    if status != 0 { fail invalid("registry command exited $status") }
+    if probe.prepare { return }
+    if !probe.shell.is_empty() {
+        let script = clean_test_output(result.stdout)?
+        if !script.contains(probe.expected) { fail invalid("no ${probe.shell} completion script") }
+        return
+    }
+    let text = clean_test_output("${result.stdout}${result.stderr}")?
+    let data = probe_data(group.name, probe.cmd.program, text)?
+    if group.undefined { fail invalid("no registry test defined. Observed: ${data.trim()}") }
+    if !data.contains(probe.expected) { fail invalid("expected output not found: ${probe.expected}") }
+    group.result = std.text.trim_end_view(data).to_owned()
+}
+
+// Preserve registry order and keep a tool's own probes sequential while
+// independent tools use the requested degree of parallelism.
+priv fn run_probes(mut groups: Vec<ProbeGroup>, jobs: u64)
+    needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let index: u64 = 0
+    loop {
+        let commands: Vec<std.sys.Command> = []
+        let owners: Vec<u64> = []
+        for i in 0..groups.len() {
+            if !groups[i].error.is_empty() || groups[i].probes.len() <= index { continue }
+            owners.push(i)
+            commands.push(groups[i].probes[index].cmd.clone())
+        }
+        if commands.is_empty() { break }
+        let results = std.sys.run_batch(commands, jobs)?
+        for i in 0..results.len() {
+            let owner = owners[i]
+            probe_result(mut groups[owner], index, results[i]) catch {
+                Problem { message } => groups[owner].error = message
+                std.sys.IoError { .. } => groups[owner].error = "cannot read registry command output"
+            }
+        }
+        index += 1
+    }
+}
+
+priv fn test_tools(p: Project, cli: Cli) -> u8
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Process }
+    fails { Problem, std.sys.IoError } {
+    let opts = test_options(cli)?
+    for layer in p.files { require_trust(p, layer.source)? }
+    let c = tool_catalog(p)?
+    let tests = test_targets(opts, c)?
+    if tests.is_empty() { return 0 }
+    let scratch = std.r#test.TempDir.new_in("/tmp", "miseblood-test-tool")?
+    defer std.r#test.TempDir.close_quiet(move scratch)
+    let groups: Vec<ProbeGroup> = []
+    for i in 0..tests.len() {
+        let request = tests[i]
+        let group = test_group(p, c, request, "${scratch.path()}/$i") catch {
+            Problem { message } => ProbeGroup { name: request.rule.name.clone(), error: message }
+            std.sys.IoError { .. } => ProbeGroup { name: request.rule.name.clone(), error: "cannot resolve installed tool" }
+        }
+        groups.push(group)
+    }
+    run_probes(mut groups, opts.jobs)?
+    let errors: u64 = 0
+    for group in groups {
+        if !group.error.is_empty() {
+            errors += 1
+            std.sys.Stdio.eprintln("miseblood ${group.name}: ${std.text.escape_term_hazards(group.error)}")
+        } else {
+            if !group.result.is_empty() {
+                for line in group.result.lines() { output("${std.text.escape_term_hazards(line)}\n")? }
+            }
+            if !cli.quiet && !cli.silent { std.sys.Stdio.eprintln("miseblood ${group.name}: OK") }
+        }
+    }
+    if errors == 0 { 0 } else { 1 }
+}

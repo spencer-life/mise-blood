@@ -173,6 +173,7 @@ priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 nee
         "installs" => return installs(p, cli)?
         "reshim" => return reshim(p, cli)?
         "tool-stub" => return tool_stub(p, cli, inherited)?
+        "test-tool" => return test_tools(p, cli)?
         "outdated" | "upgrade" | "up" => return update_report(p, cli)?
         "prune" => return prune_command(p, cli)?
         "latest" | "ls-remote" | "list-remote" | "list-all" => return release_query(p, cli)?
