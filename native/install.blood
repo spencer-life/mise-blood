@@ -167,12 +167,13 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
 
 // Return the exact identities that reached the store. A subsequent local
 // selection must not accept a different version installed concurrently.
-priv fn install_missing(p: Project, opts: Installation, selected: Vec<mbl.tools.Version>, project: str = "") -> Vec<str>
+priv fn install_missing(p: Project, opts: Installation, selected: Vec<mbl.tools.Version>, project: str = "",
+    locking: bool = false) -> Vec<str>
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
     fails { Problem, std.sys.IoError } {
     let graphs = selected.filter { v => v.release is .Some(src) && src.aube.is_some() }
     let npm_only = !graphs.is_empty() && graphs.len() == selected.len()
-    check_download_policy(p, false, npm_only)?
+    check_download_policy(p, locking, npm_only)?
     if !graphs.is_empty() { check_npm_policy(p, opts)? }
     if !npm_only && opts.offline && opts.local.is_empty() { fail invalid("offline: supply a locked local release with --archive PATH") }
     let prefer_offline = flag_env("MISE_PREFER_OFFLINE")? ||

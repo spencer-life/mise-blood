@@ -6,6 +6,7 @@ priv struct UpgradeInput {
     install: Installation,
     pair: Option<mbl.editor.LockPair> = .None,
     write_lock: bool = false,
+    lock_options: LockOptions = LockOptions {},
     strict: bool = false,
     sources: Vec<str> = [],
 }
@@ -30,7 +31,6 @@ priv fn upgrade_policy(p: Project, cli: Cli, catalog: mbl.tools.Catalog)
             fail unsupported("upgrade with custom write targets or installation layout")
         }
     }
-    check_download_policy(p)?
 }
 
 priv fn upgrade_input(p: Project, cli: Cli, o: UpdateOptions, catalog: mbl.tools.Catalog) -> UpgradeInput
@@ -66,6 +66,12 @@ priv fn upgrade_input(p: Project, cli: Cli, o: UpdateOptions, catalog: mbl.tools
         input.pair = .Some(pair)
         break
     }
+    if input.write_lock {
+        let lock = LockOptions { global: o.global, local: o.local, offline: input.install.offline }
+        lock_settings(p, mut lock)?
+        input.lock_options = lock
+    }
+    check_download_policy(p, input.write_lock)?
     input
 }
 

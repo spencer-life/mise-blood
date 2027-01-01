@@ -172,6 +172,37 @@ class Apply(unittest.TestCase):
         self.assertIn("3.14.11", self.lock.read_text())
         self.assertIn('specifiers = ["3.14"]', self.lock.read_text())
 
+    def test_upgrade_refreshes_all_existing_platforms_with_verified_builds(self):
+        self.config.write_text('[tools]\npython="3.13.18"\n')
+        platforms = ["linux-x64", "macos-arm64", "windows-x64"]
+        self.invoke("lock", "python", "--platform", ",".join(platforms))
+        previous = tomllib.loads(self.lock.read_text())["tools"]["python"][0]
+        self.upgrade("-b", MISE_LOCKED="1")
+        after = tomllib.loads(self.lock.read_text())["tools"]["python"][0]
+        self.assertEqual(after["version"], "3.14.11")
+        self.assertEqual(after["specifiers"], ["3.14.11"])
+        self.assertEqual(set(previous), set(after))
+        for platform in platforms:
+            key = f"platforms.{platform}"
+            self.assertNotEqual(previous[key]["checksum"], after[key]["checksum"])
+            self.assertIn("3.14.11", after[key]["url"])
+        self.invoke("lock", "--check", "--json")
+
+    def test_new_lock_applies_explicit_platforms_and_tool_os_filter(self):
+        text = (
+            '[settings]\nlockfile=true\n[tools]\npython={version="3.13",os="linux"}\n'
+        )
+        self.config.write_text(text)
+        self.upgrade("-b", MISE_LOCKFILE_PLATFORMS="linux-invalid", status=None)
+        self.assertEqual(self.config.read_text(), text)
+        self.assertFalse(self.lock.exists())
+        self.upgrade("-b", MISE_LOCKFILE_PLATFORMS="linux-arm64,windows-x64")
+        row = tomllib.loads(self.lock.read_text())["tools"]["python"][0]
+        self.assertIn("platforms.linux-arm64", row)
+        self.assertIn("platforms.linux-x64", row)
+        self.assertNotIn("platforms.windows-x64", row)
+        self.assertEqual(row["specifiers"], ["3.14"])
+
     def test_global_upgrade_ignores_bad_local_sources(self):
         self.config.write_text("[broken")
         self.lock.write_text("[broken")
