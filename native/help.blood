@@ -153,9 +153,9 @@ installed version.
 Example: miseblood use --pin node@26
 """
         "unuse" | "rm" | "remove" => """
-unuse [--global|-g] --no-prune TOOL ...
-Remove selections from the project or your approved global config.toml.
-Installed files are preserved.
+unuse [--no-prune] TOOL[@VERSION] ...
+Remove project selections and move unused native versions into recovery.
+--no-prune keeps installations. Global edits require --global --no-prune.
 """
         "current" => "current [TOOL]\nPrint active versions. For JSON use 'ls --current --json'.\n"
         "ls" | "list" => """

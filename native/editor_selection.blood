@@ -75,10 +75,20 @@ priv fn selection_request(args: Vec<str>) -> Request fails { Issue } {
         r.changes.push(Change { section: "tools", key: pair.before, value })
     }
     if !adding && !no_prune {
-        fail Issue { message: "unuse requires --no-prune here. Pruning requires upstream mise", status: 2 }
+        fail Issue { message: "use --no-prune here. Retire unused versions separately with miseblood prune", status: 2 }
     }
     if r.changes.is_empty() { fail usage() }
     r
+}
+
+// The local pruning coordinator must use exactly the selectors the editor
+// accepted. The editor remains responsible for the configuration edit only.
+pub fn unuse_targets(args: Vec<str>) -> Option<Map<str, str>> {
+    if args.is_empty() || args[0] != "unuse" { return .None }
+    let requested = selection_request(args) ?? return .None
+    let targets: Map<str, str> = Map.new()
+    for change in requested.changes { targets.insert(change.key.clone(), change.value.clone()) }
+    .Some(targets)
 }
 
 // These commands cannot run hooks, interpret aliases, reconcile a lockfile,

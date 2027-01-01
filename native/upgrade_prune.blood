@@ -54,7 +54,7 @@ priv fn finish_pruning(cli: Cli, o: UpdateOptions, planned: Vec<Scheduled>)
             continue
         }
         if mbl.tools.retirement(scan.catalog, spec, scan.sources, .Some(item.slot.clone())).is_none() {
-            fail invalid("upgrade succeeded. Kept $spec because its slot changed or is in use")
+            fail invalid("configuration updated. Kept $spec because its slot changed or is in use")
         }
         for entry in current.pending { if entry.slot == item.slot { completed.push(entry.clone()) } }
         if !o.quiet { std.sys.Stdio.eprintln("miseblood moved $spec to recovery") }

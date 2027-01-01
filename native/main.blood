@@ -139,6 +139,7 @@ priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 nee
         }
         if selecting {
             if cli.local_only { fail invalid("tool selection needs the full configuration view") }
+            if cli.verb == "unuse" && !cli.rest.contains("--no-prune") { return unuse_local(p, cli)? }
             if (p.files.any { layer => layer.global }) {
                 return select_over_defaults(p, cli)?
             }

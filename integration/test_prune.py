@@ -182,6 +182,42 @@ class Prune(unittest.TestCase):
         self.assertTrue(self.old.exists())
         self.assertEqual(self.c.config.read_text(), fixture.OLD.replace("24", "26"))
 
+    def test_unuse_prunes_exact_selector_only_and_rechecks_global_defaults(self):
+        self.cli("unuse", "node@24")
+        self.assertNotIn("node", self.c.config.read_text())
+        self.assertTrue((self.saved / self.old.name).exists())
+        self.assertTrue(self.new.exists())
+        self.c.config.write_text(fixture.OLD.replace("24", "26"))
+        self.c.global_config.write_text(fixture.OLD.replace("24", "26"))
+        self.cli("unuse", "node")
+        self.assertTrue(self.new.exists())
+        self.assertNotIn("node", self.c.config.read_text())
+        self.assertIn("node", self.c.global_config.read_text())
+
+    def test_bare_unuse_moves_only_owned_versions_and_respects_opt_out(self):
+        self.c.install("node", "18.0.1")
+        self.cli("unuse", "--no-prune", "node")
+        self.assertTrue(self.old.exists() and self.new.exists())
+        self.c.config.write_text(fixture.OLD)
+        self.cli("unuse", "node")
+        self.assertTrue((self.saved / self.old.name).exists())
+        self.assertTrue((self.saved / self.new.name).exists())
+        self.assertTrue((self.nodes / "18.0.1").exists())
+
+    def test_unuse_disallows_pruning_when_selection_edit_fails(self):
+        before = self.snapshot()
+        for args in (("node", "node"), ("--unknown", "node"), ("node@24.x",)):
+            self.cli("unuse", *args, status=None)
+        self.assertEqual(before, self.snapshot())
+        self.c.lock.write_text(fixture.LOCK)
+        before = self.snapshot()
+        self.cli("unuse", "node", status=None)
+        self.assertEqual(before, self.snapshot())
+        self.c.lock.unlink()
+        self.cli("unuse", "node", MISE_PRUNE_EXCLUDE="node")
+        self.assertNotIn("node", self.c.config.read_text())
+        self.assertTrue(self.old.exists() and self.new.exists())
+
     def test_malformed_schedule_cannot_redirect_state_or_config_writes(self):
         self.private.mkdir(mode=0o700)
         foreign = self.c.root / "foreign"

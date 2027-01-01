@@ -148,6 +148,7 @@ priv fn capabilities(command: str = "") -> Capabilities {
             example("use --dry-run --pin TOOL@VERSION"),
             example("use --pin TOOL@VERSION", ["network", "write_store", "write_project"]),
             example("unuse --no-prune TOOL", ["write_project"]),
+            example("unuse TOOL", ["write_project", "write_store", "write_state"]),
             example("set NAME=VALUE", ["write_project"]),
             example("unset NAME", ["write_project"]),
             example("config set KEY VALUE", ["write_project"]),
