@@ -69,7 +69,7 @@ Use --postpone to wait for a change, --once to stop after one run, or
         "run" | "r" => """
 run [OPTIONS] [TASK [ARGS] ...] [::: TASK ...]
 Run a task graph. Identical dependencies run once. Use -- before literal
-arguments such as --help. Use 'run TASK --help' for a task's own usage.
+arguments shared by all selected tasks, including --help. Use 'run TASK --help' for a task's own usage.
 
   -j, --jobs N            Maximum parallel jobs
   -n, --dry-run           Print the plan without running it
@@ -81,6 +81,8 @@ arguments such as --help. Use 'run TASK --help' for a task's own usage.
   -c, --continue-on-error Continue independent work on failure
   --timings               Print elapsed time per task
   --timeout 30s           Bound the whole task graph
+  --retry N               Retry a failed sequence with experimental settings
+  --task-cache MODE       read-write, read-only, write-only, local-only or off
   --tag NAME              Select matching roots (can repeat)
   --skip-deps             Run selected tasks only
   --skip-tools            Skip tool activation

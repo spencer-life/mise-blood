@@ -17,7 +17,7 @@ priv const COMPLETE_GLOBALS: str = """
 priv const COMPLETE_RUN: str = """
 -C --cd -E --env -P --profile -j --jobs -g --global --no-global --no-config --no-env
 --offline --verbose --quiet -q --silent -S --dry-run -n --json --force -f --continue-on-error -c
---timings --no-timings --skip-deps --skip-tools --tag --task-cache --timeout --output -o --shell -s
+--timings --no-timings --skip-deps --skip-tools --tag --task-cache --retry --timeout --output -o --shell -s
 --dir -d --tool -t --help -h
 """
 
@@ -40,6 +40,7 @@ priv fn completion_flags(verb: str, sub: str) -> str {
             _ => COMPLETE_LIST
         }
         "config" if sub == "" || sub == "ls" || sub == "list" => "--json -J --no-header"
+        "config" if sub == "explain" => "--json -J --file -f --path --global -g --system --override"
         "config" if sub == "get" => "--file -f --path --global -g --system --override"
         "config" | "unset" => "--file -f --path --global -g --override"
         "set" => "--file -f --path --global -g --override --env -E --stdin --prompt --complete --remove --rm --unset"
@@ -123,7 +124,7 @@ priv fn completion_words(verb: str) -> str {
         "tasks" => "ls list info deps history plan validate run add edit set rm remove"
         "plugins" | "plugin" | "plugin-list" | "p" => "ls list ls-remote list-remote list-all link ln install i add a uninstall remove rm update up upgrade"
         "installs" => "ls list select migrate"
-        "config" => "ls list get set unset"
+        "config" => "ls list get set unset explain"
         "settings" => "ls list get set add create unset rm remove del delete"
         "vars" => "ls list prompt unset"
         "backends" | "backend" | "backend-list" | "b" => "ls list"
