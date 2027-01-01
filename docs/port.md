@@ -94,6 +94,12 @@ and backend metadata. Local PATH selection includes common core layouts,
 Aqua filtered bins and selected release, npm and pipx layouts. Java, Go,
 Deno and Elixir activation includes backend variables where supported.
 
+Rust activation recognizes existing Linux x86-64 Rustup version 12 settings,
+a direct link to the Cargo bin directory and installed stable, beta, dated
+nightly or release toolchains. It selects a toolchain without invoking Rustup,
+creating proxies or checking requested components and profiles. Use upstream
+for other providers, toolchain layouts and installations.
+
 | Operation | Boundary |
 | --- | --- |
 | `install`, `install --dry-run`, `install --dry-run-code` | Check supported local installations. Network fetches and changes to installation contents need Rust. |

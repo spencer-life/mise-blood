@@ -105,6 +105,138 @@ class ToolCompatibility(unittest.TestCase):
         self.assertEqual(*outputs, msg=str(args))
         return outputs[1]
 
+    def managed_rustup(self, root, *versions):
+        # The shell is available, but no host Rustup or Cargo can be probed.
+        shells = self.project / "shells"
+        shells.mkdir()
+        for name in ("sh", "bash"):
+            (shells / name).symlink_to("/bin/" + name)
+        self.env.update(PATH=str(shells), RUSTUP_AUTO_INSTALL="0")
+        cargo = root / ".cargo"
+        rustup = root / ".rustup"
+        host = "x86_64-unknown-linux-gnu"
+        marker = Path(self.env["HOME"]) / "probed"
+        script(cargo / "bin/rustup", '#!/bin/sh\n: > "$HOME/probed"\nexit 19\n')
+        for name in ("cargo", "rustc"):
+            script(
+                cargo / "bin" / name,
+                '#!/bin/sh\nprintf "%s|%s|%s|%s\\n" '
+                '"$CARGO_HOME" "$RUSTUP_HOME" "$RUSTUP_TOOLCHAIN" "$*"\n',
+            )
+        (self.installs / "rust").mkdir()
+        for version in versions:
+            (self.installs / "rust" / version).symlink_to(cargo / "bin")
+            toolchain = rustup / "toolchains" / f"{version}-{host}"
+            for name in ("cargo", "rustc"):
+                script(toolchain / "bin" / name, SUCCESS)
+            # Rust mise recognizes this minimal profile without invoking rustup.
+            lib = toolchain / "lib/rustlib"
+            lib.mkdir(parents=True)
+            (lib / "rust-installer-version").write_text("3\n")
+            (lib / "multirust-channel-manifest.toml").write_text(
+                'manifest-version = "2"\ndate = "2026-01-01"\n\n[pkg.rustc]\n'
+            )
+            items = ("rustc", "cargo", "rust-std")
+            (lib / "components").write_text("".join(f"{i}-{host}\n" for i in items))
+            (lib / "multirust-config.toml").write_text(
+                'config_version = "1"\n'
+                + "".join(
+                    f'[[components]]\npkg = "{i}"\ntarget = "{host}"\n' for i in items
+                )
+            )
+        (rustup / "settings.toml").write_text(
+            'version = "12"\nprofile = "minimal"\n'
+            f'default_toolchain = "stable-{host}"\n'
+        )
+        self.addCleanup(lambda: self.assertFalse(marker.exists()))
+        proxies = self.installs.parent / "rust-proxies"
+        self.addCleanup(lambda: self.assertFalse(proxies.exists()))
+        return cargo, rustup
+
+    def test_rustup_active_toolchain_and_task_overrides(self):
+        cargo, _ = self.managed_rustup(
+            Path(self.env["HOME"]), "stable", "1.97.0", "nightly-2026-12-13"
+        )
+        self.env["RUSTUP_TOOLCHAIN"] = "ignored"
+        task = '[tasks.test]\nrun = "rustc test"\n'
+        self.config.write_text('[tools]\nnode="26"\nrust="1.97"\n' + task)
+        value = self.compare("env", "--json")
+        self.assertEqual(value["RUSTUP_TOOLCHAIN"], "1.97.0")
+        self.assertEqual(self.compare("which", "rustc"), f"{cargo}/bin/rustc\n")
+        self.compare("which", "cargo", "--version")
+        self.compare("bin-paths", "--json")
+        self.compare("env", "--paths")
+        self.compare("env", "--dotenv")
+        self.compare("exec", "--", "cargo", "example")
+        self.compare("run", "-q", "test")
+        self.compare("run", "-q", "--skip-tools", "test")
+        self.config.write_text('[tools]\nrust=["nightly", "stable"]\n')
+        self.assertEqual(self.compare("current", "rust"), "nightly-2026-12-13 stable\n")
+        self.compare("env", "--json")
+        self.config.write_text(task)
+        self.compare("which", "cargo", "--tool", "rust@1.97.0")
+        self.compare("bin-paths", "rust@1.97.0")
+        self.compare("exec", "rust@1.97.0", "--", "cargo", "test")
+        self.compare("run", "-q", "-t", "rust@stable", "test")
+        self.config.write_text(task + 'tools = {rust = "stable"}\n')
+        self.compare("run", "-q", "test")
+
+    def test_rustup_sharing_proxies_cannot_bypass_version_lock(self):
+        self.managed_rustup(Path(self.env["HOME"]), "1.97.0", "1.98.0")
+        self.config.write_text('[tool_config]\nlocked=true\n[tools]\nrust="1"\n')
+        (self.project / "mise.lock").write_text(
+            'lockfile_version = 3\n[[tools.rust]]\nversion = "1.97.0"\n'
+            'backend = "core:rust"\nspecifiers = ["1"]\n'
+        )
+        self.assertEqual(self.compare("env", "--json")["RUSTUP_TOOLCHAIN"], "1.97.0")
+        self.compare("exec", "--", "cargo", "test")
+        self.compare("exec", "rust@1.98.0", "--", "cargo", "test", status=1)
+        self.compare("which", "cargo", "--tool=rust@1.98.0", status=1)
+        self.compare("bin-paths", "rust@1.98.0")
+
+    def test_rustup_custom_homes(self):
+        cargo, rustup = self.managed_rustup(self.project / "custom", "stable")
+        self.env.update(CARGO_HOME="/unused", RUSTUP_HOME="/unused")
+        config = '[tools]\nrust="stable"\n'
+        for extra in (
+            f'[settings.rust]\ncargo_home="{cargo}"\nrustup_home="{rustup}"\n',
+            '[env]\nCARGO_HOME="{{config_root}}/custom/.cargo"\n'
+            'RUSTUP_HOME="{{config_root}}/custom/.rustup"\n',
+        ):
+            self.config.write_text(config + extra)
+            self.compare("env", "--json")
+            self.compare("exec", "--", "rustc", "test")
+        self.config.write_text(config)
+        self.env.update(MISE_CARGO_HOME=str(cargo), MISE_RUSTUP_HOME=str(rustup))
+        self.compare("bin-paths")
+        self.compare("env", "--json")
+
+    def test_rustup_ambiguous_providers_are_declined_without_probing(self):
+        cargo, rustup = self.managed_rustup(Path(self.env["HOME"]), "stable")
+        config = '[tools]\nrust="stable"\n'
+        self.config.write_text(config + '[env]\nRUSTUP_TOOLCHAIN="other"\n')
+        self.assert_refused("exec", "--", "cargo")
+        self.config.write_text(config)
+        self.env["RUSTUP_OVERRIDE_HOST_TUPLE"] = "another-host"
+        self.assert_refused("env", "--json")
+        del self.env["RUSTUP_OVERRIDE_HOST_TUPLE"]
+        settings = rustup / "settings.toml"
+        original = settings.read_text()
+        settings.write_text('version = "11"\n')
+        self.assert_refused("which", "rustc")
+        settings.write_text(original)
+        alternate = self.project / "outside"
+        script(alternate / "cargo", SUCCESS)
+        slot = self.installs / "rust/stable"
+        slot.unlink()
+        slot.symlink_to(alternate)
+        self.assert_refused("env", "--paths")
+        slot.unlink()
+        slot.symlink_to(cargo / "bin")
+        (cargo / "bin/cargo").unlink()
+        (cargo / "bin/cargo").symlink_to(alternate / "cargo")
+        self.assert_refused("exec", "--", "cargo")
+
     def test_core_backend_environment_matches_rust(self):
         for tool in ("java", "go", "deno", "elixir"):
             for version in ("21.0.1", "22.0.1"):

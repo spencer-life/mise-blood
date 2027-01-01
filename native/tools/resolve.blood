@@ -363,6 +363,13 @@ priv fn select_pin(pins_for_tool: Vec<Pin>, spec: str, source: str) -> Option<Pi
     if bound.is_some() { bound } else { fallback }
 }
 
+pub fn rust_release(version: str) -> bool {
+    if version == "stable" || version == "beta" { return true }
+    let date = std.text.strip_prefix(version, "nightly-") ?? std.text.strip_prefix(version, "beta-") ??
+        return (try semver.Version.parse(version)).is_ok()
+    (try std.time.parse_date(date)).is_ok()
+}
+
 priv fn resolve_version(
     dirs: Roots, name: str, request: str, source: str, pinned: Option<Pin>, python: str = "", config_root: str = "",
 ) -> Option<Version> needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -383,6 +390,11 @@ priv fn resolve_version(
         let .Some(extra) = suffix(pin, dirs, python) else { return .None }
         label = extra
         if valid_name(pin.backend) { backend = pin.backend.clone() }
+    } else if backend == "core:rust" && version == "nightly" {
+        // A bare nightly slot cannot pin a rolling channel offline.
+        for candidate in versions(dirs, name)? {
+            if candidate.starts_with("nightly-") && rust_release(candidate) { version = candidate.clone() }
+        }
     } else if version != "system" {
         let candidate = "$root/$version"
         if spec.starts_with("prefix:") || version == "latest" || !installed_dir(candidate) || runtime_alias(candidate) {
@@ -390,6 +402,7 @@ priv fn resolve_version(
             if !installed.is_empty() { version = installed }
         }
     }
+    if backend == "core:rust" && version == "nightly" { return .None }
     let path = "$root/$version$label"
     let system = version == "system"
     let installed = system || (installed_dir(path) && !runtime_alias(path) && complete(dirs, dir, "$version$label"))

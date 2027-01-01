@@ -59,6 +59,7 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
         mbl.tools.load(mut scoped, t.spec, t.source, t.root)
         request_tools(mut scoped, cli.tools)?
         let local = mbl.tools.resolve(scoped)?
+        runtime_paths(mut local, p, env)?
         if cli.skip_tools { local.missing.clear() }
         activate(mut env, local, p)?
     } else {
@@ -153,6 +154,7 @@ priv fn active_scope(layers: Project, cli: Cli) -> TaskScope needs { std.sys.Env
     let catalog = tool_catalog(layers)?
     request_tools(mut catalog, cli.tools)?
     let resolved = mbl.tools.resolve(catalog)?
+    runtime_paths(mut resolved, layers, base)?
     if cli.skip_tools { resolved.missing.clear() }
     TaskScope { base, catalog, resolved }
 }

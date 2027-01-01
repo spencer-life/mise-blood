@@ -46,6 +46,7 @@ pub struct Roots {
 }
 
 pub struct Resolved {
+    pub runtime_env: Map<str, str> = Map.new(),
     pub paths: Vec<str> = [],
     pub missing: Vec<str> = [],
     pub unsupported: Vec<str> = [],

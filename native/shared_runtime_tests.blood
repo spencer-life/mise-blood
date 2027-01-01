@@ -1,0 +1,48 @@
+namespace mbl
+
+test "Rustup homes select project values ahead of settings and inherited defaults" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/fixture-home")
+        let p = Project { cwd: "/src", config_dir: "/config" }
+        let env = Changes {}
+        assert rust_home(p, env, "CARGO_HOME", ".cargo")? == "/fixture-home/.cargo"
+        std.sys.Env.Test.set("CARGO_HOME", "/ambient")
+        assert rust_home(p, env, "CARGO_HOME", ".cargo")? == "/ambient"
+        let doc = toml.parse("[settings.rust]\ncargo_home = '~/installed'")?
+        p.files.push(Layer { source: "/src/mise.toml", root: "/src", global: false, doc })
+        assert rust_home(p, env, "CARGO_HOME", ".cargo")? == "/fixture-home/installed"
+        std.sys.Env.Test.set("MISE_CARGO_HOME", "/inherited")
+        assert rust_home(p, env, "CARGO_HOME", ".cargo")? == "/inherited"
+        assign(mut env, "MISE_CARGO_HOME", "/configured")?
+        assert rust_home(p, env, "CARGO_HOME", ".cargo")? == "/configured"
+        assign(mut env, "CARGO_HOME", "/direct")?
+        assert rust_home(p, env, "CARGO_HOME", ".cargo")? == "/direct"
+        for bad in ["", "/", "./local", "/hm/../other", "/one:/two", "/bad\npath"] {
+            assign(mut env, "RUSTUP_HOME", bad)?
+            assert (try rust_home(p, env, "RUSTUP_HOME", ".rustup")).is_err()
+        }
+    }
+}
+
+test "Rustup cannot activate a plain installation or an unbound rolling nightly" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/fixture-home")
+        std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/store")
+        let p = Project { cwd: "/src", config_dir: "/config" }
+        let catalog = mbl.tools.Catalog {}
+        assert mbl.tools.set_request(mut catalog, "rust@nightly")
+        std.sys.Fs.make_dir_all("/store/rust/nightly/bin")?
+        assert !mbl.tools.resolve(catalog)?.unsupported.is_empty()
+        for version in ["nightly-2026-11-29", "nightly-2026-11-30", "nightly-2026-11-31"] {
+            std.sys.Fs.make_dir_all("/store/rust/$version/bin")?
+        }
+        let result = mbl.tools.resolve(catalog)?
+        assert result.selected[0].version == "nightly-2026-11-30"
+        assert (try runtime_paths(mut result, p, Changes {})).is_err()
+        assert result.runtime_env.is_empty()
+        assert mbl.tools.set_request(mut catalog, "rust@system")
+        let system = mbl.tools.resolve(catalog)?
+        runtime_paths(mut system, p, Changes {})?
+        assert system.paths.is_empty() && system.runtime_env.is_empty()
+    }
+}

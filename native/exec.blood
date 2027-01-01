@@ -80,9 +80,16 @@ priv fn with_environment(p: Project, cli: Cli) -> u8 needs {
     if cli.verb != "env" && cli.verb != "exec" {
         let args = cli.rest.clone()
         args.insert(0, cli.verb.clone()) ?? return 2
+        if cli.verb == "which" || cli.verb == "bin-paths" {
+            mbl.tools.query_rustup(mut resolved, args)?
+            if (resolved.selected.any { tool => shared_runtime(tool) }) {
+                runtime_paths(mut resolved, p, project_env(p)?)?
+            }
+        }
         return mbl.tools.query(resolved, args)?
     }
     let changes = if cli.no_env { Changes {} } else { project_env(p)? }
+    runtime_paths(mut resolved, p, changes)?
     if cli.verb == "env" && cli.rest.contains("--dotenv") {
         if !resolved.unsupported.is_empty() { fail unsupported(resolved.unsupported[0]) }
         backend_env(mut changes, resolved, p)?

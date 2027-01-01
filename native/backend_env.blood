@@ -48,7 +48,17 @@ priv fn backend_env(mut delta: Changes, tools: mbl.tools.Resolved, p: Project)
                     tool_default(mut delta, "GOPATH", "$path/packages")?
                 }
             }
-            "core:rust" | "core:dotnet" => fail unsupported("${tool.backend} shared runtime activation")
+            "core:rust" => {
+                if tools.runtime_env.is_empty() { fail unsupported("core:rust shared runtime activation") }
+                for key in tools.runtime_env.keys_view() {
+                    let value = tools.runtime_env.lookup(key) ?? fail unsupported("missing runtime value")
+                    if delta.remove.contains(key) || (delta.set.lookup(key) ?? value.clone()) != value {
+                        fail unsupported("conflicting $key for ${tool.name}")
+                    }
+                    tool_default(mut delta, key, value)?
+                }
+            }
+            "core:dotnet" => fail unsupported("${tool.backend} shared runtime activation")
             _ => {}
         }
     }
