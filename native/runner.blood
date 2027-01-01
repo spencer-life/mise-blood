@@ -11,6 +11,8 @@ pub struct Job {
     pub outputs: Vec<str> = [],
     pub quiet: bool = false,
     pub silent: bool = false,
+    /// Step zero is a silent skip_if check. Only an ordinary exit can decide it.
+    pub condition: bool = false,
     /// Absolute paths of defining configuration and file tasks, for freshness.
     pub definitions: Vec<str> = [],
     /// Human-readable labels, separate from the potentially sensitive argv.
@@ -77,6 +79,7 @@ priv struct Completion {
     priv index: u64,
     priv status: u8,
     priv expired: bool = false,
+    priv exited: bool = false,
 }
 
 priv fn child_mask() -> std.sys.SigSet {
@@ -116,7 +119,7 @@ priv fn completed(active: Vec<Active>, fd: i32) -> Result<Completion, u8> needs 
                 e => { return .Err(failure("waitid", e)) }
             }
             if ready is .Some(outcome) {
-                return .Ok(Completion { index: i, status: exit_code(outcome) })
+                return .Ok(Completion { index: i, status: exit_code(outcome), exited: outcome is .Code(_) })
             }
         }
         if limit != std.u64.MAX {
@@ -140,9 +143,10 @@ priv fn completed(active: Vec<Active>, fd: i32) -> Result<Completion, u8> needs 
 priv fn launch(
     job: Job, step: u64, opts: Options, stdin: std.sys.StdinMode,
 ) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
-    let silent = job.silent || opts.silent
+    let checking = job.condition && step == 0
+    let silent = checking || job.silent || opts.silent
     std.sys.spawn_io(job.commands[step], std.sys.SpawnOptions {
-        stdin,
+        stdin: if checking { .Null } else { stdin },
         stdout: if silent { .Null } else { .Inherit },
         stderr: if silent { .Null } else { .Inherit },
         own_group: true,
@@ -169,7 +173,9 @@ priv fn exit_code(outcome: std.sys.Exit) -> u8 {
 
 priv fn report(job: Job, step: u64) needs { std.sys.Stdio } {
     let label = job.display.get(step) ?? job.commands[step].program.clone()
-    std.sys.Stdio.eprintln("[${job.name}] $$ $label")
+    if job.condition && step == 0 {
+        std.sys.Stdio.eprintln("[${job.name}] skip_if: $label (not checked: dry run)")
+    } else { std.sys.Stdio.eprintln("[${job.name}] $$ $label") }
 }
 
 priv fn elapsed(start: u64) -> str needs { std.sys.Clock } {
@@ -219,7 +225,7 @@ priv fn execute(
                 finish(mut plan, id, true)
                 continue
             }
-            if verbose { report(jobs[id], step) }
+            if verbose && !(jobs[id].condition && step == 0) { report(jobs[id], step) }
             let budget = jobs[id].commands[step].timeout_ns
             let deadline = if budget == 0 { std.u64.MAX } else {
                 std.num.min(std.u64.saturating_add(std.sys.Clock.now(), budget), std.u64.MAX - 1)
@@ -254,6 +260,24 @@ priv fn execute(
                 .Ok(status) => exit_code(status),
                 .Err(e) => failure(jobs[id].name, e),
             }
+        }
+        if jobs[id].condition && plan.step[id] == 0 {
+            // A shell may exit normally with 128 + signal. Only a genuine
+            // signal, timeout or wait error leaves the decision unknown.
+            if done.exited && rc == done.status {
+                if rc == 0 {
+                    if !(opts.quiet || opts.silent || jobs[id].quiet || jobs[id].silent) {
+                        std.sys.Stdio.eprintln("[${jobs[id].name}] skip_if condition met, skipping")
+                    }
+                    finish(mut plan, id, false)
+                } else if jobs[id].commands.len() > 1 {
+                    plan.step[id] += 1
+                    plan.ready.push(std.Reverse.new(id))
+                } else { finish(mut plan, id, false) }
+                continue
+            }
+            rc = 1
+            std.sys.Stdio.eprintln("[${jobs[id].name}] ERROR skip_if failed")
         }
         if rc != 0 {
             std.sys.Stdio.eprintln("[${jobs[id].name}] ERROR task failed")

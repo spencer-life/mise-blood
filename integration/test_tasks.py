@@ -271,6 +271,102 @@ later = { depends = ["explicit"], run = "touch marker" }
             self.call("run", "a", status=None)
             self.assertFalse(self.marker.exists())
 
+    def test_invalid_task_field_types_stop_before_any_prerequisite(self):
+        for field in (
+            "timeout = 2",
+            "file = false",
+            "dir = false",
+            "shell = false",
+            "description = 5",
+            "usage = 4",
+            "skip_if = false",
+            'raw = "false"',
+            'quiet = "yes"',
+            'silent = "true"',
+            'hide = "true"',
+            "interactive = 2",
+            "raw_args = 1",
+            "env = []",
+            "tools = false",
+            "vars = []",
+        ):
+            with self.subTest(field=field):
+                self.config.write_text(
+                    PROBE
+                    + '[tasks.bad]\ndepends = ["probe"]\nrun = "echo started"\n'
+                    + field
+                    + "\n"
+                )
+                self.compare("run", "-q", "bad", status=1)
+                self.assertFalse(self.marker.exists())
+
+    def test_skip_if_checks_cwd_and_environment_after_dependencies(self):
+        (self.p / "work").mkdir()
+        self.config.write_text(
+            PROBE
+            + """[tasks.work]
+depends = ["probe"]
+dir = "work"
+env = { STATE = "complete" }
+skip_if = 'echo ok; echo diagnostic >&2; test "$STATE" = complete && test -s ../marker'
+run = "echo unnecessary"
+[tasks.after]
+depends = ["work"]
+run = "echo done"
+"""
+        )
+        for binary in (self.rust, self.blood):
+            result = self.call("run", "-q", "after", binary=binary)
+            self.assertEqual(result.stdout, "done\n")
+            self.assertNotIn("diagnostic", result.stderr)
+            self.assertEqual(self.marker.read_text(), "ran\n")
+            self.marker.unlink()
+        self.compare("tasks", "info", "work", "--json", MISE_TASK_HISTORY="0")
+
+    def test_skip_if_is_silent_ignores_stdin_and_respects_force_and_dry_run(self):
+        self.config.write_text("""[tasks.work]
+skip_if = 'echo checked >> marker; if read -r line; then exit 9; fi; exit 0'
+run = "echo work"
+""")
+        for binary in (self.rust, self.blood):
+            dry = self.call("run", "--dry-run", "work", binary=binary)
+            self.assertIn("not checked", dry.stderr)
+            self.assertFalse(self.marker.exists())
+            forced = self.call("run", "-q", "--force", "work", binary=binary)
+            self.assertEqual(forced.stdout, "work\n")
+            self.assertFalse(self.marker.exists())
+            result = subprocess.run(
+                [binary, "run", "-q", "work"],
+                input="unexpected\n",
+                cwd=self.p,
+                env=self.env,
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=8,
+            )
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(self.marker.read_text(), "checked\n")
+            self.marker.unlink()
+
+    def test_skip_if_only_ordinary_exit_codes_decide_whether_to_run(self):
+        for condition, status in (
+            ("true", 0),
+            ("exit 5", 0),
+            ("exit 143", 0),
+            ("kill -TERM $$", 1),
+            ("sleep 4", 1),
+            (" ", 1),
+        ):
+            with self.subTest(condition=condition):
+                self.config.write_text(
+                    f'[tasks.work]\nskip_if = "{condition}"\n'
+                    'timeout = "100ms"\nrun = ["echo first", "echo second"]\n'
+                )
+                text = self.compare("run", "-q", "work", status=status)
+                expected = "first\nsecond\n" if condition.startswith("exit ") else ""
+                self.assertEqual(text, expected)
+
     def test_restricted_modes_and_explicit_fallback(self):
         self.env["MISE_BLOOD_FALLBACK"] = "/bin/echo"
         for key, value in {

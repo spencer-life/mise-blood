@@ -59,18 +59,22 @@ priv fn task_spec(name: str, raw: toml.Value, root: str, source: str, global: bo
         t.sources = field_list(raw, "sources")?
         t.outputs = field_list(raw, "outputs")?
         t.run = field_list(raw, "run")?
-        if raw.get("usage").is_some() && raw.get_str("usage").is_none() { fail invalid("expected usage text for task $name") }
-        if raw.get("raw_args").is_some() && raw.get_bool("raw_args").is_none() { fail invalid("expected raw_args boolean for task $name") }
         t.usage = raw.get_str("usage") ?? ""
         if raw.get_str("file") is .Some(path) {
             t.file = std.path.join(root, path)
         }
         for e in entries {
             match e.key {
-                "description" | "hide" | "alias" | "tags" | "depends" | "depends_post" |
-                "wait_for" | "sources" | "outputs" | "run" | "dir" | "env" | "file" |
-                "quiet" | "silent" | "raw" | "interactive" | "shell" | "tools" |
-                "usage" | "raw_args" | "timeout" | "vars" => {}
+                "description" | "dir" | "file" | "shell" | "usage" | "timeout" | "skip_if" => {
+                    if !(e.value is .Str(_)) { fail invalid("expected text for $name.${e.key}") }
+                }
+                "raw" | "quiet" | "silent" | "interactive" | "raw_args" | "hide" => {
+                    if !(e.value is .Bool(_)) { fail invalid("expected a boolean for $name.${e.key}") }
+                }
+                "env" | "tools" | "vars" => {
+                    if !(e.value is .Table(_)) { fail invalid("expected a table for $name.${e.key}") }
+                }
+                "alias" | "tags" | "depends" | "depends_post" | "wait_for" | "sources" | "outputs" | "run" => {}
                 _ => t.blocked = "task $name uses ${e.key}"
             }
         }

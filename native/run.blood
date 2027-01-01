@@ -99,6 +99,13 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
         }
     }
     let arguments = task_arguments(spec, call.args, env, raw_args)?
+    if !cli.force && t.spec.get_str("skip_if") is .Some(guard) {
+        let condition = task_render(guard, t.root, p.cwd, env, raw_args)?
+        if condition.trim().is_empty() { fail invalid("task ${t.name} skip_if must not be empty") }
+        job.condition = true
+        job.commands.push(command_line(condition, shell, [], env, cwd)?)
+        job.display.push(guard.clone())
+    }
     if !t.file.is_empty() {
         let cmd = std.sys.command(file)
         cmd.args = call.args.clone()
