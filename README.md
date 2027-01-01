@@ -78,7 +78,7 @@ state separate from regular mise, and leaves the new files under `build/`.
 | Activate a shell | `activate bash`, `activate zsh`, `completion bash`, `deactivate` |
 | Preview updates | `outdated --json`, `outdated --installed`, `upgrade --dry-run` |
 | Select installed tools | `current`, `ls --current --json`, `where node`, `which python`, `bin-paths` |
-| Update a project | `use --pin node@26.15.0`, `unuse --no-prune node`, `config set env.MODE dev` |
+| Update a project | `use node@26`, `use --pin node@26`, `unuse --no-prune node`, `config set env.MODE dev` |
 | Review project trust | `trust --show`, `trust DIR`, `untrust DIR` |
 | Diagnose a project | `doctor`, `doctor --json` |
 | Inspect configuration | `config ls --json`, `vars --json`, `settings ls --local --json`, `fmt --check` |
@@ -96,8 +96,9 @@ that directory and its descendants, including future changes. See
 
 The CLI leaves shell startup files and your existing `mise` command alone. See the
 [shell instructions](docs/port.md#interactive-shells) before evaluating
-shell output. By default, an explicit install writes to the same tool store
-as regular mise. See [installation and isolation](docs/port.md#installing-releases)
+shell output. Both `install` and `use` can install missing Node or Go versions
+in the regular mise store. Preview a selection with `use -n node@26`.
+See [installation and isolation](docs/port.md#installing-releases)
 for supported releases and how to choose a separate store.
 
 For operations outside the [supported set](docs/port.md), use upstream mise

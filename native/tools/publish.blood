@@ -13,9 +13,14 @@ priv fn owned_dir(dir: std.os.DirFd) needs { std.os.Libc } fails { std.os.Errno 
     }
 }
 
+// Linux access(2) mode W_OK | X_OK. The Blood SDK exposes X_OK.
+priv fn writable_directory(dir: std.os.DirFd) -> bool needs { std.os.Libc } {
+    dir.access_bytes(std.bytes.of_str("."), 2 | std.os.X_OK)
+}
+
 // Only create missing path components beneath a pre-existing directory
 // owned by this user. Reject relative paths, links and shared write access.
-priv fn ensure_store(path: str) needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+priv fn ensure_store(path: str, create: bool = true) needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
     if !std.path.is_abs(path) || !std.path.is_normalized(path) || path.contains(":") || path == "/" {
         fail bad_archive()
     }
@@ -27,7 +32,8 @@ priv fn ensure_store(path: str) needs { std.sys.Fs, std.os.Libc } fails { std.os
     let dir = pinned_root(base)?
     defer std.os.DirFd.close_quiet(move dir)
     owned_dir(dir)?
-    if path != base {
+    if !create && !writable_directory(dir) { fail std.os.Errno { code: std.os.EACCES } }
+    if create && path != base {
         let rel = std.text.strip_prefix(path, "$base/") ?? fail bad_archive()
         let child = member_parent(dir, rel, true)?
         defer std.os.DirFd.close_quiet(move child)

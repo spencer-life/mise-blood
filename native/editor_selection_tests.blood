@@ -148,3 +148,96 @@ test "lockfiles, hooks, aliases, options and overrides prevent tool edits" {
         assert std.sys.Fs.stat(file)? == before
     }
 }
+
+test "use keeps selectors, pins installed stable versions and previews without mutation" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-use-local-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        local_layout(root)?
+        let cwd = "$root/project"
+        let file = "$cwd/mise.toml"
+        for version in ["26.9.0", "26.15.0", "26.15.1", "26.16.0-rc.1"] {
+            let _ = fake_binary(root, "node", version)?
+        }
+        std.sys.Fs.symlink("./26.15.1", "$root/data/installs/node/26")?
+        assert run(cwd, ["use", "-n", "node@26", "go@1.23"], [cwd.clone()])? == 0
+        assert !std.sys.Fs.exists(file)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "mise would update $file (add: node@26.15.1, go@1.23)\n"
+        assert run(cwd, ["use", "node@26"], [cwd.clone()])? == 0
+        assert std.sys.Fs.read_text(file)? == "[tools]\nnode = \"26\"\n"
+        let before = std.sys.Fs.stat(file)?
+        assert run(cwd, ["use", "--dry-run-code", "--pin", "node"], [cwd.clone()])? == 1
+        assert std.sys.Fs.stat(file)? == before
+        assert run(cwd, ["use", "--pin", "node@26.15"], [cwd.clone()])? == 0
+        assert std.sys.Fs.read_text(file)? == "[tools]\nnode = \"26.15.1\"\n"
+        assert run(cwd, ["use", "node"], [cwd.clone()])? == 0
+        assert std.sys.Fs.read_text(file)? == "[tools]\nnode = \"latest\"\n"
+    }
+}
+
+test "use requires the original target and the exact installed batch before committing" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        for race in ["ok", "edit", "layer", "install"] {
+            let dir = std.r#test.TempDir.with_prefix("mbl-use-verify-")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = dir.path()
+            local_layout(root)?
+            let cwd = "$root/project"
+            let file = "$cwd/mise.toml"
+            let text = "[tools]\nnode = \"24\"\n"
+            std.sys.write_text(file, text)?
+            let _ = fake_binary(root, "go", "1.25.7")?
+            let args: Vec<str> = ["use", "--pin", "node@26", "go@1.25"]
+            let plan = Selection { prepare: true }
+            assert run_with_plan(cwd, args, [cwd.clone()], mut plan)? == 0
+            assert plan.pending.len() == 1 && plan.pending[0] == "node@26"
+            assert plan.confirmed.len() == 1 && plan.confirmed[0] == "go@1.25.7"
+            assert std.sys.Fs.read_text(file)? == text
+            let _ = fake_binary(root, "node", "26.15.1")?
+            plan.confirmed.push("node@26.15.1")
+            plan.pending.clear()
+            plan.prepare = false
+            if race == "edit" { std.sys.write_text(file, "# concurrent change\n")? }
+            if race == "layer" { std.sys.write_text("$cwd/mise.lock", "")? }
+            if race == "install" { let _ = fake_binary(root, "node", "26.16.0")? }
+            let expected = std.sys.Fs.read_text(file)?
+            let code = run_with_plan(cwd, args, [cwd.clone()], mut plan)?
+            if race == "ok" {
+                assert code == 0
+                assert std.sys.Fs.read_text(file)? == "[tools]\nnode = \"26.15.1\"\ngo = \"1.25.7\"\n"
+            } else {
+                assert code != 0
+                assert std.sys.Fs.read_text(file)? == expected
+            }
+        }
+    }
+}
+
+test "interrupted, malformed and incomplete mixed selections cannot schedule a write" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-use-blocked-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        local_layout(root)?
+        let cwd = "$root/project"
+        let args: Vec<Vec<str>> = [
+            ["use", "node@26", "python@3.13"], ["use", "node@26", "go@1."],
+            ["use", "node@026"], ["use", "node@26.15.0-rc.1"], ["use", "node@26", "node@24"],
+        ]
+        for argv in args {
+            let plan = Selection { prepare: true }
+            assert run_with_plan(cwd, argv, [cwd.clone()], mut plan)? != 0
+            assert plan.directory.is_none() && plan.pending.is_empty()
+        }
+        let marker = "$root/state/incomplete-installs/node/26.15.1"
+        std.sys.Fs.make_dir_all(marker)?
+        std.sys.write_text("$marker/incomplete", "")?
+        for spec in ["node", "node@26", "node@26.15.1"] {
+            let plan = Selection { prepare: true }
+            assert run_with_plan(cwd, ["use", spec.clone()], [cwd.clone()], mut plan)? == 1
+            assert plan.pending.is_empty()
+        }
+        assert !std.sys.Fs.exists("$cwd/mise.toml")?
+    }
+}

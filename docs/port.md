@@ -228,11 +228,30 @@ for other providers, toolchain layouts and installations.
 | --- | --- |
 | `install`, `install --locked` | Install missing releases. Direct Node and Go downloads are available without a lock. The locked form requires matching pins for missing releases. |
 | `install --dry-run`, `install --dry-run-code` | Check for missing versions without network access or writes. The latter exits 1 when something is missing. |
-| `use --pin TOOL@X.Y.Z` | Select an installed stable core version in one local `mise.toml`. |
+| `use TOOL[@VERSION]`, `use --pin TOOL[@VERSION]` | Select an installed core version or install missing Node and Go versions in a trusted local project. |
+| `use -n TOOL`, `use --dry-run-code TOOL` | Preview the selection without network access or writes. The latter returns 1 for a proposed selection. |
 | `unuse --no-prune TOOL` | Remove a local pin without removing the installation. |
 | `link TOOL@VERSION PATH` | Register a trusted directory in an unused local slot with explicit data and cache directories. |
 | `config get KEY`, `config set`, `config unset` | Inspect the local file and edit simple entries in `env` and `tools`. |
 | `set NAME=VALUE`, `unset NAME`, `fmt --check`, `fmt --stdin` | Edit simple local variables or format TOML. |
+
+### Selecting local versions
+
+`use node@26` writes `"26"` to the project’s `mise.toml` and reports the selected
+installation. `use --pin node@26` writes the full version. You can also request
+a minor release such as `node@26.15` or an exact stable version. Set `MISE_PIN=1`
+or `settings.pin = true` to pin by default. Use `--fuzzy` to keep the requested
+selector. An explicit `prefix:` selector stays a prefix even with `--pin`.
+
+`use node` requests `"latest"` and prefers the newest installed stable version.
+Use upstream mise for the separate `node@latest` remote refresh. Only missing
+Node and Go versions can trigger a download. Offline mode blocks downloads.
+The editor requires a single trusted local `mise.toml` or a trusted directory
+for a new file. It refuses lockfiles, aliases, hooks, structured tool entries
+and global targets. It checks the complete request before installing and
+rechecks the project and selected versions before writing. If the project
+changes during installation, verified installations may remain in the store.
+This command does not rebuild shims or runtime aliases.
 
 Pinning and linking are limited to Node, Python, Go, Ruby, Bun, Deno and Zig.
 Use upstream for ambiguous or global edits, nonstandard layouts, plugin
@@ -243,7 +262,7 @@ Avoid editing files that depend on them or that other programs are changing.
 
 ## Installing releases
 
-An explicit `install` can create new versions in the regular mise layout.
+Explicit `install` and `use` commands can create versions in the regular mise layout.
 To keep the stores separate, set `MISE_DATA_DIR`, `MISE_CACHE_DIR` and
 `MISE_STATE_DIR` to absolute directories for this CLI. Each must be under a
 directory you own. Data and cache directories must be free of symlinks and

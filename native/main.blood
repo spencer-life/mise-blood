@@ -112,6 +112,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
                 }
             }
             if cli.quiet || cli.silent { argv.push("--quiet") }
+            if cli.verb == "use" { return use_tools(p, cli, argv)? }
         }
         return mbl.editor.run(p.cwd, argv, p.trusted)?
     }

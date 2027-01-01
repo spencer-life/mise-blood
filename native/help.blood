@@ -91,25 +91,32 @@ Register a trusted directory in an unused local slot. Set MISE_DATA_DIR
 and MISE_CACHE_DIR explicitly. Existing installations are never replaced.
 """
         "use" => """
-use [--pin] TOOL@X.Y.Z ...
-Select installed stable core versions in the local mise.toml.
-Example: mise-blood use --pin node@26.15.0
+use [OPTIONS] TOOL[@VERSION] ...
+Select stable core versions in the local mise.toml. A missing Node or Go
+release can be installed. Bare names prefer the newest installed version.
+
+  --pin          Save the exact version
+  --fuzzy        Save the requested selector
+  -n, --dry-run  Preview without installing or editing
+  --offline      Use only installations already on disk
+
+Example: mise-blood use --pin node@26
 """
         "unuse" => """
 unuse --no-prune TOOL ...
 Remove tool selections from the local mise.toml. Keep installed files.
 """
-        "current" => "current [TOOL ...]\nPrint active versions. For JSON use 'ls --current --json'.\n"
+        "current" => "current [TOOL]\nPrint active versions. For JSON use 'ls --current --json'.\n"
         "ls" | "list" => """
 ls [TOOL ...] [--json] [--current | --installed | --missing]
-Inspect installations and requests. Filter with --backend NAME or --prefix.
+Inspect installations and requests. Filter with --backend NAME or --prefix VERSION.
 """
         "tool" => """
 tool TOOL [--json]
 Inspect a tool or select --active, --installed, --requested, --backend or
 --config-source.
 """
-        "which" => "which COMMAND [--tool | --version | --plugin]\nLocate a command or report its provider.\n"
+        "which" => "which [--tool TOOL[@VERSION]] COMMAND [--version | --plugin]\nLocate a command or report its provider.\n"
         "where" => "where TOOL[@VERSION]\nPrint the installation directory of a selected tool.\n"
         "bin-paths" => "bin-paths [--json] [--bin-names]\nList active binary directories or command names.\n"
         "registry" => """

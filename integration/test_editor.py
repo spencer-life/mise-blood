@@ -120,6 +120,126 @@ class EditorCompatibility(unittest.TestCase):
             with self.subTest(args=args):
                 self.compare(*args, source=source)
 
+    def test_use_prefix_latest_installed_and_pin_match_rust(self):
+        for version in ("24.12.0", "26.9.0", "26.15.0", "26.15.1"):
+            self.install_fixture("node", version)
+        self.install_fixture("go", "1.25.7")
+        source = '[tools]\nnode = "24" # keep\n[env]\nKEEP = "yes"\n'
+        for args in (
+            ("node",),
+            ("--pin", "node"),
+            ("node@26",),
+            ("--pin", "node@26"),
+            ("node@26.15",),
+            ("node@prefix:26",),
+            ("--pin", "node@prefix:26"),
+            ("--pin", "--fuzzy", "node@26"),
+            ("--fuzzy", "--pin", "node@26.15"),
+            ("--pin", "node@26.15.0"),
+            ("-q", "node@26"),
+            ("--dry-run", "node@26"),
+            ("-n", "node@77"),
+        ):
+            with self.subTest(args=args):
+                self.compare("use", *args, source=source)
+        self.compare("use", "--dry-run-code", "node@24", source=source, status=1)
+        self.compare("use", "--pin", "go@1.25", source='[tools]\ngo = "1"\n')
+        self.env["MISE_PIN"] = "1"
+        self.compare("use", "node@26", source=source)
+        self.compare("use", "--fuzzy", "node@26", source=source)
+        self.env.pop("MISE_PIN")
+        self.compare("use", "node@26", source=source + "[settings]\npin = true\n")
+
+    def test_multi_tool_selection_then_current_and_where(self):
+        installed = {
+            "node": self.install_fixture(),
+            "go": self.install_fixture("go", "1.25.7"),
+            "python": self.install_fixture("python", "3.13.7"),
+        }
+        self.config.write_text('[env]\nKEEP = "yes"\n')
+        for flags, selectors in (
+            ([], {"node": "latest", "go": "1.25", "python": "3"}),
+            (["--pin"], {"node": "26.15.0", "go": "1.25.7", "python": "3.13.7"}),
+        ):
+            result = self.invoke(
+                self.blood, "use", *flags, "node", "go@1.25", "python@3"
+            )
+            self.assertIn("node@26.15.0, go@1.25.7, python@3.13.7", result.stdout)
+            self.assertEqual(
+                tomllib.loads(self.config.read_text()),
+                {"tools": selectors, "env": {"KEEP": "yes"}},
+            )
+            for name, exe in installed.items():
+                slot = exe.parents[1]
+                self.assertEqual(
+                    self.invoke(self.blood, "current", name).stdout.strip(), slot.name
+                )
+                self.assertEqual(
+                    self.invoke(self.blood, "where", name).stdout.strip(), str(slot)
+                )
+        for key in ("MISE_SHIMS_DIR", "MISE_CACHE_DIR", "MISE_STATE_DIR"):
+            self.assertEqual(list((self.root / key).iterdir()), [])
+
+    def test_missing_selectors_never_write_in_dry_run_or_offline_mode(self):
+        for args in (("node",), ("--pin", "node@26"), ("go@1.25", "node@26.15.0")):
+            result = self.invoke(self.blood, "use", "-n", *args)
+            self.assertIn("would install", result.stderr)
+            self.assertIn("would update", result.stdout)
+            self.invoke(self.blood, "use", "--dry-run-code", *args, status=1)
+            result = self.invoke(self.blood, "use", *args, status=1)
+            self.assertIn("offline", result.stderr)
+            self.assertFalse(self.config.exists())
+        self.env.pop("MISE_OFFLINE")
+        for args in (("--offline", "use", "node@26"), ("use", "node@26", "--offline")):
+            self.assertIn("offline", self.invoke(self.blood, *args, status=1).stderr)
+        for key in ("offline", "prefer_offline"):
+            source = f"[settings]\n{key} = true\n"
+            self.config.write_text(source)
+            self.assertIn(
+                "offline", self.invoke(self.blood, "use", "node", status=1).stderr
+            )
+            self.assertEqual(self.config.read_text(), source)
+        for key in (
+            "MISE_SHIMS_DIR",
+            "MISE_CACHE_DIR",
+            "MISE_STATE_DIR",
+            "MISE_DATA_DIR",
+        ):
+            self.assertEqual(list((self.root / key).iterdir()), [])
+
+    def test_prefix_selection_refuses_partial_batches_and_untrusted_targets(self):
+        source = '[tools]\nnode = "24"\n'
+        self.config.write_text(source)
+        self.install_fixture()
+        for args in (
+            ("go@1", "node@26", "python@3"),
+            ("node@26", "go@1.2.3"),
+        ):
+            self.invoke(self.blood, "use", *args, status=1)
+        for args in (
+            ("node@26", "go@1.x"),
+            ("--pin", "node@26", "node@24"),
+            ("node@26", "--global"),
+            ("node@26", "--path", "elsewhere.toml"),
+            ("node@26", "--postinstall", "private-value"),
+            ("node@latest",),
+        ):
+            proc = self.invoke(self.blood, "use", *args, status=2)
+            self.assertNotIn("private-value", proc.stderr)
+        args = ("use", "node@26")
+        for key in ("MISE_NODE_VERSION", "MISE_DISABLE_TOOLS", "MISE_INSTALLS_DIR"):
+            self.env[key] = "node"
+            self.invoke(self.blood, *args, status=2)
+            self.env.pop(key)
+        lock = self.project / "mise.lock"
+        lock.symlink_to("missing")
+        self.invoke(self.blood, *args, status=2)
+        lock.unlink()
+        self.env.pop("MISE_TRUSTED_CONFIG_PATHS")
+        self.invoke(self.blood, *args, status=1)
+        self.assertEqual(self.config.read_text(), source)
+        self.assertEqual(list(self.project.iterdir()), [self.config])
+
     def test_selection_never_touches_installs_state_cache_or_shims(self):
         binary = self.install_fixture()
         binary.rename(binary.with_name("runtime"))
@@ -169,7 +289,7 @@ class EditorCompatibility(unittest.TestCase):
         self.config.write_text(source)
         args = ("use", "node@26.15.0")
         self.invoke(self.blood, "unuse", "node", status=2)
-        self.invoke(self.blood, "use", "--pin", "node@26", status=2)
+        self.invoke(self.blood, "use", "--pin", "node@26.x", status=2)
         self.invoke(self.blood, "use", "--global", "node@26.15.0", status=2)
         self.invoke(self.blood, *args, "--postinstall", "exit 9", status=2)
         lock = self.project / "mise.lock"

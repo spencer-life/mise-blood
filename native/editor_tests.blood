@@ -5,7 +5,7 @@ test "unsupported forms return a usage error before accessing the project" {
         let cases: Vec<Vec<str>> = [
             ["config", "get", "env.A", "--json"], ["config", "set", "--global", "env.A=secret"],
             ["config", "set", "tasks.deploy.run", "secret"], ["config", "set", "tools[1]", "22"],
-            ["config", "unset", "tools.node", "--system"], ["use", "--pin", "node@22"],
+            ["config", "unset", "tools.node", "--system"], ["use", "--pin", "node@22.x"],
             ["fmt", "--all"], ["set", "A=secret", "INVALID"], ["set", "A=secret", "--global"],
             ["unset", "--file", "mise.toml", "A"], ["unset", "_"], ["set", "mise=secret"],
         ]

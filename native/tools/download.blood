@@ -70,11 +70,7 @@ priv fn stage_install(stage: str, index: u64, item: Pending, local: str)
     }
 }
 
-pub fn install_all(items: Vec<Pending>, local: str, quiet: bool)
-    needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.os.Libc, std.sys.Process, Publish } fails { std.sys.IoError } {
-    if items.is_empty() { return }
-    if items.len() > 1 && !local.is_empty() { fail std.sys.io(.Invalid, "one archive can install only one tool") }
-    let dirs = roots()
+priv fn store_data(dirs: Roots) -> str needs { std.sys.Env } fails { std.sys.IoError } {
     let data = std.path.parent(dirs.installs) ?? fail std.sys.io(.Invalid, "invalid install root")
     if std.sys.Env.var_non_empty("MISE_INSTALLS_DIR").is_some() || dirs.installs != "$data/installs" ||
         nested(dirs.installs, dirs.cache) || nested(dirs.installs, dirs.state) ||
@@ -82,6 +78,35 @@ pub fn install_all(items: Vec<Pending>, local: str, quiet: bool)
         !std.path.is_abs(dirs.state) || !std.path.is_normalized(dirs.state) {
         fail std.sys.io(.Invalid, "unsupported installation roots")
     }
+    data
+}
+
+// Reject an unavailable store before requesting release metadata. Do not
+// create a missing directory here. Publication repeats the slot checks.
+pub fn check_destinations(versions: Vec<Version>, project: str)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let dir = pinned_root(project) ?? fail std.sys.io(.Denied, "project directory changed")
+    defer std.os.DirFd.close_quiet(move dir)
+    if !writable_directory(dir) { fail std.sys.io(.Denied, "cannot update the local configuration") }
+    let dirs = roots()
+    let paths: Vec<str> = [store_data(dirs)?, dirs.installs.clone(), dirs.cache.clone(), dirs.state.clone()]
+    for v in versions {
+        if !valid_slot(dirs, v) { fail std.sys.io(.Denied, "unsafe, occupied or incomplete installation slot") }
+        paths.push("${dirs.installs}/${folder(v.name)}")
+    }
+    for path in paths {
+        ensure_store(path, false) catch {
+            std.os.Errno { .. } => fail std.sys.io(.Denied, "expected user-owned, canonical installation directories")
+        }
+    }
+}
+
+pub fn install_all(items: Vec<Pending>, local: str, quiet: bool)
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.os.Libc, std.sys.Process, Publish } fails { std.sys.IoError } {
+    if items.is_empty() { return }
+    if items.len() > 1 && !local.is_empty() { fail std.sys.io(.Invalid, "one archive can install only one tool") }
+    let dirs = roots()
+    let data = store_data(dirs)?
     let seen: std.Set<str> = std.Set.new()
     for item in items {
         if !seen.insert(item.version.install_path.clone()) || !valid_slot(dirs, item.version) {

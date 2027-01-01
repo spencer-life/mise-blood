@@ -105,6 +105,15 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
     }
     if opts.status { return 1 }
     if opts.dry { return 0 }
+    let _ = install_missing(p, opts, missing)?
+    0
+}
+
+// Return the exact identities that reached the store. A subsequent local
+// selection must not accept a different version installed concurrently.
+priv fn install_missing(p: Project, opts: Installation, missing: Vec<mbl.tools.Version>) -> Vec<str>
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
     check_download_policy(p)?
     if opts.offline && opts.local.is_empty() { fail invalid("offline: supply a locked local release with --archive PATH") }
     if opts.local.is_empty() && (flag_env("MISE_PREFER_OFFLINE")? ||
@@ -136,5 +145,7 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
         pending.push(mbl.tools.Pending { version: v, asset })
     }
     mbl.tools.install_all(pending, opts.local, opts.quiet)?
-    0
+    let installed: Vec<str> = []
+    for item in pending { installed.push("${item.version.name}@${item.version.version}") }
+    installed
 }

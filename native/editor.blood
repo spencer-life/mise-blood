@@ -21,6 +21,7 @@ priv struct Change {
     section: str,
     key: str,
     value: str = "",
+    resolved: str = "",
 }
 
 priv struct Request {
@@ -28,6 +29,9 @@ priv struct Request {
     parts: Vec<str> = [],
     join: bool = false,
     quiet: bool = false,
+    pin: Option<bool> = .None,
+    dry: bool = false,
+    dry_code: bool = false,
     changes: Vec<Change> = [],
 }
 
@@ -294,8 +298,10 @@ priv fn authorize(cwd: str, trusted: Vec<str>) needs { std.sys.Env, std.sys.Fs }
 }
 
 priv fn snapshot(path: str, writing: bool) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { Issue, std.sys.IoError } {
-    if !std.sys.Fs.exists(path)? { return .None }
-    let st = std.sys.Fs.lstat(path)?
+    let st = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None
+        std.sys.IoError { kind, .. } => fail std.sys.io(kind, path)
+    }
     if !(st.kind is .File) || st.len > LIMIT {
         fail Issue { message: "expected a regular, non-symlink mise.toml of at most 16 MiB" }
     }
@@ -309,7 +315,7 @@ priv fn utf8(move bytes: std.bytes.Bytes) -> str fails { Issue } {
     bytes.into_str() catch { std.Malformed { .. } => fail Issue { message: "invalid UTF-8 in TOML input" } }
 }
 
-priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Issue, std.sys.IoError } {
+priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Issue, std.sys.IoError } {
     let r = request(args)?
     if r.mode == .Stdin {
         let input = utf8(std.sys.Stdio.read_all_bytes(LIMIT)?)?
@@ -329,6 +335,9 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>) needs { std.sys.Env
     let pinned = "/proc/self/fd/${dir.borrow().raw_fd()}"
     if std.path.resolve(pinned)? != cwd { fail Issue { message: "project directory changed" } }
     if writing {
+        if (std.sys.Fs.stat_fd(dir)?.mode & 0o222u16) == 0 {
+            fail Issue { message: "refusing to edit a read-only project directory" }
+        }
         std.sys.Fs.lock(dir, .ExclusiveNonBlocking) catch {
             std.sys.IoError { kind: .WouldBlock, .. } => fail Issue { message: "another editor holds the project lock. Retry the command" }
             std.sys.IoError { kind, .. } => fail std.sys.IoError { kind, path: cwd.clone() }
@@ -337,6 +346,11 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>) needs { std.sys.Env
     let path = "$pinned/mise.toml"
     let selecting = r.mode == .Use || r.mode == .Unuse
     let before = snapshot(path, writing)?
+    if plan.directory is .Some(dir_stat) {
+        if std.sys.Fs.stat_fd(dir)? != dir_stat || before != plan.original {
+            fail Issue { message: "project changed during installation. Retry the command" }
+        }
+    }
     let text: str = ""
     if before.is_some() {
         text = utf8(std.sys.Fs.read_regular_bounded_nofollow(path, LIMIT)?)?
@@ -350,18 +364,31 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>) needs { std.sys.Env
         return
     }
     let source = std.path.join(cwd, "mise.toml")
-    let next = if selecting { selected_text(r, text, source, pinned)? }
+    let next = if selecting { selected_text(mut r, text, source, pinned, mut plan)? }
         else if r.mode == .Check || r.mode == .Format { formatted(text)? }
         else { edited(text, r)? }
-    if next == text {
+    if next == text && r.mode != .Use {
         if selecting { report_selection(r, source, false)? }
         return
     }
     if r.mode == .Check { fail Issue { message: "mise.toml needs formatting" } }
-    if next.len() > LIMIT { fail Issue { message: "edited document exceeds 16 MiB" } }
+    if next.len() + plan.pending.len() * 32 > LIMIT { fail Issue { message: "edited document exceeds 16 MiB" } }
     if std.path.resolve(pinned)? != cwd || snapshot(path, true)? != before ||
-        (selecting && std.sys.Fs.exists("$pinned/mise.lock")?) {
+        (selecting && has_lockfile(pinned)?) {
         fail Issue { message: "mise.toml changed during editing. Retry the command" }
+    }
+    if r.dry || (next == text && plan.pending.is_empty()) {
+        report_selection(r, source, false)?
+        if r.dry_code { plan.status = 1 }
+        return
+    }
+    if !plan.pending.is_empty() {
+        // Validate the complete edit and release the directory lock before
+        // downloading. A second pass checks both snapshots and every version.
+        plan.directory = .Some(std.sys.Fs.stat_fd(dir)?)
+        plan.original = before
+        plan.quiet = r.quiet
+        return
     }
     // SystemFs writes and syncs a sibling temp file, renames it over the old
     // entry, and syncs the directory. Existing permissions survive, new files
@@ -373,12 +400,18 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>) needs { std.sys.Env
 /// Reads and edits only cwd/mise.toml. The caller passes the command first,
 /// a canonical directory, and canonical trusted paths. No shell or installer.
 pub fn run(cwd: str, args: Vec<str>, trusted: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    execute(cwd, args, trusted) catch {
+    let plan = Selection {}
+    run_with_plan(cwd, args, trusted, mut plan)?
+}
+
+pub fn run_with_plan(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    execute(cwd, args, trusted, mut plan) catch {
         Issue { message, status } => {
+            plan.pending.clear()
             std.sys.Stdio.write_err_bytes("mise-blood: $message\n")?
             return status
         }
         std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
     }
-    0
+    plan.status
 }

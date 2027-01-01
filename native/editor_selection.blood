@@ -1,7 +1,18 @@
 namespace mbl.editor
 
-// Preserve a literal prefix for unuse. Only a stable, complete version can
-// select an installation. Neither path expands aliases or version ranges.
+// Only the use command can return a validated list of missing installations.
+// The editor itself never starts a process or writes to a tool store.
+pub struct Selection {
+    pub prepare: bool = false,
+    pub pending: Vec<str> = [],
+    pub confirmed: Vec<str> = [],
+    pub quiet: bool = false,
+    pub offline: bool = false,
+    pub pin: Option<bool> = .None,
+    directory: Option<std.sys.Stat> = .None,
+    original: Option<std.sys.Stat> = .None,
+    status: u8 = 0,
+}
 priv fn numeric_prefix(s: str) -> bool {
     if s.is_empty() || s.len() > 64 { return false }
     let parts = s.split(".")
@@ -15,34 +26,54 @@ priv fn numeric_prefix(s: str) -> bool {
     true
 }
 
+// Numeric selectors extend to a valid stable triple. Reject ranges, leading
+// zeroes and unsupported aliases before consulting any installation.
+priv fn version_selector(value: str) -> bool {
+    let v = std.text.strip_prefix(value, "prefix:") ?? value.clone()
+    if !numeric_prefix(v) { return false }
+    match v.split(".").len() {
+        1 => v.len() <= 20 && mbl.tools.stable_triple("$v.0.0"),
+        2 => v.len() <= 20 && mbl.tools.stable_triple("$v.0"),
+        _ => mbl.tools.stable_triple(v),
+    }
+}
+
 priv fn selection_request(args: Vec<str>) -> Request fails { Issue } {
     let adding = args[0] == "use"
-    let flag = if adding { "--pin" } else { "--no-prune" }
-    let enabled = false
+    let no_prune = false
     let r = Request { mode: if adding { .Use } else { .Unuse } }
     for i in 1..args.len() {
         let arg = args[i].clone()
-        if arg == "-q" || arg == "--quiet" { r.quiet = true; continue }
-        if arg == flag && !enabled { enabled = true; continue }
-        if arg.starts_with("-") { fail usage() }
+        match arg {
+            "-q" | "--quiet" => { r.quiet = true; continue }
+            "--no-prune" if !adding && !no_prune => { no_prune = true; continue }
+            "--pin" | "--fuzzy" if adding => { r.pin = .Some(arg == "--pin"); continue }
+            "--dry-run" | "-n" if adding => { r.dry = true; continue }
+            "--dry-run-code" if adding => { r.dry = true; r.dry_code = true; continue }
+            _ if arg.starts_with("-") => fail usage()
+            _ => {}
+        }
         let pair = std.text.split_once(arg, "@") catch {
             NotFound => std.text.Pair { before: arg.clone(), after: "" }
         }
         if !mbl.tools.selection_tool(pair.before) || arg.ends_with("@") ||
             (r.changes.any { item => item.key == pair.before }) {
-            fail usage()
+            fail Issue { message: "expected one selector per supported core tool", status: 2 }
         }
         if adding {
-            let version = semver.Version.parse(pair.after) catch {
-                semver.Error { .. } => fail Issue { message: "use requires an installed core tool with an exact X.Y.Z version", status: 2 }
+            if pair.after == "latest" {
+                fail Issue { message: "explicit @latest refresh requires upstream mise. Omit @latest to prefer installed versions", status: 2 }
             }
-            if version.is_prerelease() || !version.build.is_empty() { fail usage() }
+            if !pair.after.is_empty() && !version_selector(pair.after) {
+                fail Issue { message: "expected TOOL, TOOL@MAJOR, TOOL@MAJOR.MINOR or TOOL@X.Y.Z", status: 2 }
+            }
         } else if !pair.after.is_empty() && !numeric_prefix(pair.after) {
             fail usage()
         }
-        r.changes.push(Change { section: "tools", key: pair.before, value: pair.after })
+        let value = if adding && pair.after.is_empty() { "latest" } else { pair.after }
+        r.changes.push(Change { section: "tools", key: pair.before, value })
     }
-    if !adding && !enabled {
+    if !adding && !no_prune {
         fail Issue { message: "unuse requires --no-prune here. Pruning requires upstream mise", status: 2 }
     }
     if r.changes.is_empty() { fail usage() }
@@ -56,6 +87,13 @@ priv fn simple_project(doc: toml.Value, source: str) -> bool needs { std.sys.Env
     for entry in entries {
         match entry.key {
             "tasks" | "task_config" | "vars" | "redactions" | "description" => {},
+            "settings" => {
+                let .Table(settings) = entry.value else { return false }
+                for item in settings {
+                    if (item.key != "pin" && item.key != "offline" && item.key != "prefer_offline") ||
+                        !(item.value is .Bool(_)) { return false }
+                }
+            },
             "env" => {
                 let .Table(env) = entry.value else { return false }
                 for item in env {
@@ -69,7 +107,7 @@ priv fn simple_project(doc: toml.Value, source: str) -> bool needs { std.sys.Env
                 for item in tools {
                     if !mbl.tools.selection_tool(item.key) { return false }
                     let .Str(value) = item.value else { return false }
-                    if value != "latest" && !numeric_prefix(value) { return false }
+                    if value != "latest" && !version_selector(value) { return false }
                 }
             },
             _ => return false,
@@ -85,6 +123,7 @@ priv fn simple_project(doc: toml.Value, source: str) -> bool needs { std.sys.Env
     }
     for key in ["MISE_LOCKFILE_MODE", "MISE_DISABLE_TOOLS", "MISE_DEFAULT_CONFIG_FILENAME",
         "MISE_OVERRIDE_CONFIG_FILENAMES", "MISE_CONFIG_FILE", "MISE_ENV", "MISE_WRITE_TARGETS_TOOLS",
+        "MISE_INSTALLS_DIR", "MISE_GLOBAL_CONFIG_FILE", "MISE_SYSTEM_CONFIG_FILE", "MISE_GLOBAL_CONFIG_ROOT",
         "MISE_DEFAULT_TOOL_VERSIONS_FILENAME", "MISE_OVERRIDE_TOOL_VERSIONS_FILENAMES",
         "MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS", "MISE_LEGACY_VERSION_FILE_ENABLE_TOOLS"] {
         if std.sys.Env.var_non_empty(key).is_some() { return false }
@@ -97,18 +136,59 @@ priv fn simple_project(doc: toml.Value, source: str) -> bool needs { std.sys.Env
     true
 }
 
-priv fn selected_text(r: Request, text: str, source: str, pinned: str) -> str
+priv fn has_lockfile(pinned: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.lstat("$pinned/mise.lock") catch {
+        std.sys.IoError { kind: .NotFound, .. } => return false
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+    }
+    true
+}
+
+priv fn choose_versions(mut r: Request, doc: toml.Value, mut plan: Selection)
+    needs { std.sys.Fs, std.sys.Env } fails { Issue } {
+    let settings = doc.get_table("settings")
+    let pin = r.pin ?? plan.pin ?? (if settings is .Some(s) { s.get_bool("pin") ?? false } else { false })
+    if settings is .Some(s) {
+        if (s.get_bool("offline") ?? false) || (s.get_bool("prefer_offline") ?? false) { plan.offline = true }
+    }
+    for i in 0..r.changes.len() {
+        let change = r.changes[i].clone()
+        let name = change.key
+        let selector = change.value
+        let choice = mbl.tools.local_choice(name, selector) catch {
+            std.sys.IoError { .. } => fail Issue { message: "unsafe, incomplete or unsupported local installation for $name@$selector" }
+        }
+        if choice is .Some(version) {
+            let id = "$name@$version"
+            if plan.directory.is_some() && !plan.confirmed.contains(id) {
+                fail Issue { message: "local selection changed during installation. Retry the command" }
+            }
+            plan.confirmed.push(id)
+            r.changes[i].resolved = version.clone()
+            if pin && !selector.starts_with("prefix:") { r.changes[i].value = version.clone() }
+        } else {
+            let version = std.text.strip_prefix(selector, "prefix:") ?? selector.clone()
+            let id = "$name@$version"
+            if name != "node" && name != "go" {
+                fail Issue { message: "no complete local installation for $id. Use upstream mise to install this tool" }
+            }
+            if r.dry { continue }
+            if !plan.prepare || plan.directory.is_some() {
+                fail Issue { message: "no complete local installation for $id" }
+            }
+            plan.pending.push(id)
+        }
+    }
+}
+
+priv fn selected_text(mut r: Request, text: str, source: str, pinned: str, mut plan: Selection) -> str
     needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Issue } {
     let doc = parse(text)?
-    if std.sys.Fs.exists("$pinned/mise.lock")? || !simple_project(doc, source) {
+    if has_lockfile(pinned)? || !simple_project(doc, source) {
         fail Issue { message: "tool selection requires a simple local configuration without hooks, overrides or a lockfile", status: 2 }
     }
     if r.mode == .Use {
-        for change in r.changes {
-            if !mbl.tools.exact_install(change.key, change.value)? {
-                fail Issue { message: "no complete local core installation for ${change.key}@${change.value}. Use upstream mise to install it" }
-            }
-        }
+        choose_versions(mut r, doc, mut plan)?
         return edited(text, r)?
     }
     let .Some(tools) = doc.get_table("tools") else { return text.clone() }
@@ -128,10 +208,24 @@ priv fn report_selection(r: Request, source: str, changed: bool) needs { std.sys
     }
     if r.mode != .Use { return }
     let names: Vec<str> = []
-    for c in r.changes { names.push("${c.key}@${c.value}") }
+    for c in r.changes {
+        let version = if c.resolved.is_empty() {
+            std.text.strip_prefix(c.value, "prefix:") ?? c.value.clone()
+        } else { c.resolved.clone() }
+        let id = "${c.key}@$version"
+        if r.dry {
+            let action = if c.resolved.is_empty() { "would install" } else { "already installed" }
+            std.sys.Stdio.eprintln("mise $id  ⇢ $action")
+        }
+        names.push(id)
+    }
     let file = source.clone()
     if std.sys.home_dir() is .Some(home) {
         if source.starts_with("$home/") { file = "~${source[home.len()..]}" }
     }
-    std.sys.Stdio.write_out("mise $file tools: ${std.text.join(names, ", ")}\n")?
+    if r.dry {
+        std.sys.Stdio.write_out("mise would update $file (add: ${std.text.join(names, ", ")})\n")?
+    } else {
+        std.sys.Stdio.write_out("mise $file tools: ${std.text.join(names, ", ")}\n")?
+    }
 }
