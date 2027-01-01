@@ -98,7 +98,16 @@ This port does not persist source snapshots, so replacing inputs while preservin
 older timestamps can change the result relative to Rust. Use `--force` when
 timestamps are unreliable. Content hashing requires upstream mise.
 
-Inline commands become shell source after template expansion. In shared or
+Inline commands beginning with a shebang can run under the named interpreter,
+for example `#!/usr/bin/python3`, `#!/bin/bash` or `#!/usr/bin/env bash`.
+The runner also accepts [selected flags with `env -S`](../native/shebang.blood).
+It checks the interpreter before starting dependencies. Actual execution
+uses a private temporary script and forwards literal arguments. Dry runs
+create no script. A forced process kill can leave a private directory behind.
+Unsupported interpreter options, file-shell overrides, a shebang in `skip_if`
+and mixed inline argument declarations stop the run during preparation.
+
+Other inline commands become shell source after template expansion. In shared or
 global tasks, quote `"$MISE_ORIGINAL_CWD"` or `"$PWD"` instead of interpolating
 `{{ cwd }}` into shell commands. A directory name can contain shell syntax.
 

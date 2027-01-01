@@ -8,6 +8,7 @@ pub struct Job {
     pub history_key: str = "",
     pub deps: Vec<u64> = [],
     pub commands: Vec<std.sys.Command> = [],
+    pub scripts: Map<u64, Script> = Map.new(),
     pub cwd: str = ".",
     pub sources: Vec<str> = [],
     pub outputs: Vec<str> = [],
@@ -77,6 +78,7 @@ priv fn finish(mut plan: Schedule, id: u64, ran: bool) {
 priv struct Active {
     priv id: u64,
     priv child: std.sys.IoChild,
+    priv script_dir: str,
     priv deadline: u64,
 }
 
@@ -147,17 +149,26 @@ priv fn completed(active: Vec<Active>, fd: i32) -> Result<Completion, u8> needs 
 }
 
 priv fn launch(
-    job: Job, step: u64, opts: Options, stdin: std.sys.StdinMode,
-) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    job: Job, step: u64, opts: Options, stdin: std.sys.StdinMode, id: u64, deadline: u64,
+) -> Active needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let checking = job.condition && step == 0
     let silent = checking || job.silent || opts.silent
-    std.sys.spawn_io(job.commands[step], std.sys.SpawnOptions {
+    let spawn = std.sys.SpawnOptions {
         stdin: if checking { .Null } else { stdin },
         stdout: if silent { .Null } else { .Inherit },
         stderr: if silent { .Null } else { .Inherit },
         own_group: true,
         reset_sigpipe: true,
-    })?
+    }
+    if job.scripts.get_view(step) is .Some(script) {
+        let cmd = job.commands[step].clone()
+        let script_dir = write_script(script, mut cmd)?
+        errdefer remove_script(script_dir)
+        let child = std.sys.spawn_io(cmd, spawn)?
+        return Active { id, child, deadline, script_dir }
+    }
+    let child = std.sys.spawn_io(job.commands[step], spawn)?
+    Active { id, child, deadline, script_dir: "" }
 }
 
 priv fn failure(name: str, e: std.sys.IoError) -> u8 needs { std.sys.Stdio } {
@@ -254,7 +265,7 @@ priv fn execute(
             let deadline = if budget == 0 { limit } else {
                 std.num.min(std.u64.saturating_add(now, budget), limit)
             }
-            let child = launch(jobs[id], step, opts, stdin) catch {
+            let task = launch(jobs[id], step, opts, stdin, id, deadline) catch {
                 e => {
                     let rc = failure(jobs[id].name, e)
                     observe_end(mut records, id, .Failed, .Some(rc))
@@ -264,7 +275,7 @@ priv fn execute(
                     continue
                 }
             }
-            active.push_linear(Active { id, child, deadline })
+            active.push_linear(move task)
         }
         if active.is_empty_linear() { break }
         let done = match completed(active, fd) {
@@ -277,7 +288,7 @@ priv fn execute(
             return 1
         }
         let result = active.swap_remove(done.index) catch { NotFound {} => { return 1 } }
-        let Active { id, child, .. } = move result
+        let Active { id, child, script_dir, .. } = move result
         // waitid observed the leader without reaping it. On failure abort the
         // whole group while its leader still pins the process group ID.
         let rc = if done.status != 0 {
@@ -291,6 +302,7 @@ priv fn execute(
                 .Err(e) => failure(jobs[id].name, e),
             }
         }
+        remove_script(script_dir)
         if jobs[id].condition && plan.step[id] == 0 {
             // A shell may exit normally with 128 + signal. Only a genuine
             // signal, timeout or wait error leaves the decision unknown.
@@ -364,8 +376,9 @@ priv fn run_graph(jobs: Vec<Job>, opts: Options, mut records: Vec<Observation>) 
         for id in 0..records.len() { observe_end(mut records, id, .Cancelled, .None) }
     }
     for task in move active {
-        let Active { child, .. } = move task
+        let Active { child, script_dir, .. } = move task
         std.sys.IoChild.abort(move child)
+        remove_script(script_dir)
     }
     std.sys.Signals.close(move watch) catch { e => { return failure("signals", e) } }
     if rc == 0 && opts.timings && !opts.quiet && !opts.silent && jobs.len() > 1 {

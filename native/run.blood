@@ -88,6 +88,7 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
     let spec = t.usage.clone()
     if !t.file.is_empty() {
         if !t.run.is_empty() || !shell.is_empty() { fail unsupported("combined file and shell task") }
+        require_direct_script(p)?
         require_trust(p, file)?
         if std.sys.which(file, .BinaryOnly).is_none() { fail invalid("task file is not executable: $file") }
         if file != t.source {
@@ -100,6 +101,8 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
     if !cli.force && t.spec.get_str("skip_if") is .Some(guard) {
         let condition = task_render(guard, t.root, p.cwd, env, raw_args)?
         if condition.trim().is_empty() { fail invalid("task ${t.name} skip_if must not be empty") }
+        // skip_if is a shell probe, not an executable script in mise.
+        if expr_trim(condition, "trim_start").starts_with("#!") { fail unsupported("shebang in skip_if") }
         job.condition = true
         job.commands.push(command_line(condition, shell, [], env, cwd)?)
         job.display.push(guard.clone())
@@ -117,11 +120,17 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
         }
         for script in t.run { job.display.push(script.clone()) }
     } else {
+        let empty: Vec<str> = []
         for i in 0..t.run.len() {
-            let text = task_render(t.run[i], t.root, p.cwd, env, raw_args)?
-            let cmd = if arguments.forward && i + 1 == t.run.len() {
-                command_line(text, shell, call.args, env, cwd)?
-            } else { command_line(text, shell, [], env, cwd)? }
+            // Trim the source before rendering. Only leading whitespace is
+            // discarded from a rendered script, preserving any final value.
+            let source = expr_trim(t.run[i], "trim")
+            let text = task_render(source, t.root, p.cwd, env, raw_args)?
+            let args = if arguments.forward && i + 1 == t.run.len() { call.args } else { empty }
+            let script = if text.contains("#!") { expr_trim(text, "trim_start") } else { "" }
+            let cmd = if script.starts_with("#!") {
+                shebang_command(mut job, script, args, env, p, cli.dry)?
+            } else { command_line(text, shell, args, env, cwd)? }
             job.commands.push(cmd)
             job.display.push(t.run[i].clone())
         }
