@@ -199,4 +199,57 @@ class UpdateCompatibility(unittest.TestCase):
         self.c.assert_refused("upgrade", "-n", "--pr")
         self.c.assert_refused("upgrade", "--dry-run", "--interactive")
         self.c.assert_refused("outdated", "--global", "--no-global")
-        self.c.assert_refused("outdated", "--inactive")
+        self.c.assert_refused("outdated", "--inactive", "--global")
+        self.c.assert_refused("up", "--inactive", "--no-global", "-n")
+
+    def test_inactive_installations_are_separate_from_config_edits(self):
+        self.local_feed()
+        for request in ("24", "26.18.1", ""):
+            text = f'[tools]\nnode="{request}"\n' if request else ""
+            self.c.config.write_text(text)
+            with self.subTest(request=request):
+                self.compare_installed("outdated", "--inactive")
+                self.compare_installed("outdated", "--inactive", "-b", "-J")
+                self.compare_installed("upgrade", "--inactive", "--dry-run")
+                self.compare_installed("up", "--inactive", "-bn", "--no-prune")
+                self.compare_installed("up", "--inactive", "--dry-run-code", "node")
+            self.assertEqual(self.c.config.read_text(), text)
+
+    def test_structured_upgrade_plan_and_config_only_exit_code(self):
+        self.local_feed()
+        text = '[tools]\nnode="24"\n'
+        self.c.config.write_text(text)
+        self.compare_installed("up", "--dry-run-code", "-b", "node@26")
+        args = ("up", "--installed", "--dry-run-code", "--bump", "--json")
+        result = self.c.invoke(self.c.blood, *args)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(
+            json.loads(result.stdout),
+            {
+                "schema_version": 1,
+                "unchecked_count": 0,
+                "tools": [
+                    {
+                        "name": "node",
+                        "requested": "24",
+                        "current": "24.15.1",
+                        "latest": "26.18.1",
+                        "install": True,
+                        "write_request": "26",
+                        "prune_after": "24h",
+                    }
+                ],
+            },
+        )
+        result = self.c.invoke(self.c.blood, *args, "node@26", "--pin")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        row = json.loads(result.stdout)["tools"][0]
+        self.assertFalse(row["install"])
+        self.assertIsNone(row["prune_after"])
+        self.assertEqual(row["write_request"], "26.18.1")
+        self.assertNotIn(str(self.c.project), result.stdout)
+        self.c.assert_refused("upgrade", "-b", "--installed", "--json")
+        self.assertEqual(self.c.config.read_text(), text)
+        self.c.config.write_text('[tools]\nnode="latest"\n')
+        result = self.c.invoke(self.c.blood, "upgrade", "-n", "-J")
+        self.assertEqual(json.loads(result.stdout)["unchecked_count"], 1)

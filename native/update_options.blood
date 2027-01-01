@@ -11,6 +11,7 @@ priv struct UpdateOptions {
     offline: bool = false,
     age: str = "",
     installed: bool = false,
+    inactive: bool = false,
     global: bool = false,
     local: bool = false,
     named: Vec<str> = [],
@@ -71,10 +72,11 @@ priv fn update_options(p: Project, cli: Cli) -> Option<UpdateOptions>
         match arg {
             "--offline" => o.offline = true
             "--installed" => o.installed = true
+            "--inactive" => o.inactive = true
             "--bump" | "-b" | "-l" => o.bump = true
             "--global" | "-g" => o.global = true
             "--no-global" | "--local" => o.local = true
-            "--json" | "-J" if !o.preview => o.json = true
+            "--json" | "-J" => o.json = true
             "-bJ" | "-Jb" if !o.preview => {
                 o.bump = true
                 o.json = true
@@ -117,7 +119,7 @@ priv fn update_options(p: Project, cli: Cli) -> Option<UpdateOptions>
         }
         i += 1
     }
-    if o.global && o.local || pin && !o.bump { return .None }
+    if o.global && o.local || o.inactive && (o.global || o.local) || pin && !o.bump { return .None }
     if o.preview && !dry && !o.dry_code { fail unsupported("upgrade without --dry-run") }
     if pin { o.pin = true }
     .Some(o)
