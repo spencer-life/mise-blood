@@ -11,7 +11,7 @@ pub fn safe_path(value: str) -> bool {
     true
 }
 
-priv fn user_shims() -> Option<str> needs { std.sys.Env } {
+pub fn user_shims() -> Option<str> needs { std.sys.Env } {
     for key in ["MISE_SHIMS_DIR", "MISE_DATA_DIR", "XDG_DATA_HOME", "HOME"] {
         let .Some(bytes) = std.sys.Env.var_bytes(mbl.layout.key(key)) else { continue }
         let base = bytes.into_str() ?? return .None

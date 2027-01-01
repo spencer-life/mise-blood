@@ -276,7 +276,7 @@ class ShellCompletion(unittest.TestCase):
             "completion completions config cfg toml current deactivate dirs doctor "
             "dr env e exec x fmt help "
             "hook-env install i latest link ln list ls list-all list-remote ls-remote "
-            "outdated up upgrade registry run r search set settings shell sh "
+            "outdated up upgrade registry reshim run r search set settings shell sh "
             "status tasks task tool trust untrust unuse unset use vars "
             "version where which x".split()
         )
@@ -293,6 +293,7 @@ class ShellCompletion(unittest.TestCase):
             ("tasks history --su", "--summary"),
             ("tasks history --source n", "native"),
             ("outdated --inst", "--installed"),
+            ("reshim --dry", "--dry-run"),
             ("upgrade --dry-run-c", "--dry-run-code"),
             ("tasks deps --d", "--dot"),
             ("tasks ls --na", "--name-only"),

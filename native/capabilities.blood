@@ -65,6 +65,8 @@ priv fn capabilities() -> Capabilities {
             example("ls-remote TOOL --json", ["network"]),
             example("outdated --json", ["network"]),
             example("upgrade --dry-run", ["network"]),
+            example("reshim --dry-run"),
+            example("reshim", ["write_store"]),
             example("install --locked --dry-run"),
             example("install --locked --dry-run --json"),
             example("install --locked", ["network", "write_store"]),

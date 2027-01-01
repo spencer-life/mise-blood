@@ -46,6 +46,7 @@ priv fn args_for(cli: Cli) -> Vec<str> {
 
 priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random,
     std.sys.Process, std.sys.ProcSys, ExecDir, mbl.tools.Publish, std.sys.Signals, std.os.EpollSys, std.os.Libc, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    if (args.get_cloned(0) ?? "") == "--_shim" { return run_shim(args)? }
     if (args.get_cloned(0) ?? "") == "--complete-line" { return complete_line(args)? }
     let cli = options(args) catch { problem => return doctor_option_error(args, move problem)? }
     if cli.verb == "version" {
@@ -133,6 +134,7 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
         return 0
     }
     match cli.verb {
+        "reshim" => return reshim(p, cli)?
         "outdated" | "upgrade" | "up" => return update_report(p, cli)?
         "latest" | "ls-remote" | "list-remote" | "list-all" => return release_query(p, cli)?
         "backends" | "backend" | "backend-list" | "b" => return mbl.registry.backends(cli.rest)?

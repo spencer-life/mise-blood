@@ -1,0 +1,135 @@
+namespace mbl
+
+// Root's UID can be remapped in a user namespace. Allow that owner above
+// the user's tree, including a sticky system temporary directory.
+priv fn shim_directory(path: str, writing: bool) -> std.os.DirFd
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let uid = std.os.current_euid() ?? fail std.os.Errno { code: std.os.EPERM }
+    let dir = state_anchor(writing)?
+    let system = dir.borrow().fstat() catch {
+        e => {
+            std.os.DirFd.close_quiet(move dir)
+            fail e
+        }
+    }
+    let user_tree = false
+    for part in path.split("/") {
+        if part.is_empty() { continue }
+        let child = state_child(dir, part, false) catch {
+            e => {
+                std.os.DirFd.close_quiet(move dir)
+                fail e
+            }
+        }
+        std.os.DirFd.close_quiet(move dir)
+        errdefer std.os.DirFd.close_quiet(move child)
+        let info = child.borrow().fstat()?
+        let mode = std.sys.stat_mode(info)
+        let root = !user_tree && std.sys.stat_uid(info) == std.sys.stat_uid(system)
+        if (!root && std.sys.stat_uid(info) != uid) ||
+            ((mode & 0o022u16) != 0 && !(root && (mode & 0o1000u16) != 0)) {
+            fail std.os.Errno { code: std.os.EPERM }
+        }
+        if !root { user_tree = true }
+        dir = child
+    }
+    dir
+}
+
+priv fn private_shim_dir(dir: std.os.DirFd) needs { std.os.Libc } fails { std.os.Errno } {
+    let raw = dir.borrow().fstat()?
+    if std.os.current_euid() != .Some(std.sys.stat_uid(raw)) || (std.sys.stat_mode(raw) & 0o7777u16) != 0o700 {
+        fail std.os.Errno { code: std.os.EPERM }
+    }
+}
+
+// Validate a regular executable and its ancestors without following links.
+// The caller resolves an allowed intra-install link before this check.
+priv fn shim_executable(path: str) -> std.sys.Stat needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let parent = std.path.parent(path) ?? fail std.os.Errno { code: std.os.EINVAL }
+    let name = std.path.file_name(path) ?? fail std.os.Errno { code: std.os.EINVAL }
+    let dir = shim_directory(parent, false)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    let st = std.sys.stat_meta(raw)
+    if !(st.kind is .File) || st.file_id().is_none() || st.nlink != 1 || (st.mode & 0o6022) != 0 ||
+        (st.mode & 0o111) == 0 || (std.sys.stat_uid(raw) != 0 && std.os.current_euid() != .Some(std.sys.stat_uid(raw))) {
+        fail std.os.Errno { code: std.os.EPERM }
+    }
+    st
+}
+
+priv fn existing_shim(dir: std.os.DirFd, name: str, body: str) -> bool
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let .Some(bytes) = state_bytes(dir, name, false, body.len())? else { return false }
+    let info = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    if (std.sys.stat_mode(info) & 0o7777u16) != 0o700 || std.os.current_euid() != .Some(std.sys.stat_uid(info)) ||
+        bytes != std.bytes.of_str(body) || !dir.access_bytes(name, std.os.X_OK) {
+        fail std.os.Errno { code: std.os.EEXIST }
+    }
+    true
+}
+
+// Stage a complete executable before exposing it on PATH. Atomic no-replace
+// also protects a destination created after the conflict check.
+priv fn write_shim(dir: std.os.DirFd, name: str, body: str)
+    needs { std.os.Libc, mbl.tools.Publish } fails { std.os.Errno } {
+    let temp = ".miseblood-${std.os.current_pid()}.tmp"
+    let flags = std.sys.open_flags(.CreateNew) | std.os.o_nofollow()
+    let fd = dir.open_at_bytes(temp, flags, 0o600)?
+    errdefer { let _ = try dir.unlink_at(temp, 0) }
+    {
+        errdefer std.os.close_quiet(move fd)
+        std.os.write_all(fd, body)?
+        std.os.fchmod(fd.borrow().raw_fd(), 0o700)?
+    }
+    std.os.close(move fd)?
+    if !dir.access_bytes(temp, std.os.X_OK) { fail std.os.Errno { code: std.os.EACCES } }
+    provide { std.mem.Arena } {
+        let staged = std.ffi.CStr.from_str(temp) ?? fail std.os.Errno { code: std.os.EINVAL }
+        let dest = std.ffi.CStr.from_str(name) ?? fail std.os.Errno { code: std.os.EINVAL }
+        if mbl.tools.Publish.put(dir.raw_fd(), staged, dir.raw_fd(), dest, std.os.RENAME_NOREPLACE) != 0 {
+            fail std.os.Errno { code: std.os.EEXIST }
+        }
+    }
+}
+
+priv fn shim_store(data: str, names: Vec<str>, body: str, preview: bool) -> Vec<str>
+    needs { std.sys.Fs, std.os.Libc, std.sys.Clock, mbl.tools.Publish } fails { std.os.Errno } {
+    let store = shim_directory(data, !preview)?
+    defer std.os.DirFd.close_quiet(move store)
+    private_shim_dir(store)?
+    let dir = state_child(store, "shims", !preview) catch {
+        std.os.Errno { code } if preview && code == std.os.ENOENT => return names.clone(),
+        e => fail e,
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    private_shim_dir(dir)?
+    let pending: Vec<str> = []
+    for name in names {
+        if !existing_shim(dir, name, body)? { pending.push(name.clone()) }
+    }
+    if !preview && !pending.is_empty() {
+        let lock = lock_state(dir, false)?
+        defer std.os.close_quiet(move lock)
+        let created: Vec<str> = []
+        for name in pending {
+            if existing_shim(dir, name, body)? { continue }
+            write_shim(dir, name, body)?
+            created.push(name.clone())
+        }
+        return created
+    }
+    pending
+}
+
+priv fn verify_shim(data: str, name: str, body: str) -> bool
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let store = shim_directory(data, false)?
+    defer std.os.DirFd.close_quiet(move store)
+    private_shim_dir(store)?
+    let dir = state_child(store, "shims", false)?
+    defer std.os.DirFd.close_quiet(move dir)
+    private_shim_dir(dir)?
+    existing_shim(dir, name, body)?
+}

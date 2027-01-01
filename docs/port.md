@@ -337,6 +337,36 @@ eval "$("$mb" activate bash)"
 eval "$("$mb" deactivate)"
 ```
 
+### Command shims
+
+Use shims to select tools from the current directory each time you invoke a
+command. In a trusted project with installed tools, preview the list first.
+
+```sh
+miseblood reshim --dry-run
+miseblood reshim
+miseblood activate bash --shims
+```
+
+Review the last command's output before using `eval "$(miseblood activate bash --shims)"`
+in a fresh Bash session. Use `zsh` in both commands for Zsh. The generated
+setup prepends the shims directory to PATH. It installs no prompt hook.
+Use `eval "$(miseblood deactivate bash)"` to undo the PATH change.
+
+`reshim` creates missing commands for active local versions. It preserves
+existing files and skips pruning. Each file is published atomically. A failure
+can leave earlier creations in place. A shim rechecks project trust, the lock
+and the selected executable at invocation. Arguments must be UTF-8. If a
+tool is absent the shim stops without falling through to another program
+on PATH. A system-only selection cannot supply a shim.
+
+Use the private data root with default install and shim subdirectories,
+both data and shims directories owned by you with mode `0700`. Shared
+storage and custom shim or install path overrides are unsupported.
+The interpreter line must fit 127 bytes and include an absolute executable
+path without whitespace. Moving the CLI invalidates the shims it created.
+Before regenerating, review and move aside only the affected launchers.
+
 ### Temporary tool selection
 
 Dynamic activation creates a `miseblood` shell function if that name is free.

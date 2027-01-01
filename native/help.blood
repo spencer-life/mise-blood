@@ -9,6 +9,7 @@ Tools
   search, registry, backends      Find tools and supported backend names
   latest, ls-remote               Find available versions
   install, link                   Install releases or link an existing tool
+  reshim                          Create missing launchers for active tools
   use, unuse                      Update tool selections in mise.toml
   current, ls, tool               Inspect configured and installed versions
   which, where, bin-paths         Locate executables and installation paths
@@ -192,6 +193,13 @@ select an installed version until deactivation. Use 'miseblood sh -u node'
 to follow project configuration again. --unset --all clears Blood selectors
 such as MISEBLOOD_TOOL_NODE and leaves MISE_NODE_VERSION untouched.
 This command never installs tools or edits files.
+"""
+        "reshim" => """
+reshim [--dry-run|-n]
+Create missing shims for active local executables in your private data
+directory. Use --dry-run to list changes first. Existing files are never
+replaced or pruned. Run activate bash --shims or activate zsh --shims
+to print the PATH setup.
 """
         "activate" => """
 activate bash|zsh [--shims]

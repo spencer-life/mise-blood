@@ -187,6 +187,7 @@ state under `build/`, separate from your usual tools.
 | Install a runtime | `install node@26`, `install go@1.26`, `install python@3.14.11`, `install bun@1.5.0`, `install deno@2.9.10` |
 | Install from a lockfile | `install --locked --dry-run --json`, `install --locked`, `install --locked --archive FILE node` |
 | Activate a shell | `activate bash`, `activate zsh`, `completion bash`, `deactivate` |
+| Set up command shims | `reshim --dry-run`, `reshim`, `activate bash --shims` |
 | Switch versions for this shell | `shell node@26`, `sh --unset node` in an activated Bash or Zsh session |
 | Preview updates | `outdated --json`, `outdated --installed`, `upgrade --dry-run` |
 | Select installed tools | `current`, `ls --current --json`, `tool node --json`, `which python`, `bin-paths` |

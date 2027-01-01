@@ -97,12 +97,6 @@ def environment(
         "MISE_GLOBAL_CONFIG_FILE": temporary,
         "MISE_SYSTEM_CONFIG_FILE": temporary,
         "MISE_CEILING_PATHS": root.parent,
-        "MISE_DATA_DIR": state / "data",
-        "MISE_INSTALLS_DIR": state / "data/installs",
-        "MISE_SHIMS_DIR": state / "data/shims",
-        "MISE_DOWNLOADS_DIR": state / "data/downloads",
-        "MISE_CACHE_DIR": state / "cache",
-        "MISE_STATE_DIR": state / "state",
         "UV_CACHE_DIR": state / "uv-cache",
     }.items():
         env[name] = str(path)
@@ -121,19 +115,19 @@ def environment(
         "GLOBAL_CONFIG_FILE",
         "SYSTEM_CONFIG_FILE",
         "CEILING_PATHS",
-        "DATA_DIR",
-        "INSTALLS_DIR",
-        "SHIMS_DIR",
-        "DOWNLOADS_DIR",
-        "CACHE_DIR",
-        "STATE_DIR",
         "TRUSTED_CONFIG_PATHS",
     ):
         env[f"MISEBLOOD_{name}"] = env[f"MISE_{name}"]
-    if blood:
-        # Native installs and shims must derive from the controlled data root.
-        env.pop("MISEBLOOD_INSTALLS_DIR")
-        env.pop("MISEBLOOD_SHIMS_DIR")
+    # A nested call to the other CLI must never reuse this runner's tools,
+    # shims or state. Keep both stores in their own checkout-local directories.
+    for prefix in ("MISE", "MISEBLOOD"):
+        store = root / ".repo-state" / prefix.lower()
+        for suffix in ("data", "cache", "state"):
+            env[f"{prefix}_{suffix.upper()}_DIR"] = str(store / suffix)
+        env[f"{prefix}_DOWNLOADS_DIR"] = str(store / "data/downloads")
+    for suffix in ("installs", "shims"):
+        env[f"MISE_{suffix.upper()}_DIR"] = str(root / ".repo-state/mise/data" / suffix)
+        env.pop(f"MISEBLOOD_{suffix.upper()}_DIR", None)
     return env
 
 

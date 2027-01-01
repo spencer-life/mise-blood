@@ -89,12 +89,14 @@ class Capabilities(unittest.TestCase):
             "trust --show --json",
             "run --dry-run --json TASK",
             "install --locked --dry-run",
+            "reshim --dry-run",
             "use --dry-run --pin TOOL@VERSION",
         ):
             self.assertEqual(effects[form], [])
         self.assertEqual(effects["run TASK"], ["execute", "write_state"])
         self.assertEqual(effects["trust DIR"], ["write_trust"])
         self.assertEqual(effects["activate bash"], ["shell_code"])
+        self.assertEqual(effects["reshim"], ["write_store"])
         self.assertEqual(effects["install --locked"], ["network", "write_store"])
         self.assertEqual(
             effects["use --pin TOOL@VERSION"],

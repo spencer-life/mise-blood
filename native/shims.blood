@@ -1,0 +1,179 @@
+namespace mbl
+
+priv struct ShimLayout {
+    data: str,
+    body: str,
+    binary: std.sys.Stat,
+}
+
+priv fn shim_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 128 || name.contains("..") || !std.text.is_ascii_alnum(name.byte(0)) ||
+        name == "mise" || name == "miseblood" || name == "mise-blood" { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' && b != '+' { return false }
+    }
+    true
+}
+
+// A single kernel interpreter line passes the shim's own path as one
+// argument. No shell is involved and tool arguments never reach options().
+priv fn shim_body(exe: str) -> str fails { Problem } {
+    let body = "#!$exe --_shim\n"
+    if body.len() > 127 || !mbl.shell.safe_path(exe) || exe.contains(" ") {
+        fail invalid("shim interpreter needs a short absolute path without whitespace")
+    }
+    body
+}
+
+priv fn shim_layout() -> ShimLayout needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let data = mbl.layout.data_dir()
+    if mbl.layout.shared() || mbl.shell.user_shims() != .Some("$data/shims") ||
+        (std.path.file_name(data) ?? "") == "mise" {
+        fail invalid("shims require a private miseblood data directory")
+    }
+    for key in ["MISEBLOOD_SHIMS_DIR", "MISEBLOOD_INSTALLS_DIR", "MISE_SHIMS_EXCLUDE", "MISEBLOOD_SYSTEM_SHIMS_DIR"] {
+        if std.sys.Env.var_bytes(key).is_some() { fail invalid("shims do not support $key") }
+    }
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let xdg = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "$home/.local/share"
+    let other: Vec<str> = ["$home/.local/share/mise", "$xdg/mise"]
+    for key in ["MISE_DATA_DIR", "MISE_INSTALLS_DIR", "MISE_SHIMS_DIR", "MISE_SYSTEM_DATA_DIR", "MISE_SYSTEM_SHIMS_DIR",
+        "MISE_CONFIG_DIR", "MISE_CACHE_DIR", "MISE_STATE_DIR"] {
+        if std.sys.Env.var_non_empty(key) is .Some(path) { other.push(path.clone()) }
+    }
+    for path in other {
+        let root = std.sys.Fs.resolve(path) ?? std.path.normalize(path)
+        if below(data, root) || below(root, data) { fail invalid("refusing to share Rust mise storage") }
+    }
+    let exe = std.sys.Fs.read_link("/proc/self/exe")?
+    let body = shim_body(exe)?
+    let binary = shim_executable(exe) ?? fail invalid("unsafe miseblood executable or containing directory")
+    let running = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("/proc/self/exe"))?
+    if binary.file_id() != running.file_id() { fail invalid("miseblood executable changed") }
+    ShimLayout { data, body, binary }
+}
+
+priv fn shim_environment(p: Project, cli: Cli) -> (mbl.tools.Resolved, Changes)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if cli.no_config || !p.unfiltered.is_empty() { fail invalid("shims require full project discovery") }
+    for layer in p.files {
+        require_trust(p, layer.source)?
+        if layer.doc.get_table("settings") is .Some(settings) && settings.get("shims_exclude").is_some() {
+            fail unsupported("settings.shims_exclude")
+        }
+    }
+    let tools = mbl.tools.resolve(tool_catalog(p)?)?
+    let env = if cli.no_env { Changes {} } else { project_env(p)? }
+    runtime_paths(mut tools, p, env)?
+    let _ = env.remove.remove("PATH")
+    let _ = env.set.remove("PATH")
+    activate(mut env, tools, p)?
+    child_profiles(mut env, cli)?
+    (tools, env)
+}
+
+// Validate both the selected tree and the bin directory. Version aliases
+// may name the same tree. A path: tool or linked slot needs explicit trust.
+priv fn shim_tree(p: Project, tools: mbl.tools.Resolved, dir: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    for tool in tools.selected {
+        if !tool.bins.contains(dir) { continue }
+        let root = std.sys.Fs.resolve(tool.install_path)?
+        if tool.linked || tool.version.starts_with("path:") {
+            require_trust(p, root)?
+        } else if root != tool.install_path || !below(root, tools.roots.installs) {
+            fail invalid("unsafe shim installation root")
+        }
+        if !below(std.sys.Fs.resolve(dir)?, root) { fail invalid("shim bin directory leaves the installation") }
+        return root
+    }
+    fail invalid("unknown shim installation")
+}
+
+// Use only the resolver's ordered tool paths. The project environment and
+// caller's PATH may contain a same-named executable outside any active tool.
+priv fn shim_commands(p: Project, tools: mbl.tools.Resolved, layout: ShimLayout, wanted: str) -> std.SecureMap<str, str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let found: std.SecureMap<str, str> = std.SecureMap.new()?
+    for dir in tools.paths {
+        if !std.sys.Fs.exists(dir)? { continue }
+        if !wanted.is_empty() && std.sys.which("$dir/$wanted", .BinaryOnly).is_none() { continue }
+        let root = shim_tree(p, tools, dir)?
+        let names: Vec<str> = [wanted.clone()]
+        if wanted.is_empty() {
+            let listing = std.sys.Fs.list_lossless(dir)?
+            if !listing.invalid.is_empty() { fail invalid("invalid shim filename encoding") }
+            names = listing.entries.map { item => item.name.clone() }
+        }
+        for name in names {
+            if found.contains(name) { continue }
+            let file = "$dir/$name"
+            if wanted.is_empty() && std.sys.which(file, .BinaryOnly).is_none() { continue }
+            if !shim_name(name) { fail invalid("unsafe or reserved executable name") }
+            let target = std.sys.Fs.resolve(file)?
+            if !below(target, root) || below(target, "${layout.data}/shims") { fail invalid("unsafe shim target") }
+            let st = shim_executable(target) ?? fail invalid("unsafe shim executable or containing directory")
+            if st.file_id() == layout.binary.file_id() { fail invalid("recursive shim target") }
+            found.insert(name.clone(), target)
+            if !wanted.is_empty() { return found }
+        }
+    }
+    found
+}
+
+priv fn reshim(p: Project, cli: Cli) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random, std.os.Libc, std.sys.Clock, mbl.tools.Publish
+} fails { Problem, std.sys.IoError } {
+    let preview = cli.rest == ["--dry-run"] || cli.rest == ["-n"]
+    if !cli.rest.is_empty() && !preview { fail invalid("expected reshim [--dry-run]") }
+    let layout = shim_layout()?
+    let (tools, _) = shim_environment(p, cli)?
+    let names = shim_commands(p, tools, layout, "")?.keys()
+    if names.is_empty() { fail invalid("no active local executables to shim") }
+    names.sort()
+    let pending = shim_store(layout.data, names, layout.body, preview) ??
+        fail invalid("unsafe shim store or conflicting file. Require owned 0700 data and shims directories")
+    if !cli.quiet && !cli.silent {
+        let action = if preview { "would create" } else { "created" }
+        for name in pending { output("$action $name\n")? }
+    }
+    0
+}
+
+priv fn run_shim(args: Vec<str>) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.ProcSys, std.os.Libc
+} fails { Problem, std.sys.IoError } {
+    if std.sys.Env.var_bytes("__MISEBLOOD_SHIM_ACTIVE").is_some() { fail invalid("recursive shim invocation") }
+    let path = args.get_cloned(1) ?? fail invalid("missing shim path")
+    let name = std.path.file_name(path) ?? ""
+    if !shim_name(name) { fail invalid("invalid shim name") }
+    for raw in std.os.args_bytes() {
+        if (try raw.to_str()).is_err() { fail invalid("invalid UTF-8 shim argument") }
+    }
+    let layout = shim_layout()?
+    if path != "${layout.data}/shims/$name" || !(verify_shim(layout.data, name, layout.body) ?? false) {
+        fail invalid("unexpected shim path or contents")
+    }
+    let cli = options(["exec"])?
+    let p = discover(cli)?
+    check_policy(p)?
+    task_settings(mut cli, p)?
+    let (tools, env) = shim_environment(p, cli)?
+    let commands = shim_commands(p, tools, layout, name)?
+    let .Some(target) = commands.get_cloned(name) else {
+        std.sys.Stdio.eprintln("miseblood: $name is unavailable in the active tools")
+        return 127
+    }
+    assign(mut env, "__MISEBLOOD_SHIM_ACTIVE", "1")?
+    let argv = args.slice(1, args.len())
+    argv[0] = name
+    let selected = selected_env(env, .None)?
+    std.sys.exec_replace(target, argv, selected) catch {
+        std.os.Errno { code } => {
+            std.sys.Stdio.eprintln("miseblood: cannot start shim target")
+            return if code == std.os.ENOENT { 127 } else { 126 }
+        }
+    }
+    126
+}

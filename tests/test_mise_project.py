@@ -124,14 +124,17 @@ class MiseProjectTests(unittest.TestCase):
             self.assertNotIn("MISEBLOOD_CONFIG_FILE", env)
             for name in (
                 "CONFIG_DIR",
-                "DATA_DIR",
-                "INSTALLS_DIR",
-                "SHIMS_DIR",
-                "CACHE_DIR",
-                "STATE_DIR",
                 "TRUSTED_CONFIG_PATHS",
             ):
                 self.assertEqual(env["MISEBLOOD_" + name], env["MISE_" + name])
+            for suffix in ("DATA_DIR", "CACHE_DIR", "STATE_DIR", "DOWNLOADS_DIR"):
+                self.assertTrue(
+                    Path(env["MISEBLOOD_" + suffix]).is_relative_to(
+                        root / ".repo-state/miseblood"
+                    )
+                )
+            self.assertNotIn("MISEBLOOD_INSTALLS_DIR", env)
+            self.assertNotIn("MISEBLOOD_SHIMS_DIR", env)
             for directory in ("installs", "shims", "downloads"):
                 key = f"MISE_{directory.upper()}_DIR"
                 self.assertEqual(
@@ -180,6 +183,7 @@ class MiseProjectTests(unittest.TestCase):
             self.assertTrue((state / "config/config.toml").is_file())
             self.assertFalse((root / ".repo-state/mise").exists())
             self.assertEqual(Path(env["MISEBLOOD_DATA_DIR"]), state / "data")
+            self.assertEqual(Path(env["MISE_DATA_DIR"]), root / ".repo-state/mise/data")
             for suffix in ("INSTALLS_DIR", "SHIMS_DIR", "EXE", "USE_MISE_DIRS"):
                 self.assertNotIn("MISEBLOOD_" + suffix, env)
             self.assertNotIn("MISEBLOOD_EXE", environment(root, env))
