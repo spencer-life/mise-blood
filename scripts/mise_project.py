@@ -34,6 +34,10 @@ def environment(root: Path, inherited: dict[str, str]) -> dict[str, str]:
     for name in (
         "MISE_CONFIG_FILE",
         "MISE_ENV",
+        "MISE_PROFILE",
+        "MISE_ENVIRONMENT",
+        "__MISE_ENV_GIVEN",
+        "__MISE_ENV_SELECTED",
         "MISE_GLOBAL_CONFIG_ROOT",
         "MISE_INSTALL_STORE_DIR",
         "MISE_PLUGINS_DIR",

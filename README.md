@@ -1,75 +1,87 @@
 # mise-blood
 
-Run mise tasks, build project environments and find installed tools through a
-native Blood executable on Linux x86-64, including WSL2. The compatibility
-target is [mise 2026.12.19](https://github.com/jdx/mise/tree/v2026.12.19).
-Keep Rust mise installed for tool downloads, shell activation and projects
-that need the full plugin and template systems.
+**mise-blood is a standalone rewrite of [mise](https://github.com/jdx/mise) in
+[Blood](https://github.com/anomalyco/blood).** It reads existing mise projects,
+selects tool versions, builds environments and runs tasks. The goal is to spend
+less time starting the CLI and preparing work, especially on commands you run
+many times a day.
 
-## Build and try it
+The executable is called `mise-blood`. It runs alongside regular mise and
+needs no Rust mise installation for native commands. The compatibility target
+is [mise 2026.12.19](https://github.com/jdx/mise/tree/v2026.12.19). This is an
+experimental Linux x86-64 port. See [coverage and limits](docs/port.md) before
+using it in a project that depends on plugins, hooks or sandboxing.
 
-Start with Rust mise 2026.12.19 or newer, Python 3.11+, curl and Clang 16+.
-Review [the project tasks](mise.toml) before running them. Setup installs the
-pinned development tools locally. The build verifies the Blood 0.0.29 release
-archive, fetches the locked packages and writes `build/mise-blood`.
+## Build
+
+Use Linux x86-64-v3, including WSL2 on a compatible CPU, with Python 3.12+,
+Git, curl and Clang 16+ available on PATH. The bootstrap script downloads
+Blood 0.0.29, verifies the archive and fetches the locked packages. Build
+tools and output stay in this checkout.
 
 ```sh
-python3 scripts/mise_project.py run setup
-python3 scripts/mise_project.py run blood:build
+python3 scripts/blood_cli.py build
 ./build/mise-blood --version
+./build/mise-blood --help
 ```
 
-Review [the example](examples/hello/mise.toml), then try it from the repo root.
-This subshell limits discovery and trust to the example directory.
+## Try an existing mise project
+
+Review [the example](examples/hello/mise.toml), then run these commands from
+the repository root. The subshell limits project discovery and trust to the
+example and leaves the rest of your session unchanged.
 
 ```sh
 (
   export MISE_CEILING_PATHS="$PWD/examples"
   export MISE_TRUSTED_CONFIG_PATHS="$PWD/examples/hello"
   mb() { ./build/mise-blood --local -C examples/hello "$@"; }
-  mb tasks --name-only
-  mb tasks deps greet --dot
-  mb run -q greet -- 'Blood CLI'
+  mb config get env.GREETING
   mb env --json
+  mb exec -- sh -c 'echo "$GREETING"'
+  mb tasks --name-only
+  mb run -q greet -- 'Blood CLI'
 )
 ```
 
-The prerequisite prints `Ready` before `Hello, Blood CLI`. Only authorize
-directories you have reviewed. Tasks can run arbitrary programs with your
-account's permissions. This build leaves the installed `mise` and your shell
-startup files alone.
+The last command runs the prerequisite first, printing `Ready` and then
+`Hello, Blood CLI`. Only trust directories you have reviewed. Programs in
+a project run with your account's permissions.
 
-## Native coverage
+## What you can do
 
-| Area | What you can try |
+| Workflow | Examples |
 | --- | --- |
-| Tasks | Names, aliases, tags, info, JSON, validation, dependency trees and DOT |
-| Execution | Inline shell and file tasks, parallel jobs, prerequisites, timeouts, dry runs and file freshness |
-| Environment | Layered TOML, dotenv files, PATH entries, profiles, `env` and `exec -- CMD` |
-| Installed tools | `current`, `which`, `where`, `bin-paths`, `ls`, `tool` and local version resolution |
-| Configuration | `config ls` and source discovery |
+| Select installed tools | `current`, `ls --current --json`, `where node`, `which python`, `bin-paths` |
+| Update a project | `use --pin node@26.15.0`, `unuse --no-prune node`, `config set env.MODE dev` |
+| Inspect configuration | `config ls --json`, `vars --json`, `settings ls --local --json`, `fmt --check` |
+| Run in a project environment | `-E test env --dotenv`, `exec -- python -V`, `exec node@26 -- node -v` |
+| Inspect and run tasks | `tasks deps build --dot`, `tasks info build --json`, `run -j 4 --timings build` |
 
-See [coverage and limits](docs/port.md). Unsupported operations normally stop
-with an error. To run an upstream command explicitly, supply the absolute path
-of your Rust binary and put `--upstream` first.
+Use `mise-blood` as the command name in front of each example. The CLI leaves
+shell startup files and your existing `mise` command alone. For operations
+outside the [supported set](docs/port.md), use upstream mise directly.
+Blood never retries failed work through Rust.
+
+## Compare with regular mise
+
+The [benchmark suite](bench/README.md) measures startup, version selection,
+project environments, configuration and task execution. It includes a
+500-task project, the upstream mise fixture, a 20,000-record workload and
+this repository's real Ruff and Taplo checks. Each pair starts two fresh
+processes and alternates which one goes first. The harness verifies outputs
+and side effects outside the timer.
+
+To reproduce the comparison you also need Rust mise 2026.12.19 and GNU time.
+Review [the project tasks](mise.toml) before running them.
 
 ```sh
-MISE_BLOOD_FALLBACK="$(command -v mise)" ./build/mise-blood --upstream --version
-```
-
-## Compare the two executables
-
-```sh
+python3 scripts/mise_project.py run setup
 python3 scripts/mise_project.py run benchmark
 ```
 
-The [benchmark harness](bench/compare.py) launches a fresh process per
-sample, alternates which binary runs first, and checks the expected outputs
-and side effects on isolated offline projects. The task set covers both CLI
-overhead and real work, including a dependency diamond, concurrent jobs,
-already-fresh outputs and processing 20,000 records. Tool lookups use a
-temporary installation tree. No real maintenance task runs. GNU time
-(`/usr/bin/time`) supplies separate peak memory samples.
+Results go to a timestamped directory under `build/`. Use the [method and
+controls](bench/README.md) to compare individual workloads.
 
 ## Development
 

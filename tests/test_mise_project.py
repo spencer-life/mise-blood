@@ -28,6 +28,10 @@ class MiseProjectTests(unittest.TestCase):
                 "PATH": "/bin",
                 "MISE_CONFIG_FILE": str(file),
                 "MISE_ENV": "unrelated",
+                "MISE_PROFILE": "unrelated",
+                "MISE_ENVIRONMENT": "unrelated",
+                "__MISE_ENV_GIVEN": "unrelated",
+                "__MISE_ENV_SELECTED": "unrelated",
                 "MISE_OVERRIDE_CONFIG_FILENAMES": "other.toml",
             }
             env = environment(root, inherited)
@@ -45,6 +49,10 @@ class MiseProjectTests(unittest.TestCase):
             for key in (
                 "MISE_CONFIG_FILE",
                 "MISE_ENV",
+                "MISE_PROFILE",
+                "MISE_ENVIRONMENT",
+                "__MISE_ENV_GIVEN",
+                "__MISE_ENV_SELECTED",
                 "MISE_OVERRIDE_CONFIG_FILENAMES",
                 "MISE_INSTALL_STORE_DIR",
                 "MISE_PLUGINS_DIR",
