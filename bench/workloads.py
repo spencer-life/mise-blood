@@ -67,6 +67,23 @@ with open("records.jsonl", encoding="utf-8") as src:
     print(sum(json.loads(line)["id"] for line in src))
 """
 NODE = "26.15.0"
+OLD_NODE = "24.13.0"
+NODE_VERSIONS = [f"{major}.{minor}.0" for major in (22, 24, 26) for minor in range(16)]
+EDIT_SOURCE = f"""# Project tools
+[tools]
+node = "{OLD_NODE}" # keep this note
+[env]
+BENCH_MODE = "local"
+BENCH_KEEP = "untouched" # another note
+[tasks.check]
+run = "true"
+"""
+SHELL_ENV = """[env]
+BENCH_NAME = "two words"
+BENCH_QUOTE = "O'Connor"
+BENCH_UNSET = false
+_.path = ["./bin"]
+"""
 NAMES_500 = [f"job-{i:03}" for i in range(500)]
 LARGE_SCRIPTS = (
     "lint/clippy",
@@ -182,6 +199,12 @@ CASES = [
         ("--no-config", "exec", "--", "/usr/bin/true"),
         "successful process replacement",
     ),
+    Case(
+        "path-exec",
+        "disabled",
+        ("--no-config", "exec", "--", "printf", r"<%s>\n", "two words", "x$y", ""),
+        "PATH lookup, literal arguments and disabled config",
+    ),
     Case("info", "small", ("tasks", "info", "start", "--json"), "task metadata"),
     Case("graph", "small", ("tasks", "deps", "finish", "--dot"), "4 graph edges"),
     Case("hello", "small", ("run", "-q", "hello"), "single shell output"),
@@ -221,11 +244,23 @@ CASES = [
         "eight upstream tasks in order",
     ),
     Case("env", "tools", ("env", "--json"), "local env and PATH"),
+    Case(
+        "env-bash",
+        "shell",
+        ("env", "--shell", "bash"),
+        "quoted exports, removal and PATH order",
+    ),
     Case("nested-env", "tools", ("-C", "sub", "env", "--json"), "layered env and PATH"),
     Case("where", "tools", ("where", "node"), "install directory"),
     Case("which", "tools", ("which", "node"), "executable path"),
     Case("current", "tools", ("current", "node"), "active version"),
     Case("bin-paths", "tools", ("bin-paths",), "bin directory"),
+    Case(
+        "tool-installed",
+        "versions",
+        ("tool", "node", "--installed"),
+        "48 installed Node versions in numeric order",
+    ),
     Case("ls", "tools", ("ls", "--current", "--json"), "active installation"),
     Case("exec", "tools", ("exec", "--", "node", "ping"), "tool, arg and env"),
     Case("validate", "small", ("tasks", "validate"), "validate 12 tasks"),
@@ -251,6 +286,12 @@ CASES = [
     ),
     Case("pinned-env", "pinned", ("env", "--json"), "four pinned paths and profile"),
     Case(
+        "pinned-bins",
+        "bins",
+        ("bin-paths", "--bin-names", "--json"),
+        "five executable records including a symlink",
+    ),
+    Case(
         "pinned-check",
         "pinned",
         ("install", "--dry-run"),
@@ -267,6 +308,25 @@ CASES = [
 # These use identical commands and checks with a new fixture for every launch.
 COLD = {"list-500", "hello", "pinned-env", "pinned-check", "pinned-ci"}
 CASES += [replace(case, first_use=True) for case in CASES if case.name in COLD]
+
+# A reused write would turn into a no-op after preflight. Recreate the entire
+# project, tool store and CLI state for each call, including warmups and RSS.
+CASES += [
+    Case(
+        "config-set",
+        "edit",
+        ("config", "set", "env.BENCH_MODE", "team review"),
+        "change one value, verify bytes and read back",
+        first_use=True,
+    ),
+    Case(
+        "use-pin",
+        "edit",
+        ("use", "-q", "--pin", f"node@{NODE}"),
+        "change existing pin, verify resolution. Rust also rebuilds links",
+        first_use=True,
+    ),
+]
 
 
 def history_rows(root, project):
@@ -346,6 +406,8 @@ def snapshot(fixture):
         for path in tree.rglob("*"):
             info = path.lstat()
             contents = path.read_bytes() if stat.S_ISREG(info.st_mode) else None
+            if stat.S_ISLNK(info.st_mode):
+                contents = os.readlink(path)
             result[path] = (info.st_mode, info.st_mtime_ns, contents)
     return result
 
@@ -444,8 +506,32 @@ class Fixture:
         elif kind == "format":
             self.stdin = root / "input.toml"
             self.stdin.write_text(FORMAT_INPUT)
-        elif kind == "pinned":
+        elif kind == "disabled":
+            # This is deliberately invalid. --no-config must ignore it entirely.
+            config.write_text("invalid = [\n")
+            self.original = snapshot(self)
+        elif kind == "shell":
+            self.env["BENCH_UNSET"] = "inherited"
+            config.write_text(SHELL_ENV)
+            (p / "bin").mkdir()
+            self.original = snapshot(self)
+        elif kind in ("versions", "edit"):
+            config.write_text(
+                EDIT_SOURCE if kind == "edit" else f'[tools]\nnode = "{NODE}"\n'
+            )
+            config.chmod(0o640)
+            versions = (OLD_NODE, NODE) if kind == "edit" else NODE_VERSIONS
+            for version in reversed(versions):
+                script(
+                    self.install.parent / version / "bin/node",
+                    f"#!/bin/sh\necho node-{version}\n",
+                )
+            self.original = snapshot(self)
+        elif kind in ("pinned", "bins"):
             pinned_project(root, p)
+            if kind == "bins":
+                (self.install / "bin/bench-npm").symlink_to("bench-node")
+                (self.install / "bin/notes").write_text("not executable\n")
             self.original = snapshot(self)
         elif kind != "empty":
             raise ValueError(kind)
@@ -454,6 +540,43 @@ class Fixture:
 def expect(actual, expected):
     if actual != expected:
         raise ValueError(f"expected {str(expected)[:200]!r}, got {str(actual)[:200]!r}")
+
+
+def check_edit(name, fixture, binary, stdout, stderr):
+    """Check the exact edit and account separately for Rust's generated links."""
+    expect((stdout, stderr), ("", ""))
+    config = fixture.project / "mise.toml"
+    before = fixture.original.copy()
+    after = snapshot(fixture)
+    mode, _, source = before.pop(config)
+    expect(source, EDIT_SOURCE.encode())
+    changed_mode, _, contents = after.pop(config)
+    expect(changed_mode, mode)
+    links = set()
+    shims = list((fixture.root / "data/shims").glob("*"))
+    if name == "config-set":
+        expected = EDIT_SOURCE.replace('"local"', '"team review"')
+        expect(shims, [])
+    elif name == "use-pin":
+        expected = EDIT_SOURCE.replace(OLD_NODE, NODE)
+        # Updating aliases can change the parent directory's mtime. Existing
+        # slots, executables, permissions and all other files must stay intact.
+        base = fixture.install.parent
+        expect(after.pop(base)[0], before.pop(base)[0])
+        links = after.keys() - before.keys()
+        for path in links:
+            expect(path.parent, base)
+            expect(stat.S_ISLNK(after.pop(path)[0]), True)
+            if path.resolve(strict=True) not in (base / OLD_NODE, fixture.install):
+                raise ValueError("unexpected runtime alias target")
+        if shims:
+            expect(shims, [fixture.root / "data/shims/node"])
+            expect(shims[0].is_symlink() and shims[0].samefile(binary), True)
+    else:
+        raise ValueError(f"missing edit check for {name}")
+    expect(contents, expected.encode())
+    expect(after, before)
+    return {"node_aliases": len(links), "node_shim": bool(shims)}
 
 
 def check_task(project, row):
@@ -511,6 +634,14 @@ def check_pinned(name, fixture, stdout, stderr):
             json.loads(stdout),
             {"BENCH_PROFILE": "review", "PATH": f"{bins}:/usr/bin:/bin"},
         )
+    elif name == "pinned-bins":
+        programs = [pin.bindir(fixture.root) / f"bench-{pin.program}" for pin in PINS]
+        programs.append(fixture.install / "bin/bench-npm")
+        expected = [
+            {"name": p.name, "path": str(p), "symlink": p.name == "bench-npm"}
+            for p in sorted(programs, key=lambda p: p.name)
+        ]
+        expect(json.loads(stdout), expected)
     elif name == "pinned-ci":
         groups = (
             (
@@ -559,6 +690,22 @@ def validate(name: str, fixture: Fixture, stdout: str, stderr: str):
         expect(stderr, "")
     elif name == "bare-exec":
         expect((stdout, stderr), ("", ""))
+    elif name in ("path-exec", "env-bash", "tool-installed"):
+        if name == "path-exec":
+            expected = "<two words>\n<x$y>\n<>\n"
+        elif name == "tool-installed":
+            expected = " ".join(NODE_VERSIONS) + "\n"
+        else:
+            # Match literal single quotes and escaping without evaluating code.
+            path = str(p / "bin").replace("'", "'\\''")
+            expected = (
+                "unset BENCH_UNSET\n"
+                "export BENCH_NAME='two words'\n"
+                "export BENCH_QUOTE='O'\\''Connor'\n"
+                f"export PATH='{path}:/usr/bin:/bin'\n"
+            )
+        expect((stdout, stderr), (expected, ""))
+        expect(snapshot(fixture), fixture.original)
     elif name.startswith("pinned-") or name == "config-get":
         check_pinned(name, fixture, stdout, stderr)
     elif name in ("validate", "validate-500"):

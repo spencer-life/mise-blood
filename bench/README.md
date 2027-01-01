@@ -23,7 +23,9 @@ rejects unexpected task history writes in execution fixtures.
 
 ## First use and reused projects
 
-Every sample launches a new process. Each workload gets a separate project, cache, state directory and home on each side. In particular, running a task cannot populate the history shown by the separate task listing or info benchmarks. Ordinary cases reuse the same project and CLI directories on each side after preflight and warmup. The five `cold-` cases repeat listing 500 tasks, a shell task, a pinned environment, an install dry run and a CI task graph. Each invocation gets a new project and home, empty CLI cache and state, and its own copy of any required mock installations. This applies even to preflight, warmups and separate memory runs. Fixture construction and cleanup happen outside the timer.
+Every sample launches a new process. Each workload gets a separate project, cache, state directory and home on each side. In particular, running a task cannot populate the history shown by the separate task listing or info benchmarks. Ordinary cases reuse the same project and CLI directories on each side after preflight and warmup.
+
+Five `cold-` cases repeat listing 500 tasks, a shell task, a pinned environment, an install dry run and a CI task graph. Two more measure configuration changes only on first use. Each first-use invocation gets a new project and home, empty CLI cache and state, and its own copy of any required mock installations. This applies even to preflight, warmups and separate memory runs. Fixture construction and cleanup happen outside the timer.
 
 First use measures CLI initialization with warm operating system caches. The runner never flushes the page cache, restarts the machine, downloads packages or times installation. Compare the two binaries within each row. Reused and first-use rows are measured at different times, so their difference can include scheduling and load changes.
 
@@ -43,6 +45,33 @@ Both binaries must satisfy independent assertions in [workloads.py](workloads.py
 - The [argument example](../examples/usage/mise.toml) passes a name with a space and a language flag with a fixed set of choices. Output must match the Spanish greeting and standard error must be empty.
 - The history fixture supplies 100 synthetic tasks with ten stored runs each. The check compares all summary fields, including failed runs and median duration. The variables fixture checks 100 key/value pairs. The bare execution case runs `/usr/bin/true` with configuration disabled and requires empty output.
 - Version checks allow each binary to identify itself. Extra fields, history, help text, formatting and diagnostics can differ outside the stated checks. Compare output byte counts alongside timings.
+
+### Environment and tool discovery
+
+- `path-exec` runs `printf` by name through `--no-config exec` in a project with deliberately malformed TOML. Its exact output must preserve a space, a literal dollar sign and an empty argument.
+- `env-bash` checks the complete shell text for removing an inherited variable, quoting spaces and an apostrophe, and prepending a project directory to PATH. The runner never evaluates the shell text.
+- `tool-installed` asks for installed Node versions across three major versions. It checks all 48 entries in numeric order, including double-digit minor versions.
+- `pinned-bins` checks every executable name, path and symlink flag across the four active tools below. It requires the extra Node alias and excludes an inactive version and a non-executable file.
+
+### Local configuration changes
+
+Both write cases start with the same configuration bytes, file permissions and
+two installed Node stand-ins. Every call must change the configuration. The
+runner checks the entire resulting file, including unrelated comments, and
+verifies that the existing installation contents and modes stayed intact.
+It then launches the same CLI again to read back the result. Only the original
+write command contributes to wall time, CPU and peak RSS.
+
+- `cold-config-set` changes an environment value from `local` to `team review`. A subsequent `config get env.BENCH_MODE` must print the new value.
+- `cold-use-pin` changes the Node pin from 24.13.0 to 26.15.0. A subsequent `which node` must resolve the executable in the new slot. Neither version needs downloading.
+
+The pin case compares the requested version change. Rust also maintains CLI
+state, runtime aliases and a shim. This Blood implementation edits only the
+project configuration. Those differences contribute to the measured time.
+The runner checks any generated runtime links against the two fixture slots
+and the shim against the CLI executable. Each measured edit records
+`node_aliases` and `node_shim` in `raw.json`. The summary reports these
+additional effects for the pin comparison.
 
 ### Pinned developer project
 

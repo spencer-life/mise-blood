@@ -20,7 +20,7 @@ from pathlib import Path
 from statistics import median
 
 import repository
-from workloads import CASES, FORMAT_INPUT, Case, Fixture, expect, validate
+from workloads import CASES, FORMAT_INPUT, Case, Fixture, check_edit, expect, validate
 
 REPOSITORY = Case(
     "repository-format",
@@ -150,6 +150,20 @@ def measure(binary, case, fixtures, *, rss=False, preflight=False):
                 )
         if case.fixture == "repository":
             repository.verify_output(fixture, stdout, stderr)
+        elif case.fixture == "edit":
+            effects = check_edit(case.name, fixture, binary, stdout, stderr)
+            if not rss:
+                sample.update(effects)
+            # A second CLI must see the updated project. Its process launch and
+            # checks are outside the timed edit and any memory measurement.
+            if case.name == "config-set":
+                query = ("config", "get", "env.BENCH_MODE")
+                expected = "team review\n"
+            else:
+                query = ("which", "node")
+                expected = f"{fixture.install}/bin/node\n"
+            value, diagnostics, _ = run(binary, query, fixture)
+            expect((value, diagnostics), (expected, ""))
         else:
             validate(case.name, fixture, stdout, stderr)
         return sample
@@ -317,6 +331,22 @@ def report(data):
         commands.append(
             f"| `{name}` | {state} | `{shlex.join(case['argv'])}` | {case['check']} |"
         )
+    if "cold-use-pin" in data["cases"]:
+        samples = data["cases"]["cold-use-pin"]["samples"]
+        commands += [
+            "",
+            "The pin comparison measures the requested selection. Both sides "
+            "preserved the installed tools and resolved the new binary. "
+            "Link maintenance contributes additional work.",
+            "",
+        ]
+        for side in SIDES:
+            aliases = median(pair[side]["node_aliases"] for pair in samples)
+            shims = sum(pair[side]["node_shim"] for pair in samples)
+            commands.append(
+                f"- {side.capitalize()} created a median of {aliases:g} runtime "
+                f"aliases and a Node shim in {shims} of {len(samples)} samples."
+            )
     return "\n".join(rows + costs + commands) + "\n"
 
 

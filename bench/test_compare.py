@@ -8,7 +8,16 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import compare
-from workloads import CASES, FORMAT_EXPECTED, Fixture, validate
+from workloads import (
+    CASES,
+    EDIT_SOURCE,
+    FORMAT_EXPECTED,
+    NODE,
+    OLD_NODE,
+    Fixture,
+    check_edit,
+    validate,
+)
 
 
 def reading(milliseconds):
@@ -26,13 +35,123 @@ class ComparisonTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
-    def test_every_first_use_has_a_matching_reused_command(self):
+    def test_first_use_has_a_matching_reused_command_except_for_edits(self):
         labels = {case.label for case in CASES}
         self.assertEqual(len(labels), len(CASES))
         for case in CASES:
-            if case.first_use:
+            if case.fixture == "edit":
+                self.assertTrue(case.first_use)
+            elif case.first_use:
                 other = next(c for c in CASES if c.label == case.name)
                 self.assertEqual((case.fixture, case.args), (other.fixture, other.args))
+
+    def test_every_edit_starts_from_scratch_and_has_an_untimed_readback(self):
+        fixtures = {"empty": Fixture(self.root / "empty", "empty")}
+        roots = []
+        readbacks = []
+
+        def probe(binary, args, fixture, *, rss=False):
+            config = fixture.project / "mise.toml"
+            if args[0] == "which" or args[:2] == ("config", "get"):
+                self.assertFalse(rss)
+                self.assertEqual(fixture.root, roots[-1])
+                readbacks.append(fixture.root)
+                value = (
+                    f"{fixture.install}/bin/node"
+                    if args[0] == "which"
+                    else "team review"
+                )
+                return value + "\n", "", reading(100)
+            self.assertEqual(config.read_text(), EDIT_SOURCE)
+            self.assertEqual(list((fixture.root / "state").iterdir()), [])
+            roots.append(fixture.root)
+            (fixture.root / "state/ran").touch()
+            updated = (
+                EDIT_SOURCE.replace(OLD_NODE, NODE)
+                if args[0] == "use"
+                else EDIT_SOURCE.replace('"local"', '"team review"')
+            )
+            config.write_text(updated)
+            return "", "", 2048 if rss else reading(2)
+
+        with patch.object(compare, "run", probe):
+            for case in (c for c in CASES if c.fixture == "edit"):
+                compare.measure("binary", case, fixtures, preflight=True)
+                result = compare.compare(
+                    case,
+                    dict.fromkeys(compare.SIDES, "binary"),
+                    dict.fromkeys(compare.SIDES, fixtures),
+                    SimpleNamespace(warmup=1, runs=2, rss_runs=1),
+                )
+                self.assertEqual(result["summary"]["before"]["median_ms"], 2)
+                self.assertEqual(result["summary"]["after"]["rss_mib"], 2)
+        self.assertEqual(len(set(roots)), 18)
+        self.assertEqual(roots, readbacks)
+        self.assertFalse(any(p.exists() for p in roots))
+
+    def test_edit_rejects_noop_changed_comments_modes_and_modified_tools(self):
+        fixture = Fixture(self.root / "edit", "edit")
+        config = fixture.project / "mise.toml"
+        expected = EDIT_SOURCE.replace(OLD_NODE, NODE)
+        for text, mode in [
+            (EDIT_SOURCE, 0o640),
+            (expected.replace("# another note", ""), 0o640),
+            (expected, 0o644),
+        ]:
+            config.write_text(text)
+            config.chmod(mode)
+            with self.assertRaises(ValueError):
+                check_edit("use-pin", fixture, None, "", "")
+        config.chmod(0o640)
+        (fixture.install.parent / OLD_NODE / "bin/node").write_text("changed")
+        with self.assertRaises(ValueError):
+            check_edit("use-pin", fixture, None, "", "")
+
+    def test_edited_config_must_be_visible_to_a_second_command(self):
+        case = next(c for c in CASES if c.name == "config-set")
+        fixtures = {"empty": Fixture(self.root / "empty", "empty")}
+
+        def wrong_readback(binary, args, fixture, *, rss=False):
+            if args == case.args:
+                (fixture.project / "mise.toml").write_text(
+                    EDIT_SOURCE.replace('"local"', '"team review"')
+                )
+                return "", "", reading(2)
+            return "local\n", "", reading(1)
+
+        with (
+            patch.object(compare, "run", wrong_readback),
+            self.assertRaises(ValueError),
+        ):
+            compare.measure("binary", case, fixtures)
+
+    def test_pin_accounts_for_runtime_aliases_and_rejects_foreign_targets(self):
+        fixture = Fixture(self.root / "edit", "edit")
+        (fixture.project / "mise.toml").write_text(EDIT_SOURCE.replace(OLD_NODE, NODE))
+        (fixture.install.parent / "latest").symlink_to(NODE)
+        binary = self.root / "cli"
+        binary.touch()
+        shim = fixture.root / "data/shims/node"
+        shim.parent.mkdir()
+        shim.symlink_to(binary)
+        result = check_edit("use-pin", fixture, binary, "", "")
+        self.assertEqual(result, {"node_aliases": 1, "node_shim": True})
+        with self.assertRaises(ValueError):
+            check_edit("use-pin", fixture, fixture.install / "bin/node", "", "")
+        (fixture.install.parent / "unknown").symlink_to(fixture.project)
+        with self.assertRaises(ValueError):
+            check_edit("use-pin", fixture, binary, "", "")
+
+    def test_environment_and_inventory_reject_incomplete_answers(self):
+        for name, kind, partial in [
+            ("path-exec", "disabled", "<two words>\n<x$y>\n"),
+            ("env-bash", "shell", "export BENCH_NAME='two words'\n"),
+            ("tool-installed", "versions", f"{NODE}\n"),
+            ("pinned-bins", "bins", "[]\n"),
+        ]:
+            fixture = Fixture(self.root / kind, kind)
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                validate(name, fixture, partial, "")
 
     def test_first_use_never_inherits_state_even_during_warmups_and_rss(self):
         case = next(c for c in CASES if c.label == "cold-pinned-env")
