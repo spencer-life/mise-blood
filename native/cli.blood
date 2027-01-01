@@ -36,6 +36,7 @@ priv struct Cli {
     profile: str = "",
     rest: Vec<str> = [],
     quiet: bool = false,
+    verbose: bool = false,
     silent: bool = false,
     global_only: bool = false,
     no_env: bool = false,
@@ -125,9 +126,16 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
                 c.verb = "help"
                 break
             }
-            "-V" | "-v" | "--version" => {
+            "-v" if a.len() == 1 => {
                 c.verb = "version"
                 break
+            }
+            "-v" | "-vv" | "--verbose" | "--debug" | "--trace" => c.verbose = true
+            "-V" | "--version" if c.verb.is_empty() => {
+                if i + 1 == a.len() {
+                    c.verb = "version"
+                    break
+                }
             }
             "version" if c.verb.is_empty() => {
                 c.verb = "version"

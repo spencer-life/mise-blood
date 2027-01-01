@@ -107,6 +107,21 @@ class NativeTasks(unittest.TestCase):
         record.unlink()
         self.compare("tasks", "--json")
 
+    def test_verbose_option_does_not_short_circuit_execution(self):
+        self.config.write_text('[tasks]\nprobe="echo ran"\n')
+        for args in (
+            ("-v", "run", "probe"),
+            ("run", "-v", "probe"),
+            ("run", "--verbose", "probe"),
+            ("-vv", "probe"),
+            ("--version", "run", "probe"),
+            ("-V", "run", "probe"),
+        ):
+            self.assertEqual(self.compare(*args), "ran\n")
+        for arg in ("-V", "-v", "--version"):
+            self.assertIn("mise-blood ", self.call(arg).stdout)
+        self.call("run", "-V", "probe", status=None)
+
     def test_help_is_read_only_and_double_dash_stops_parsing(self):
         self.config.write_text(PROBE + "args = \"printf '<%s>\\\\n'\"\n")
         for flag in ("-h", "--help"):
