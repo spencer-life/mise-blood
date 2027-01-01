@@ -91,3 +91,24 @@ needs no index. Use quotes for backend names, as in
 available. These expressions cannot start subprocesses. An extended report
 shows the first-pass assignment when a later tool-dependent entry replaces
 one and omits the source for a new tool-dependent value.
+
+## Read a dotenv file
+
+Use `_.file` inside `[env]` or `env_file` at the top level. Missing files
+are optional. A file that exists and its resolved target must be trusted.
+For example, load project defaults followed by personal overrides.
+
+```toml
+[env]
+_.file = [".env", ".env.local"]
+```
+
+Within a dotenv file, `$NAME` and `${NAME}` first read earlier assignments
+in that file, then the filtered caller environment. Single quotes preserve
+literal text. Double quotes allow escapes, substitutions and multiline
+values. UTF-8, a UTF-8 byte order mark and marked UTF-16 files are supported.
+Malformed files stop activation without printing their contents.
+
+Pass file data to tasks through environment variables. For example,
+`run = 'echo "$LABEL"'` lets the shell read LABEL as data. A file value
+cannot become task source via a template or select another file.

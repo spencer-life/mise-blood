@@ -103,13 +103,41 @@ priv fn scalar(v: toml.Value) -> str fails { Problem } {
     }
 }
 
-priv fn dotenv(mut changes: Changes, project: Project, file: str) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+priv fn env_file_text(file: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, 16 * EXPR_LIMIT)?
+    let data = bytes.view_of()
+    if data.len >= 2 {
+        let bom = std.bytes.load_u16_le(data, 0)
+        if bom == 65534 || bom == 65279 {
+            if data.len % 2 != 0 { fail invalid("invalid UTF-16 environment file") }
+            let units: Vec<u16> = []
+            let i: u64 = 2
+            while i < data.len {
+                units.push(if bom == 65279 { std.bytes.load_u16_le(data, i) } else { std.bytes.load_u16_be(data, i) })
+                i += 2
+            }
+            return std.utf16.utf16_to_utf8_strict(units) ?? fail invalid("invalid UTF-16 environment file")
+        }
+    }
+    let text = bytes.to_str() ?? fail invalid("invalid UTF-8 environment file")
+    if text.starts_with("\u{feff}") { text[3..].clone() } else { text }
+}
+
+priv fn dotenv(mut changes: Changes, project: Project, file: str, expand: bool = false)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if !std.sys.Fs.exists(file)? { return }
+    let target = std.path.resolve(file)?
     require_trust(project, file)?
-    let data = text_file(file)?
-    let entries = config.dotenv.parse(data, file) catch {
+    if target != file { require_trust(project, target)? }
+    let data = env_file_text(target)?
+    let entries = parse_dotenv(data, changes, expand) catch {
         _ => fail invalid("invalid dotenv file $file")
     }
-    for e in entries { source_value(mut changes, e.key, e.value, file)? }
+    for name in entries.keys_view() {
+        let value = entries.lookup(name) ?? continue
+        let _ = changes.data_only.insert("env.$name")
+        source_value(mut changes, name, value, file)?
+    }
 }
 
 priv fn env_directives(mut changes: Changes, value: toml.Value, p: Project, root: str, site: ExpressionSite) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {

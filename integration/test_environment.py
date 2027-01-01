@@ -316,3 +316,76 @@ run="printenv NODE_ONE GO_BIN OVERLAP REMOVED"
             '[tools]\nnode="24.1.0"\n[env]\nVALUE="{{ tools.node.version }}"\n'
         )
         self.compare("env", "-J", status=1)
+
+    def test_dotenv_expansion_uses_file_values_first_and_keeps_quoted_data(self):
+        self.config.write_text('[env]\n_.file=["optional.env", ".env"]\n')
+        dotenv = self.project / ".env"
+        dotenv.write_text(
+            r"""export BASE=own
+MID=$BASE/path
+COPY="${MID}/$BASE"
+PLAIN=words with spaces  # comment
+HASH=keep#hash
+EMPTY=# comment
+UNC='\\server\share'
+TRAILING='C:\temp\'
+APOSTROPHE='it'\''s'
+MIXED=a'b c'd
+DOUBLE="one"'two'three
+NAME=O'Brien
+ESCAPED=\$BASE
+LITERAL='$BASE'
+MULTILINE="first
+second"
+MISSING=$UNKNOWN
+AMB=$AMBIENT
+NESTED=${ABSENT:-${BASE}/${MID}}
+ALTERNATE=${EMPTY:+unset}${EMPTY+present}
+UNSUPPORTED=${UNKNOWN:=literal}
+INERT=$(touch unexpected)
+UNICODE=π'λ'γ
+"""
+        )
+        result = self.compare("env", "-J", BASE="ambient", AMBIENT="known")
+        self.assertEqual(result["COPY"], "own/path/own")
+        self.assertEqual(result["ESCAPED"], "$BASE")
+        self.assertEqual(result["LITERAL"], "$BASE")
+        self.assertEqual(result["APOSTROPHE"], "it's")
+        self.assertEqual(result["MULTILINE"], "first\nsecond")
+        self.assertEqual(result["ALTERNATE"], "present")
+        self.assertEqual(result["AMB"], "known")
+        self.compare("env", "--json-extended", BASE="caller", MISE_ENV_SHELL_EXPAND="0")
+        self.compare("exec", "--", "printenv", "LITERAL", "MID", "NAME")
+        self.config.write_text(
+            '[env]\n_.file=".env"\n[tasks.show]\nrun="echo {{env.INERT}}"\n'
+        )
+        self.call("run", "-q", "show", status=1)
+
+    def test_dotenv_encoding_missing_files_and_filtered_inheritance(self):
+        self.config.write_text('env_file=["optional.env","sample.env"]\n')
+        dotenv = self.project / "sample.env"
+        for encoding in ("utf-8-sig", "utf-16"):
+            with self.subTest(encoding=encoding):
+                dotenv.write_text("A=見本\r\nB=$A\r\n", encoding=encoding)
+                self.assertEqual(self.compare("env", "-J")["B"], "見本")
+        dotenv.write_text("SAFE=$UNRELATED\n")
+        env = json.loads(self.call("env", "-J", __MISE_SECRET_KEYS="UNRELATED"))
+        self.assertEqual(env["SAFE"], "")
+        for line in (
+            'BAD="hidden-test-value',
+            "BAD=${MISSING:?hidden-test-value}",
+            "BAD=${MISSING",
+            "hidden-test-value",
+            "BAD=hidden-test-value\0",
+        ):
+            with self.subTest(line=line):
+                dotenv.write_text("GOOD=before\n" + line)
+                self.call("env", "-J", status=1)
+                self.call("exec", "--", "touch", "unexpected", status=1)
+        dotenv.write_bytes(b"\xff\xfe\x00")
+        self.call("env", "-J", status=1)
+        outside = self.root / "untrusted.env"
+        outside.write_text("DONT_PRINT=hidden-test-value\n")
+        (self.project / "link.env").symlink_to(outside)
+        self.config.write_text('[env]\n_.file="link.env"\n')
+        self.call("env", "-J", status=1)

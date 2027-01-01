@@ -1,0 +1,211 @@
+namespace mbl
+
+// config.dotenv owns ordinary assignments. Its parser deliberately has no
+// interpolation. The compatibility path preserves quote boundaries, which
+// are needed to tell a literal dollar from a file-local substitution.
+priv struct DotValues {
+    entries: Map<str, str> = Map.new(),
+    expand: bool = false,
+    size: u64 = 0,
+}
+
+priv fn dot_error() -> Problem { invalid("invalid dotenv assignment") }
+
+priv fn dot_add(mut values: DotValues, key: str, value: str) fails { Problem } {
+    if !variable_name(key) || value.contains("\0") { fail dot_error() }
+    values.size += key.len() + value.len()
+    if value.len() > EXPR_LIMIT || values.size > 16 * EXPR_LIMIT { fail invalid("dotenv size limit exceeded") }
+    values.entries.insert(key.clone(), value.clone())
+}
+
+priv fn dot_lookup(values: DotValues, env: Changes, key: str) -> Option<str> needs { std.sys.Env } {
+    if values.entries.lookup(key) is .Some(value) { return .Some(value) }
+    if values.expand { lookup(env, key) } else { std.sys.Env.var(key) }
+}
+
+priv fn dot_blank(ch: u8) -> bool { ch == ' ' || ch == '\t' }
+
+priv fn dot_end(s: str, start: u64) -> u64 fails { Problem } {
+    let i = start
+    let depth: u64 = 1
+    while i < s.len() {
+        if s.byte(i) == '\\' { i += 2; continue }
+        if s.byte(i) == '}' {
+            depth -= 1
+            if depth == 0 { return i }
+        } else if s.byte(i) == 36 && i + 1 < s.len() && s.byte(i + 1) == '{' {
+            depth += 1
+            if depth > 32 { fail invalid("dotenv references nested too deeply") }
+        }
+        i += 1
+    }
+    fail dot_error()
+}
+
+priv fn dot_escape(ch: u8, quoted: bool) -> Option<str> {
+    match ch {
+        '\\' => .Some("\\")
+        '\'' => .Some("'")
+        '"' => .Some("\"")
+        36 => .Some("$")
+        '#' if !quoted => .Some("#")
+        ' ' if !quoted => .Some(" ")
+        '\t' if !quoted => .Some("\t")
+        'a' if quoted => .Some("\x07")
+        'b' if quoted => .Some("\x08")
+        'f' if quoted => .Some("\x0c")
+        'n' if quoted => .Some("\n")
+        'r' if quoted => .Some("\r")
+        't' if quoted => .Some("\t")
+        'v' if quoted => .Some("\x0b")
+        _ => .None
+    }
+}
+
+// A missing name expands to the empty string in dotenv files. The ordinary
+// [env] dollar expander retains a missing name, so the two are kept distinct.
+priv fn dot_expand(raw: str, values: DotValues, env: Changes, quoted: bool, depth: u64 = 0)
+    -> str needs { std.sys.Env } fails { Problem } {
+    if depth >= 32 { fail invalid("dotenv references nested too deeply") }
+    let out = ""
+    let i: u64 = 0
+    while i < raw.len() {
+        if out.len() > EXPR_LIMIT { fail invalid("expanded dotenv value exceeds 1 MiB") }
+        let start = i
+        while i < raw.len() && raw.byte(i) != 36 && raw.byte(i) != '\\' { i += 1 }
+        out.push(raw[start..i])
+        if i == raw.len() { break }
+        let token = i
+        i += 1
+        if i == raw.len() { out.push(raw[token..]); break }
+        if raw.byte(token) == '\\' {
+            if dot_escape(raw.byte(i), quoted) is .Some(escaped) { out.push(escaped); i += 1 }
+            else { out.push("\\") }
+            continue
+        }
+        if raw.byte(i) == 36 { out.push("$"); i += 1; continue }
+        let braced = raw.byte(i) == '{'
+        if braced { i += 1 }
+        let end = var_end(raw, i)
+        let key = raw[i..end].clone()
+        let stop = if braced { dot_end(raw, i)? } else { end }
+        i = if braced { stop + 1 } else { stop }
+        if key.is_empty() { out.push(raw[token..i]); continue }
+        let value = dot_lookup(values, env, key)
+        if end == stop {
+            if value is .Some(text) { out.push(text) }
+            continue
+        }
+        let colon = raw.byte(end) == ':'
+        let op = if colon { end + 1 } else { end }
+        if op >= stop { out.push(raw[token..i]); continue }
+        let present = value.is_some() && (!colon || value != .Some(""))
+        match raw.byte(op) {
+            '-' if present => out.push(value ?? "")
+            '+' if !present => {}
+            '?' if !present => fail invalid("required dotenv variable is missing")
+            '?' => out.push(value ?? "")
+            '-' | '+' => out.push(dot_expand(raw[op + 1..stop].clone(), values, env, quoted, depth + 1)?)
+            _ => out.push(raw[token..i])
+        }
+    }
+    out
+}
+
+priv fn dot_quote_end(s: str, start: u64, multiline: bool) -> Option<u64> {
+    let quote = s.byte(start)
+    let i = start + 1
+    while i < s.len() {
+        if s.byte(i) == quote { return .Some(i) }
+        if !multiline && s.byte(i) == '\n' { break }
+        if quote == '"' && s.byte(i) == '\\' && i + 1 < s.len() && s.byte(i + 1) != '\n' { i += 1 }
+        i += 1
+    }
+    .None
+}
+
+priv fn dot_value(s: str, mut at: u64, values: DotValues, env: Changes)
+    -> str needs { std.sys.Env } fails { Problem } {
+    let out = ""
+    let first = at
+    while at < s.len() && s.byte(at) != '\n' {
+        if out.len() > EXPR_LIMIT { fail invalid("expanded dotenv value exceeds 1 MiB") }
+        let ch = s.byte(at)
+        if ch == '#' && (at == first || dot_blank(s.byte(at - 1))) {
+            at = s.find_from("\n", at) ?? s.len()
+            break
+        }
+        if ch == '\'' || ch == '"' {
+            if dot_quote_end(s, at, at == first) is .Some(end) {
+                let raw = s[at + 1..end]
+                if ch == '\'' { out.push(raw) }
+                else { out.push(dot_expand(raw.clone(), values, env, true)?) }
+                at = end + 1
+                continue
+            }
+            if at == first { fail dot_error() }
+        }
+        let start = at
+        let end = at
+        while at < s.len() && s.byte(at) != '\n' {
+            let byte = s.byte(at)
+            if byte == '#' && dot_blank(s.byte(at - 1)) { break }
+            if at != start && (byte == '\'' || byte == '"') && dot_quote_end(s, at, false).is_some() { break }
+            if byte == '\\' && at + 1 < s.len() && s.byte(at + 1) != '\n' { at += 1 }
+            if byte == 36 && at + 1 < s.len() && s.byte(at + 1) == '{' { at = dot_end(s, at + 2)? }
+            at += 1
+            if !dot_blank(byte) { end = at }
+        }
+        if at < s.len() && (s.byte(at) == '\'' || s.byte(at) == '"') { end = at }
+        out.push(dot_expand(s[start..end].clone(), values, env, false)?)
+        if out.len() > EXPR_LIMIT { fail invalid("expanded dotenv value exceeds 1 MiB") }
+    }
+    out
+}
+
+priv fn parse_dotenv(data: str, env: Changes, expand: bool) -> Map<str, str>
+    needs { std.sys.Env } fails { Problem } {
+    let values = DotValues { expand: expand && env.expand }
+    if !data.contains("=#") && !data.contains("$") && !data.contains("'") && !data.contains("\"") && !data.contains("\\") {
+        let entries = config.dotenv.parse(data, "dotenv") ?? fail dot_error()
+        for entry in entries { dot_add(mut values, entry.key, entry.value)? }
+        return values.entries
+    }
+    let s = if data.contains("\r") { data.replace("\r\n", "\n").replace("\r", "\n") } else { data.clone() }
+    let i: u64 = 0
+    while i < s.len() {
+        while i < s.len() && (dot_blank(s.byte(i)) || s.byte(i) == '\n') { i += 1 }
+        if i == s.len() { break }
+        if s.byte(i) == '#' { i = s.find_from("\n", i) ?? s.len(); continue }
+        if i + 6 < s.len() && s[i..].starts_with("export") && dot_blank(s.byte(i + 6)) {
+            i += 6
+            while i < s.len() && dot_blank(s.byte(i)) { i += 1 }
+        }
+        let key_at = i
+        i = var_end(s, i)
+        if key_at == i { fail dot_error() }
+        let key = s[key_at..i].clone()
+        while i < s.len() && dot_blank(s.byte(i)) { i += 1 }
+        if i == s.len() || s.byte(i) != '=' { fail dot_error() }
+        i += 1
+        while i < s.len() && dot_blank(s.byte(i)) { i += 1 }
+        let value = dot_value(s, mut i, values, env)?
+        dot_add(mut values, key, value)?
+    }
+    values.entries
+}
+
+test "dotenv expansion preserves literal fragments and checks required substitutions" {
+    provide { std.sys.Env.Test } {
+        let env = Changes {}
+        assign(mut env, "BEFORE", "project")?
+        std.sys.Env.Test.set("A", "ambient")
+        let text = "A=own\nB='$$A'/$$A\\$$A\nC=$$BEFORE\nD=$${MISSING:-$${A}}"
+        let local = parse_dotenv(text, env, false)?
+        assert local.lookup("B") == .Some("$$A/own$$A")
+        assert local.lookup("C") == .Some("")
+        assert local.lookup("D") == .Some("own")
+        assert parse_dotenv(text, env, true)?.lookup("C") == .Some("project")
+        assert (try parse_dotenv(r"KEY=${MISSING:?not printed}", env, false)).is_err()
+    }
+}
