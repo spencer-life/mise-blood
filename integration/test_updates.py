@@ -95,6 +95,54 @@ class UpdateCompatibility(unittest.TestCase):
         self.compare_installed("outdated", "--bump", "-J")
         self.compare_installed("outdated", "--bump", "-J", "node")
 
+    def test_global_update_does_not_open_untrusted_project_files(self):
+        folder = self.c.env["MISE_CONFIG_DIR"]
+        self.c.env["MISE_TRUSTED_CONFIG_PATHS"] = folder
+        (Path(folder) / "config.toml").write_text('[tools]\nnode="27.2.1"\n')
+        self.c.config.write_text("[invalid\n")
+        self.c.env["MISEBLOOD_TOOL_NODE"] = "29.1.2"
+        self.c.compare("outdated", "-g", "-J")
+        self.c.compare("up", "--global", "--dry-run")
+        self.c.assert_refused("outdated", "--json")
+
+    def test_age_exclusions_and_explicit_cutoffs(self):
+        self.local_feed()
+        for version in ("24.9.0", "24.15.1", "26.15.0", "26.18.1"):
+            (self.c.installs / "node" / version / ".mise.published-at").write_text(
+                "2026-01-01T00:00:00Z\n"
+            )
+        for key in ("node", "core:node", "core:*", "go"):
+            with self.subTest(key=key):
+                self.c.config.write_text(
+                    '[tools]\nnode="24.9.0"\n[settings]\n'
+                    'minimum_release_age="2025-10-01"\n'
+                    f'minimum_release_age_excludes=["{key}"]\n'
+                )
+                self.compare_installed("outdated", "--bump", "--json")
+                self.compare_installed("upgrade", "-bn", "--before", "2025-10-01")
+                self.compare_installed(
+                    "upgrade", "-bn", "--minimum-release-age=2026-03-01"
+                )
+        self.c.env["MISE_MINIMUM_RELEASE_AGE_EXCLUDES"] = "node,go"
+        self.compare_installed("outdated", "-b", "-J")
+        self.c.config.write_text(
+            '[tools]\nnode={version="24.9.0",minimum_release_age="2025-10-01"}\n'
+        )
+        self.compare_installed("outdated", "-b", "-J")
+        self.c.assert_refused("up", "--before", "--dry-run")
+        self.c.assert_refused("up", "--exclude", "--dry-run")
+
+    def test_explicit_missing_versions_do_not_require_a_network_lookup(self):
+        self.c.config.write_text('[tools]\n"npm:prettier"="3.6.1"\n')
+        self.c.env.pop("MISE_OFFLINE")
+        self.c.env["MISE_USE_VERSIONS_HOST"] = "false"
+        result = self.c.invoke(self.c.blood, "outdated", "-J")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        row = json.loads(result.stdout)["npm:prettier"]
+        self.assertIsNone(row["current"])
+        self.assertEqual(row["latest"], "3.6.1")
+        self.assertEqual(row["source"]["path"], str(self.c.config))
+
     def test_dry_run_preserves_installations_and_configuration(self):
         self.local_feed()
         config = '[tools]\nnode="24.9.0"\n[settings.upgrade]\nprune_after="7d"\n'

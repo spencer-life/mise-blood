@@ -9,6 +9,7 @@ priv struct UpdateOptions {
     keep: Vec<str> = [],
     json: bool = false,
     offline: bool = false,
+    age: str = "",
     installed: bool = false,
     global: bool = false,
     local: bool = false,
@@ -88,9 +89,21 @@ priv fn update_options(p: Project, cli: Cli) -> Option<UpdateOptions>
             "--pin" if o.preview => pin = true
             "--prune" if o.preview => o.prune = "immediate"
             "--no-prune" if o.preview => o.prune = ""
+            "--minimum-release-age" | "--before" if o.preview => {
+                o.age = option_value(cli.rest, mut i)?
+                let _ = release_cutoff(o.age, 0)?
+            }
+            _ if o.preview && (arg.starts_with("--minimum-release-age=") || arg.starts_with("--before=")) => {
+                o.age = std.text.splitn(arg, "=", 2)[1].clone()
+                let _ = release_cutoff(o.age, 0)?
+            }
             "--exclude" | "-x" if o.preview => {
-                i += 1
-                let raw = cli.rest.get(i) ?? return .None
+                let raw = option_value(cli.rest, mut i)?
+                let .Some((name, _)) = mbl.tools.release_request(raw, "") else { return .None }
+                o.exclude.push(name)
+            }
+            _ if o.preview && arg.starts_with("--exclude=") => {
+                let raw = arg[10..].clone()
                 let .Some((name, _)) = mbl.tools.release_request(raw, "") else { return .None }
                 o.exclude.push(name)
             }

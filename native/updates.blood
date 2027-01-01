@@ -72,8 +72,13 @@ priv fn update_candidate(p: Project, o: UpdateOptions, v: mbl.tools.Version, pol
         if !release_label(selected) { fail invalid("invalid installed label") }
         return Release { version: selected, created_at: "" }
     }
-    let .Some(tool) = mbl.registry.lookup(name) else { fail invalid("no bundled public feed") }
-    if !v.backend.is_empty() && (tool.backends.get(0) ?? "") != v.backend {
+    // A literal request or matching pin needs no release-list lookup. A
+    // missing release must be visible even when the backend has no feed.
+    if prefix.split(".").len() == 3 && prefix == update_prefix(v.requested)? {
+        return Release { version: v.version.clone(), created_at: "" }
+    }
+    let .Some(tool) = mbl.registry.feed(name) else { fail invalid("no bundled public feed") }
+    if !v.backend.is_empty() && (tool.backends.get(0) ?? "") != mbl.registry.backend_id(v.backend) {
         fail invalid("configured backend differs from public feed")
     }
     if policy.offline {
@@ -89,7 +94,7 @@ priv fn update_candidate(p: Project, o: UpdateOptions, v: mbl.tools.Version, pol
     if !report.feeds.contains(name) {
         // Remember a failed lookup too. Several requests can share one tool.
         report.feeds.insert(name.clone(), [])
-        let releases = list_releases(p, tool, false, "", false, false)?
+        let releases = list_releases(p, tool, false, policy.age, false, false, name)?
         report.feeds.insert(name.clone(), releases)
     }
     let .Some(versions) = report.feeds.get_view(name) else { fail invalid("missing version feed") }
@@ -107,6 +112,7 @@ priv fn check_request(p: Project, o: UpdateOptions, v: mbl.tools.Version,
     }
     let prefix = update_prefix(v.requested)?
     let policy = release_policy(p, v.name, o.offline)?
+    if !o.age.is_empty() { policy.age = o.age.clone() }
     let explicit = o.preview && v.source.is_empty()
     let bump = o.bump && (!o.named.is_empty() || policy.bump) && !explicit
     let wanted = if bump { "latest" } else { prefix.clone() }
@@ -122,9 +128,9 @@ priv fn check_request(p: Project, o: UpdateOptions, v: mbl.tools.Version,
     let install = true
     if v.installed {
         install = current_order(v.version, next)? is .Less
-    } else if (v.version != prefix || prefix.split(".").len() == 3) &&
+    } else if (v.version != prefix || v.release.is_some()) &&
         (current_order(v.version, next)? is .Greater) {
-        fail invalid("candidate predates the missing requested or locked version")
+        fail invalid("candidate predates the missing locked version")
     }
     let changed: Option<str> = if bump { update_bump(v.requested, next)? } else { .None }
     let info = UpdateInfo {

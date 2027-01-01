@@ -21,7 +21,8 @@ priv fn version_command(tool: mbl.registry.Tool) -> std.sys.Command fails { Prob
     let backend = known.backends.get(0) ?? ""
     if backend != "core:node" && backend != "core:bun" && backend != "core:deno" &&
         backend != "core:python" && backend != "core:go" && backend != "core:zig" && !backend.starts_with("aqua:") &&
-        !backend.starts_with("github:") {
+        !backend.starts_with("github:") && !backend.starts_with("npm:") &&
+        !backend.starts_with("cargo:") && !backend.starts_with("pypi:") {
         fail invalid("no supported public version feed for $name")
     }
     let cmd = std.sys.command("/usr/bin/curl")
@@ -118,10 +119,11 @@ priv fn newest(releases: Vec<Release>, prefix: str, order: str, include_pre: boo
     best
 }
 
-priv fn list_releases(p: Project, tool: mbl.registry.Tool, offline: bool, age: str, prerelease: bool, direct: bool)
+priv fn list_releases(p: Project, tool: mbl.registry.Tool, offline: bool, age: str, prerelease: bool, direct: bool,
+    request: str = "")
     -> Vec<Release> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
     fails { Problem, std.sys.IoError } {
-    let policy = release_policy(p, tool.canonical, offline)?
+    let policy = release_policy(p, if request.is_empty() { tool.canonical } else { request }, offline)?
     let limit = if age.is_empty() { policy.age } else { age.clone() }
     let cutoff = release_cutoff(limit, std.sys.Clock.wall().ns)?
     if policy.offline { return [] }
@@ -131,8 +133,8 @@ priv fn list_releases(p: Project, tool: mbl.registry.Tool, offline: bool, age: s
 
 priv fn latest_release(p: Project, name: str, prefix: str, offline: bool = false) -> Option<str>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Problem, std.sys.IoError } {
-    let .Some(tool) = mbl.registry.lookup(name) else { fail invalid("unknown public tool") }
-    newest(list_releases(p, tool, offline, "", false, false)?, prefix, tool.order)
+    let .Some(tool) = mbl.registry.feed(name) else { fail invalid("unknown public tool") }
+    newest(list_releases(p, tool, offline, "", false, false, name)?, prefix, tool.order)
 }
 
 priv fn release_usage() -> u8 needs { std.sys.Stdio } {
@@ -178,7 +180,7 @@ priv fn release_query(p: Project, cli: Cli) -> u8
     let .Some((name, prefix)) = mbl.tools.release_request(args[0], args.get(1) ?? "") else {
         fail invalid("invalid tool or version request")
     }
-    let tool = mbl.registry.lookup(name)
+    let tool = mbl.registry.feed(name)
     if tool.is_none() && !name.contains(":") { fail invalid("tool not found in registry") }
     if installed {
         let policy = release_policy(p, name, true)?
@@ -191,7 +193,7 @@ priv fn release_query(p: Project, cli: Cli) -> u8
             if latest_release(p, name, prefix, offline)? is .Some(found) { output("$found\n")? }
             return 0
         }
-        versions = list_releases(p, entry, offline, age, prerelease, direct)?
+        versions = list_releases(p, entry, offline, age, prerelease, direct, name)?
         if latest {
             if newest(versions, prefix, entry.order) is .Some(found) { output("$found\n")? }
             return 0

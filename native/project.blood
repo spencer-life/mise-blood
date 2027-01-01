@@ -203,11 +203,15 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env, std.os.Li
     global_layers(mut p, sys_dir, sys_dir, system, profiles)?
     global_layers(mut p, config_dir_abs, user_root, selected, profiles)?
     let project_start = p.files.len()
+    // Global update commands run outside the project scope. Filtering
+    // after discovery would still read local TOML and tool version files.
+    let global_update = (cli.verb == "outdated" || cli.verb == "upgrade" || cli.verb == "up") &&
+        (cli.global_only || cli.rest.contains("--global") || cli.rest.contains("-g"))
     if flag_env("MISE_ENV_CONF_D")? { fail invalid("profile-specific conf.d requires upstream mise") }
     if std.sys.Env.var_non_empty("MISE_DEFAULT_CONFIG_FILENAME").is_some() {
         fail invalid("custom default configuration filename requires upstream mise")
     }
-    {
+    if !global_update {
         let ceiling: Vec<str> = []
         for path in (std.sys.Env.var("MISEBLOOD_CEILING_PATHS") ?? std.sys.Env.var("MISE_CEILING_PATHS") ?? "").split(":") {
             if !path.is_empty() { ceiling.push(std.path.resolve(std.path.join(cwd, path))?) }
@@ -251,7 +255,7 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env, std.os.Li
     }
     // Task metadata does not resolve or activate tools. Reading a listing
     // should not open a version file selected by unreviewed configuration.
-    if cli.verb != "tasks" { discover_versions(mut p, project_start)? }
+    if cli.verb != "tasks" && !global_update { discover_versions(mut p, project_start)? }
     if local || global {
         check_policy(p)?
         let all = std.mem.take(mut p.files)

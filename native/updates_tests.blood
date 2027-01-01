@@ -79,3 +79,29 @@ test "update feed selection skips rolling versions and requires explicit prerele
     assert newest(releases, "26", "semver") == .Some("26.1.0")
     assert newest(releases, "26", "semver", true) == .Some("26.3.0-rc.1")
 }
+
+test "outdated can compare a public default backend without exposing an unknown identifier" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, std.os.Libc } {
+        let p = Project { cwd: "/src", config_dir: "/config" }
+        let o = UpdateOptions { bump: true }
+        for id in ["npm:prettier", "cargo:tokei", "pypi:ansible", "aqua:astral-sh/uv"] {
+            let report = Report {}
+            report.feeds.insert(id.clone(), parse_releases(TEST_RELEASES, std.i64.MAX, false)?)
+            let v = mbl.tools.Version {
+                name: id.clone(), backend: id.clone(), version: "24.1.0",
+                requested: "24", installed: true, install_path: "/data/installs/fixture/24.1.0",
+                source: "/src/mise.toml",
+            }
+            check_request(p, o, v, mbl.tools.Catalog {}, mut report)?
+            assert report.rows.len() == 1
+            assert report.rows[0].info.name == id && report.rows[0].info.latest == "27.0.0"
+            v.backend = "unlisted:elsewhere"
+            let rejected = false
+            check_request(p, o, v, mbl.tools.Catalog {}, mut report) catch {
+                Problem { message } => rejected = message.contains("differs")
+                std.sys.IoError { .. } => { assert false }
+            }
+            assert rejected
+        }
+    }
+}

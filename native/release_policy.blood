@@ -16,12 +16,15 @@ priv fn release_policy(p: Project, name: str, offline: bool) -> Listing
     let names: Vec<str> = [name.clone()]
     if name == "node" { names.push("nodejs") }
     if name == "go" { names.push("golang") }
-    if mbl.registry.lookup(name) is .Some(tool) {
+    let backend = if name.contains(":") { mbl.registry.backend_id(name) } else { "" }
+    if mbl.registry.feed(name) is .Some(tool) {
+        if backend.is_empty() { backend = tool.backends.get(0) ?? "" }
         for key in tool.aliases { if key != name { names.push(key.clone()) } }
         for key in tool.backends { names.push(key.clone()) }
         if name != tool.canonical { names.push(tool.canonical.clone()) }
     }
     let tool_age = ""
+    let excludes: Vec<str> = []
     for layer in settings_layers(p) {
         let doc = layer.doc
         for key in ["alias", "tool_alias", "plugins", "hooks", "secrets"] {
@@ -57,8 +60,15 @@ priv fn release_policy(p: Project, name: str, offline: bool) -> Listing
         if settings.get("minimum_release_age").is_some() {
             policy.age = settings.get_str("minimum_release_age") ?? fail invalid("invalid release age")
         }
+        if settings.get("minimum_release_age_excludes").is_some() {
+            let message = "expected a list of tools in minimum_release_age_excludes"
+            for value in settings.get_array("minimum_release_age_excludes") ?? fail invalid(message) {
+                let .Str(id) = value else { fail invalid(message) }
+                excludes.push(id.clone())
+            }
+        }
         if settings.get_bool("prereleases") is .Some(on) { policy.prerelease = on }
-        for key in ["url_replacements", "versions_host_exclude", "minimum_release_age_excludes", "before",
+        for key in ["url_replacements", "versions_host_exclude", "before",
             "github", "aqua", "http_proxy", "https_proxy", "http_timeout", "version_order", "registry"] {
             if settings.get(key).is_some() { policy.mirror = false }
         }
@@ -75,11 +85,20 @@ priv fn release_policy(p: Project, name: str, offline: bool) -> Listing
     if std.sys.Env.var("MISE_USE_VERSIONS_HOST").is_some() && !flag_env("MISE_USE_VERSIONS_HOST")? { policy.mirror = false }
     if std.sys.Env.var("MISE_PRERELEASES").is_some() { policy.prerelease = flag_env("MISE_PRERELEASES")? }
     if std.sys.Env.var("MISE_MINIMUM_RELEASE_AGE") is .Some(age) { policy.age = age }
+    if std.sys.Env.var("MISE_MINIMUM_RELEASE_AGE_EXCLUDES") is .Some(list) { excludes = list.split(",") }
+    // A source-specific minimum and a CLI cutoff still apply to excluded tools.
+    for item in excludes {
+        let id = mbl.registry.backend_id(item.trim())
+        if id.is_empty() { continue }
+        if id == name || id == backend || (!backend.is_empty() && id == "${std.text.splitn(backend, ":", 2)[0]}:*") {
+            policy.age = "0s"
+        }
+    }
     if !tool_age.is_empty() { policy.age = tool_age }
     for key in mbl.tools.disabled_names([]) {
         if names.contains(key) { policy.mirror = false }
     }
-    for key in ["MISE_VERSIONS_HOST_EXCLUDE", "MISE_URL_REPLACEMENTS", "MISE_MINIMUM_RELEASE_AGE_EXCLUDES",
+    for key in ["MISE_VERSIONS_HOST_EXCLUDE", "MISE_URL_REPLACEMENTS",
         "MISE_NODE_MIRROR_URL", "NODE_BUILD_MIRROR_URL", "MISE_GO_DOWNLOAD_MIRROR", "MISE_VERSION_ORDER",
         "MISE_GITHUB_API_URL", "MISE_GITHUB_ENTERPRISE_HOSTS", "MISE_HTTP_TIMEOUT", "MISE_BEFORE",
         "MISE_REGISTRY_URL", "MISE_AQUA_REGISTRY_URL", "MISE_VERSIONS_HOST", "MISE_NODE_FLAVOR"] {
@@ -103,9 +122,17 @@ priv fn release_cutoff(age: str, now: i64) -> i64 fails { Problem } {
     let end: u64 = 0
     while end < age.len() && std.text.is_ascii_digit(age.byte(end)) { end += 1 }
     let amount = numeric(age[0..end].clone())?
+    // The reference measures calendar years from 2025-01-01, including leap days.
+    if age[end..] == "y" {
+        if amount == 0 { return std.i64.MAX }
+        if now < 0 || amount > 99 { fail invalid("release age out of range") }
+        let anchor = std.time.parse_date("2025-01-01") ?? fail invalid("invalid release date")
+        let future = std.time.parse_date("${2025 + amount}-01-01") ?? fail invalid("invalid release date")
+        return now - (std.time.days_from_civil(future) - std.time.days_from_civil(anchor)) * 86400000000000
+    }
     let unit: u64 = match age[end..] {
         "s" => 1, "m" => 60, "h" => 3600, "d" => 86400, "w" => 604800,
-        _ => fail invalid("expected a date or release age in s, m, h, d, w"),
+        _ => fail invalid("expected a date or release age in s, m, h, d, w, y"),
     }
     if amount == 0 { return std.i64.MAX }
     if now < 0 || amount > 3153600000 / unit { fail invalid("release age out of range") }
