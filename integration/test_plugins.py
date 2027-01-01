@@ -16,6 +16,7 @@ UPSTREAM = Path(os.environ.get("MISE_ORIGINAL_BIN") or shutil.which("mise")).res
 
 class Plugins(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(os.umask, os.umask(0o022))
         temp = tempfile.TemporaryDirectory(prefix="miseblood-plugins-")
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
@@ -57,6 +58,8 @@ class Plugins(unittest.TestCase):
             ("plugin", "ls", "--core", "--user"),
             ("plugin-list",),
             ("plugins", "--all"),
+            ("plugins", "--all", "--urls"),
+            ("p", "ls", "-u"),
             ("p", "ls-remote"),
             ("plugins", "list-remote", "--urls"),
             ("plugin", "list-all", "--only-names"),
@@ -211,3 +214,153 @@ class Plugins(unittest.TestCase):
         self.source.rename(self.source.with_name("moved"))
         self.call("p", "rm", "moonbeam")
         self.assertFalse((self.store / "moonbeam").is_symlink())
+
+    def git(self, *args):
+        result = subprocess.run(
+            [
+                "/usr/bin/git",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                *args,
+            ],
+            cwd=self.source,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env={
+                "HOME": self.env["HOME"],
+                "PATH": "/usr/bin:/bin",
+                "GIT_CONFIG_GLOBAL": "/dev/null",
+                "GIT_CONFIG_NOSYSTEM": "1",
+            },
+        )
+        return result.stdout.strip()
+
+    def git_revision(self, label):
+        (self.source / "edition").write_text(label)
+        self.git("add", ".")
+        self.git("commit", "--quiet", "-m", label)
+        return self.git("rev-parse", "HEAD")
+
+    def git_source(self):
+        self.inert_plugin()
+        self.git("init", "--quiet", "-b", "main")
+        sha = self.git_revision("first")
+        self.git("tag", "v1.0.0")
+        return self.source.as_uri(), sha
+
+    def test_git_install_list_and_pinned_update_match_mise(self):
+        repo, sha = self.git_source()
+        for args in [
+            ("plugins", "install", repo),
+            ("plugins", "ls", "-u"),
+            ("plugins", "install", "pinned", f"{repo}#v1.0.0"),
+            ("plugins", "ls", "--refs"),
+            ("p", "ls", "-o"),
+        ]:
+            with self.subTest(args=args):
+                self.assertEqual(
+                    self.call(*args).stdout, self.call(*args, binary=UPSTREAM).stdout
+                )
+        old = (self.store / "moonbeam").resolve()
+        pinned = (self.store / "pinned").resolve()
+        next_sha = self.git_revision("second")
+        self.assertNotEqual(sha, next_sha)
+        outdated = self.call("plugins", "ls", "--outdated").stdout
+        self.assertEqual(
+            outdated, self.call("plugins", "ls", "--outdated", binary=UPSTREAM).stdout
+        )
+        self.assertIn(f"{sha[:7]} {next_sha[:7]}", outdated)
+        self.call("plugins", "update")
+        self.assertEqual((old / "edition").read_text(), "first")
+        active = (self.store / "moonbeam").resolve()
+        self.assertEqual((active / "edition").read_text(), "second")
+        self.assertEqual((active.parent / "previous").resolve(), old)
+        self.assertEqual((self.store / "pinned").resolve(), pinned)
+        self.assertEqual(self.call("plugins", "ls", "-o").stdout, "")
+        self.call("p", "up", "pinned#main")
+        self.assertEqual((self.store / "pinned/edition").read_text(), "second")
+        self.call("p", "upgrade", f"moonbeam#{sha}")
+        self.assertEqual((self.store / "moonbeam/edition").read_text(), "first")
+        self.call("p", "rm", "-a")
+        self.assertEqual(self.call("plugins").stdout, "")
+        self.assertEqual((self.source / "edition").read_text(), "second")
+        self.assertEqual((active / "edition").read_text(), "second")
+
+    def test_configured_plugins_are_reviewed_and_installed_explicitly(self):
+        repo, sha = self.git_source()
+        self.config.write_text(
+            f'[plugins]\nmoonbeam="{repo}#{sha}"\n"asdf:extra"="{repo}"\n'
+            '[tools]\nmoonbeam="1.0.0"\n'
+        )
+        self.call("plugins", "i", "-a", MISEBLOOD_TRUSTED_CONFIG_PATHS="", code=1)
+        self.assertFalse(self.data.exists())
+        self.call("plugins", "i", "--all")
+        self.assertEqual(self.call("plugins").stdout, "moonbeam\n")
+        self.call("plugins", "a", "asdf:extra")
+        self.assertEqual(self.call("p").stdout, "extra\nmoonbeam\n")
+        old = (self.store / "extra").resolve()
+        self.git_revision("second")
+        self.call("p", "add", "extra")
+        self.assertEqual((self.store / "extra").resolve(), old)
+        self.call("plugins", "install", "--force", "extra")
+        self.assertEqual((self.store / "extra/edition").read_text(), "second")
+        self.assertEqual((old / "edition").read_text(), "first")
+
+    def test_git_filters_network_and_config_without_leaking_inputs(self):
+        repo, _ = self.git_source()
+        for args in [
+            ("install", "demo", "https://github.com/example/plugin.git"),
+            ("install", "unknown"),
+            ("install", "demo", "https://private@github.com/org/repo"),
+            ("install", "demo", "file://example.invalid/private"),
+            ("install", "demo", f"{repo}#--upload-pack=private"),
+            ("install", "demo", "ext::private"),
+            ("install", "demo", "./not-a-url"),
+            ("update", "unknown"),
+        ]:
+            with self.subTest(args=args):
+                result = self.call("p", *args, code=1)
+                self.assertNotIn("private", result.stdout + result.stderr)
+        self.assertFalse(self.data.exists())
+        self.call("plugins", "install", repo, code=1, MISEBLOOD_TRUSTED_CONFIG_PATHS="")
+        self.assertFalse(self.data.exists())
+        hooks = self.project / "sample-hooks"
+        script(hooks / "post-checkout", f"#!/bin/sh\ntouch '{self.marker}'\n")
+        trap = self.project / "trap-bin"
+        script(trap / "git", f"#!/bin/sh\ntouch '{self.marker}'\n")
+        self.call(
+            "p",
+            "install",
+            repo,
+            GIT_CONFIG_COUNT="1",
+            GIT_CONFIG_KEY_0="core.hooksPath",
+            GIT_CONFIG_VALUE_0=str(hooks),
+            PATH=f"{trap}:/usr/bin:/bin",
+        )
+        active = self.store / "moonbeam"
+        self.assertTrue((active / "edition").is_file())
+
+    def test_failed_update_preserves_the_existing_checkout(self):
+        repo, _ = self.git_source()
+        self.call("p", "i", repo)
+        old = (self.store / "moonbeam").resolve()
+        self.call("p", "update", "moonbeam#bad-ref", code=1)
+        self.call("p", "update", "moonbeam#--option", code=1)
+        self.call("p", "update", "moonbeam", code=1, MISEBLOOD_TRUSTED_CONFIG_PATHS="")
+        self.call("p", "ln", "local", str(self.source))
+        self.call("p", "update", "local")
+        self.assertEqual((self.store / "local").resolve(), self.source)
+        (self.source / "foreign").symlink_to(self.project)
+        self.git_revision("with-link")
+        self.call("p", "update", "moonbeam", code=1)
+        self.assertEqual((self.store / "moonbeam").resolve(), old)
+        self.assertEqual((old / "edition").read_text(), "first")
+        self.assertEqual(len(list(old.parent.parent.iterdir())), 2)

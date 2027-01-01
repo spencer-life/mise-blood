@@ -1,0 +1,81 @@
+namespace mbl
+
+priv struct PluginRow {
+    name: str,
+    origin: str = "",
+    revision: str = "",
+    remote: str = "",
+}
+
+priv fn plugin_remote(source: PluginSource) -> str
+    needs { std.sys.Fs, std.sys.Process, std.os.Libc } fails { Problem } {
+    let key = source.reference
+    if git_plugin_commit(key) { return std.text.ascii_lower_str(key) }
+    let args: Vec<str> = ["ls-remote", "--exit-code", "--", source.origin.clone()]
+    let branch = if key == "HEAD" || key.starts_with("refs/") { key.clone() } else { "refs/heads/$key" }
+    args.push(branch.clone())
+    let tag = if key.starts_with("refs/tags/") { key.clone() } else { "refs/tags/$key" }
+    if key != "HEAD" && !key.starts_with("refs/heads/") {
+        if branch != tag { args.push(tag.clone()) }
+        args.push("$tag^{}")
+    }
+    let head = ""
+    let tagged = ""
+    let peeled = ""
+    for line in plugin_git("/", !source.local.is_empty(), args)?.lines() {
+        let pair = std.text.split_once(line, "\t") ?? fail invalid("invalid Git revision response")
+        if !git_plugin_commit(pair.before) { fail invalid("invalid Git ref response") }
+        if pair.after == tag { tagged = pair.before.clone() }
+        else if pair.after == "$tag^{}" { peeled = pair.before.clone() }
+        else if pair.after == branch { head = pair.before.clone() }
+    }
+    if !head.is_empty() && !tagged.is_empty() { fail invalid("ambiguous branch and tag, use a fully qualified ref") }
+    if !peeled.is_empty() { return peeled }
+    if !tagged.is_empty() { return tagged }
+    if head.is_empty() { fail invalid("missing plugin revision") }
+    head
+}
+
+// Read only the separately written metadata. Never follow .git/config or
+// inspect an enclosing repository when the plugin is a development link.
+priv fn plugin_rows(p: Project, cli: Cli, names: Vec<str>, registry: Map<str, Vec<str>>, outdated: bool) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let data = if outdated { plugin_store(p, cli)? } else { mbl.layout.data_dir() }
+    let rows: Vec<PluginRow> = []
+    let width: u64 = 0
+    let origin_width: u64 = 0
+    for name in names {
+        let row = PluginRow { name: name.clone() }
+        let slot = if outdated { plugin_slot(data, name)? } else { plugin_slot(data, name) ?? .None }
+        if slot is .Some(existing) && !existing.record.origin.is_empty() {
+            let receipt = existing.record
+            let source = plugin_source("${receipt.origin}#${receipt.reference}")?
+            if !git_plugin_commit(receipt.revision) { fail invalid("invalid plugin commit") }
+            row.origin = source.origin.clone()
+            row.revision = receipt.revision[0..7].clone()
+            if outdated {
+                check_plugin_source(p, cli, data, source)?
+                let remote = plugin_remote(source)?
+                if remote == receipt.revision { continue }
+                row.remote = remote[0..7].clone()
+            }
+        } else if outdated { continue }
+        else if registry.lookup(name) is .Some(backends) {
+            for backend in backends { row.origin = plugin_url(backend)? }
+        }
+        width = std.num.max(width, name.len())
+        origin_width = std.num.max(origin_width, row.origin.len())
+        rows.push(row)
+    }
+    let text = ""
+    for row in rows {
+        if row.origin.is_empty() { text.push("${row.name}\n"); continue }
+        std.text.push_pad_end(mut text, row.name, width + 2, std.text.Char(32))
+        if row.revision.is_empty() { text.push("${row.origin}\n"); continue }
+        std.text.push_pad_end(mut text, row.origin, origin_width + 2, std.text.Char(32))
+        if outdated { text.push("HEAD  ${row.revision} ${row.remote}\n") }
+        else { text.push("HEAD ${row.revision}\n") }
+    }
+    if rows.is_empty() && !outdated { text.push("\n") }
+    text
+}

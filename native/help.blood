@@ -97,6 +97,13 @@ Show installed plugins or the built-in tools. --all includes registry names.
   plugins ls-remote [--urls] [--only-names]
       List the asdf and vfox entries in the bundled registry.
       An asterisk marks installed plugins unless --only-names is set.
+  plugins ls [--urls | --outdated]
+      Inspect recorded sources or compare revisions with their remotes.
+  plugins install [--force] [NAME] URL[#REF] | NAME... | --all
+      Fetch an asdf plugin from trusted local Git or public GitHub HTTPS.
+      Review and trust each new checkout before running plugin code.
+  plugins update [NAME[#REF] ...]
+      Refresh Git checkouts. Keep pinned refs and skip development links.
   plugins link [--force] [NAME] DIR
       Link a trusted asdf plugin. Keep any displaced revision.
   plugins uninstall NAME... | --all

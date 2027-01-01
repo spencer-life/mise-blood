@@ -44,3 +44,40 @@ To activate the old source again, inspect the saved link and run
 on several plugins commit one at a time. An intervening conflict can leave
 earlier retirements in place. Unmanaged entries are never replaced or
 removed. The destructive `--purge` option is unsupported.
+
+## Git sources
+
+Use a local repository URL with an absolute path or a public GitHub
+HTTPS URL. A branch, tag or full commit ID after `#` selects the plugin's
+own revision. It does not select a version of the tool.
+
+```sh
+miseblood plugins install demo 'file:///absolute/path/to/asdf-demo#v1.0.0'
+miseblood plugins ls --urls
+miseblood plugins ls --outdated
+miseblood plugins update demo#main
+```
+
+A local source needs a trusted, user-owned, standalone Git repository.
+Public HTTPS uses system Git with a clean environment. Redirects, inherited
+credentials, Git hooks, templates and submodules are disabled. The checkout
+can contain regular files only. No plugin code runs during these commands.
+Each successful install prints the checkout path and commit. Review the
+checkout before granting it execution access. An update publishes a new
+checkout and keeps the previous one. If the ref and commit are unchanged,
+the old checkout stays active.
+
+`plugins install NAME` checks trusted `[plugins]` declarations and then the
+bundled asdf shorthands. `plugins install --all` installs missing entries
+declared in both `[tools]` and `[plugins]`. It does not download optional
+alternative backends. Updates default to the original ref, including a tag
+or a pinned commit. Specify a new ref explicitly to change it. A bare
+`plugins update` checks every managed Git plugin and skips development links.
+Requests run serially, including when a job limit is given. A failed checkout
+leaves its previous revision active.
+
+`plugins ls --urls` reads recorded origins and abbreviated commit IDs without
+contacting Git. `plugins ls --outdated` contacts the recorded repositories
+and compares their refs. Local Git works offline. Remote repositories require
+network access. Archive sources, SSH, private repositories, system plugins
+and running vfox or Lua backends are outside this implementation.

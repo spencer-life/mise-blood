@@ -1,0 +1,154 @@
+namespace mbl
+
+priv struct PluginSource {
+    origin: str,
+    reference: str,
+    local: str,
+}
+
+priv fn git_plugin_commit(raw: str) -> bool {
+    if raw.len() != 40 && raw.len() != 64 { return false }
+    for i in 0..raw.len() { if !std.text.is_ascii_hexdigit(raw.byte(i)) { return false } }
+    true
+}
+
+priv fn git_plugin_ref(raw: str) -> bool {
+    if raw.is_empty() || raw.len() > 192 { return false }
+    for part in raw.split("/") {
+        if !release_label(part) || part.ends_with(".lock") || part.ends_with(".") { return false }
+    }
+    true
+}
+
+priv fn plugin_source(raw: str) -> PluginSource fails { Problem } {
+    let fields = std.text.splitn(raw, "#", 2)
+    let origin = fields[0]
+    let reference = fields.get(1) ?? "HEAD"
+    if !git_plugin_ref(reference) { fail invalid("expected a Git branch, tag or commit") }
+    if origin.contains("?") || origin.contains("@") || origin.contains("\\") ||
+        std.text.escape_term_hazards(origin) != origin { fail invalid("invalid plugin source") }
+    if (try std.text.strip_prefix(origin, "file://")).ok() is .Some(encoded) {
+        let local = ""
+        std.url.decode_segment(encoded, mut local) ?? fail invalid("invalid local plugin path")
+        if local == "/" || !mbl.shell.safe_path(local) || !std.path.is_normalized(local) ||
+            std.text.escape_term_hazards(local) != local {
+            fail invalid("expected an absolute file URL for a plugin repository")
+        }
+        return PluginSource { origin: origin.clone(), reference, local }
+    }
+    if !mbl.tools.github_repository(origin) && !mbl.tools.github_repository("$origin.git") {
+        fail invalid("expected file:///PATH or a public GitHub HTTPS plugin repository")
+    }
+    PluginSource { origin: origin.clone(), reference, local: "" }
+}
+
+priv fn plugin_offline(p: Project, cli: Cli) -> bool needs { std.sys.Env } fails { Problem } {
+    if cli.offline || flag_env("MISE_OFFLINE")? || flag_env("MISE_PREFER_OFFLINE")? { return true }
+    for layer in settings_layers(p) {
+        let .Some(settings) = layer.doc.get_table("settings") else { continue }
+        for field in ["offline", "prefer_offline"] {
+            if settings.get(field).is_some() && (settings.get_bool(field) ?? fail invalid("invalid offline setting")) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn check_plugin_source(p: Project, cli: Cli, data: str, source: PluginSource)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let path = source.local
+    if path.is_empty() {
+        if plugin_offline(p, cli)? { fail invalid("offline: cannot download a plugin") }
+        for (key, _) in std.sys.Env.vars() {
+            if key.starts_with("MISE_GITHUB_") || key.starts_with("MISE_URL_REPLACEMENTS") {
+                fail invalid("cannot use GitHub with plugin source overrides")
+            }
+        }
+        for layer in settings_layers(p) {
+            let .Some(settings) = layer.doc.get_table("settings") else { continue }
+            for key in ["github", "url_replacements", "http_proxy", "https_proxy"] {
+                if settings.get(key).is_some() { fail invalid("cannot use GitHub with plugin source overrides") }
+            }
+        }
+        return
+    }
+    if below(path, data) || below(data, path) || std.path.resolve(path)? != path || !authorized(p, path)? {
+        fail invalid("expected a trusted local plugin repository outside the store")
+    }
+    let _ = grant_identity(path) ?? fail invalid("expected a user-owned plugin repository")
+    let dotgit = status_stat("$path/.git")?
+    let repo = if dotgit.is_some() { "$path/.git" } else { path.clone() }
+    let dir = store_directory(repo, false) ?? fail invalid("expected a standalone Git repository")
+    defer std.os.DirFd.close_quiet(move dir)
+    for child in ["objects", "refs"] {
+        let item = dir.open_dir_at_nofollow(child) ?? fail invalid("expected a standard Git object store")
+        std.os.DirFd.close_quiet(move item)
+    }
+    if status_stat("$repo/objects/info/alternates")?.is_some() || status_stat("$repo/commondir")?.is_some() {
+        fail invalid("shared Git object directories are not supported")
+    }
+}
+
+// System Git receives no user Git config, credentials, project environment,
+// hooks, submodules, replacement URLs or secondary transport protocols.
+priv fn plugin_git(cwd: str, local: bool, args: Vec<str>) -> str
+    needs { std.sys.Fs, std.sys.Process, std.os.Libc } fails { Problem } {
+    let bin = store_directory("/usr/bin", false) ?? fail invalid("expected system Git in /usr/bin")
+    defer std.os.DirFd.close_quiet(move bin)
+    let owner = bin.borrow().fstat() ?? fail invalid("unable to inspect /usr/bin")
+    let raw = bin.fstatat("git", std.os.AT_SYMLINK_NOFOLLOW) ?? fail invalid("expected system Git at /usr/bin/git")
+    let file = std.sys.stat_meta(raw)
+    if !(file.kind is .File) || (file.mode & 0o6022) != 0 || std.sys.stat_uid(owner) != std.sys.stat_uid(raw) ||
+        !bin.access_bytes("git", std.os.X_OK) { fail invalid("unsafe system Git") }
+    let cmd = std.sys.command("/usr/bin/git")
+    let protocol = if local { "file" } else { "https" }
+    cmd.env = .Some(["PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_CONFIG_GLOBAL=/dev/null",
+        "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_ATTR_NOSYSTEM=1", "GIT_ALLOW_PROTOCOL=$protocol"])
+    cmd.cwd = cwd.clone()
+    cmd.args = ["-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "-c", "http.followRedirects=false",
+        "-c", "fetch.fsckObjects=true", "-c", "submodule.recurse=false"]
+    for arg in args { cmd.args.push(arg.clone()) }
+    cmd.timeout_ns = 120000000000
+    let result = std.sys.Process.run(cmd) ?? fail invalid("Git failed while reading plugin revision")
+    if result.timed_out || result.stdout.len() > 2097152 { fail invalid("invalid Git plugin response") }
+    result.stdout
+}
+
+// Fetch a fresh, shallow checkout on every change. Updating never consults
+// a previous checkout's remote config or modifies any of its files.
+priv fn plugin_checkout(generation: str, source: PluginSource) -> str
+    needs { std.sys.Fs, std.sys.Process, std.os.Libc } fails { Problem } {
+    let local = !source.local.is_empty()
+    let cwd = "$generation/checkout"
+    let _ = plugin_git(generation, local, ["init", "--quiet", "--template=", "--", "checkout"])?
+    let _ = plugin_git(cwd, local, ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules",
+        "--depth=1", "--", source.origin.clone(), source.reference.clone()])?
+    let sha = plugin_git(cwd, local, ["rev-parse", "--verify", "--end-of-options", "FETCH_HEAD^{commit}"])?.trim()
+    if !git_plugin_commit(sha) || (git_plugin_commit(source.reference) &&
+        std.text.ascii_lower_str(source.reference) != sha) { fail invalid("plugin commit mismatch") }
+    let entries = plugin_git(cwd, local, ["ls-tree", "-r", "-z", "--full-tree", sha.clone()])?.split("\0")
+    if entries.len() > 4097 { fail invalid("plugin tree too large") }
+    for entry in entries {
+        if !entry.is_empty() && !entry.starts_with("100644 blob ") && !entry.starts_with("100755 blob ") {
+            fail invalid("only regular files are supported in plugin checkouts")
+        }
+    }
+    let _ = plugin_git(cwd, local, ["checkout", "--quiet", "--detach", "--no-recurse-submodules", sha.clone(), "--"])?
+    let _ = shim_executable("$cwd/bin/list-all") ?? fail invalid("expected an executable asdf bin/list-all")
+    let _ = shim_executable("$cwd/bin/install") ?? fail invalid("expected an executable asdf bin/install")
+    sha
+}
+
+test "plugin sources exclude credentials and untrusted transports or refspecs" {
+    let local = plugin_source("file:///tmp/one%20two#feature/release")?
+    assert local.local == "/tmp/one two" && local.reference == "feature/release"
+    assert plugin_source("https://github.com/example/demo")?.reference == "HEAD"
+    for bad in ["http://github.com/example/demo", "file://host/project", "file:///tmp/../repo",
+        "file:///tmp/repo#-flag", "file:///x#main:refs/heads/other", "file:///x#*.dev",
+        "https://name@github.com/example/demo", "https://github.com/example/demo?private",
+        "https://github.com/example/demo:", "https://github.com/example/demo#../x",
+        "ssh://host/repo", "ext::command", "file:///tmp/%2e%2e/repo", "file:///tmp/%0A"] {
+        assert (try plugin_source(bad)).is_err()
+    }
+}

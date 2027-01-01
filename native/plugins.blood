@@ -42,26 +42,29 @@ priv fn plugin_registry(p: Project) -> Map<str, Vec<str>> needs { std.sys.Env } 
 }
 
 priv fn plugin_usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: miseblood plugins [ls | ls-remote | link | uninstall] [OPTIONS]")
+    std.sys.Stdio.eprintln("usage: miseblood plugins [ls | ls-remote | link | install | update | uninstall] [OPTIONS]")
     2
 }
 
 // Listing draws only on the pinned registry and directory entries. A plugin
 // script cannot add output, run a hook or trigger a clone during discovery.
-priv fn plugin_list(p: Project, args: Vec<str>, remote: bool) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError, Problem } {
+priv fn plugin_list(p: Project, cli: Cli, args: Vec<str>, remote: bool) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } fails { std.sys.IoError, Problem } {
     let core = false
     let user = false
     let urls = false
     let plain = false
     let all = false
+    let outdated = false
     for arg in args {
         match arg {
             "-c" | "--core" if !remote => core = true
             "--user" if !remote => user = true
             "-a" | "--all" if !remote => all = true
             "--only-names" if remote => plain = true
-            "-u" | "--urls" if remote => urls = true
+            "-u" | "--urls" => urls = true
+            "--refs" | "--url" if !remote => urls = true
+            "--outdated" | "-o" if !remote => outdated = true
             _ => return plugin_usage()
         }
     }
@@ -90,23 +93,29 @@ priv fn plugin_list(p: Project, args: Vec<str>, remote: bool) -> u8
             plugins.sort()
             plugins.dedup()
         }
-        for name in plugins { if !builtin.contains(name) { text.push("$name\n") } }
+        if urls || outdated {
+            text = plugin_rows(p, cli, plugins.filter { name => !builtin.contains(name) }, registry, outdated)?
+        } else {
+            for name in plugins { if !builtin.contains(name) { text.push("$name\n") } }
+        }
     }
     output(text)?
     0
 }
 
 priv fn plugins(p: Project, cli: Cli) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, std.sys.Clock, mbl.tools.Publish }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc, std.sys.Clock, mbl.tools.Publish }
     fails { std.sys.IoError, Problem } {
     let sub = cli.rest.get(0) ?? ""
-    if sub.is_empty() || sub.starts_with("-") { return plugin_list(p, cli.rest, false)? }
+    if sub.is_empty() || sub.starts_with("-") { return plugin_list(p, cli, cli.rest, false)? }
     let args = cli.rest.slice(1, cli.rest.len())
     match sub {
         "link" | "ln" => link_plugin(p, cli, args)?
+        "install" | "i" | "a" | "add" => plugin_install(p, cli, args, false)?
+        "update" | "up" | "upgrade" => plugin_install(p, cli, args, true)?
         "uninstall" | "remove" | "rm" => uninstall_plugins(p, cli, args)?
-        "ls" | "list" => plugin_list(p, args, false)?
-        "ls-remote" | "list-remote" | "list-all" => plugin_list(p, args, true)?
+        "ls" | "list" => plugin_list(p, cli, args, false)?
+        "ls-remote" | "list-remote" | "list-all" => plugin_list(p, cli, args, true)?
         _ => plugin_usage()
     }
 }

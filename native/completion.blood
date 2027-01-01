@@ -44,8 +44,10 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         "plugins" | "plugin" | "plugin-list" | "p" => match sub {
             "ls-remote" | "list-remote" | "list-all" => "--only-names -u --urls"
             "link" | "ln" => "-f --force"
+            "install" | "i" | "a" | "add" => "-f --force -a --all -j --jobs"
+            "update" | "up" | "upgrade" => "-j --jobs"
             "uninstall" | "remove" | "rm" => "-a --all"
-            _ => "-c --core --user -a --all"
+            _ => "-c --core --user -a --all -u --urls --refs -o --outdated"
         }
         "trust" => "--show --json --untrust"
         "activate" => "--shims --no-hook-env --quiet -q --shell -s"
@@ -84,7 +86,7 @@ priv fn completion_words(verb: str) -> str {
         "help" | "capabilities" => COMPLETE_COMMANDS
         "shell-alias" => "ls list get set add create unset rm remove del delete"
         "tasks" => "ls list info deps history validate run add set rm remove"
-        "plugins" | "plugin" | "plugin-list" | "p" => "ls list ls-remote list-remote list-all link ln uninstall remove rm"
+        "plugins" | "plugin" | "plugin-list" | "p" => "ls list ls-remote list-remote list-all link ln install i add a uninstall remove rm update up upgrade"
         "config" => "ls list get set unset"
         "settings" => "ls list get set unset"
         "vars" | "backends" | "backend" | "backend-list" | "b" => "ls list"
