@@ -4,6 +4,8 @@ This is a native Blood CLI for Linux. Preserve the installed Rust mise, shell
 startup files, and unrelated work. Read the relevant README sections and confirm
 branch, revision and scope. Consult the [agent map](docs/agent-map.json) for
 matching routes and the [context guide](docs/context.md) when resuming work.
+Use direct tools when sufficient. Follow [executor-owned validation](docs/environments.md#executor-owned-validation).
+Muse covers execution or coverage gaps when available.
 
 - Use the Blood skill for `.blood` files, manifests and compiler diagnostics.
   If unavailable, run `blood guide`, `blood guide packages` and `blood guide std`.
@@ -26,8 +28,9 @@ matching routes and the [context guide](docs/context.md) when resuming work.
   Save before long checks and handoffs. Use tracked work items offline.
 - Open a focused PR against the intended base. Verify current-head checks,
   reviews, protection, and scope under the [risk-based merge policy](docs/git-workflow.md#risk-based-merge-policy).
-  Auto-merge only eligible routine changes after their gates pass. High-risk
-  changes require independent review and specific user approval. Preserve
+  Use auto-merge only for eligible routine changes after their gates pass.
+  High-risk changes still need independent review and specific user approval.
+  KETA is an optional reviewer. Preserve
   rollback paths and clean up only after confirmed delivery.
 
 Adapt documentation, tasks and tests together as the supported behavior changes.

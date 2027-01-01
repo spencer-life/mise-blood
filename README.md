@@ -7,7 +7,7 @@ development toolchain.
 
 ## Development
 
-Use Blood 0.0.28 with Clang 16 or newer. Review `mise.toml` and run these
+Use Blood 0.0.29 with Clang 16 or newer. Review `mise.toml` and run these
 from the project root to keep development tools separate from workstation tasks.
 
 ```sh

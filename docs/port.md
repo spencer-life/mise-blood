@@ -7,7 +7,7 @@ environment construction and installed-tool lookups. Network package backends,
 credential flows and machine administration require separate compatibility
 evidence before any replacement can be recommended.
 
-Use the host's Blood 0.0.28 snapshot for the initial comparison. Pin official
+Use the project's Blood 0.0.29 snapshot for the initial comparison. Pin official
 dependencies to the matching tag. Benchmark fresh processes with explicit
 trust only for generated fixtures, a controlled PATH and an isolated tool store.
 Keep native measurements separate from any compatibility delegation.
