@@ -1,0 +1,11 @@
+[tasks.greet]
+usage = """
+arg "<name>"
+flag "-l --language <language>" default="en" { choices "en" "es" }
+"""
+run = """
+case "$usage_language" in
+  es) printf 'Hola, %s\\n' "$usage_name" ;;
+  *)  printf 'Hello, %s\\n' "$usage_name" ;;
+esac
+"""

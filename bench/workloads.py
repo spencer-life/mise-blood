@@ -187,6 +187,12 @@ CASES = [
     Case("hello", "small", ("run", "-q", "hello"), "single shell output"),
     Case("file", "small", ("run", "-q", "hello-file"), "file task output"),
     Case("args", "small", ("run", "-q", "args", "--", "a b", "x$y"), "env and quoting"),
+    Case(
+        "usage",
+        "usage",
+        ("run", "-q", "greet", "--", "Ada Lovelace", "--language", "es"),
+        "quoted positional and validated choice flag",
+    ),
     Case("diamond", "small", ("run", "-q", "-j", "1", "finish"), "shared dep once"),
     Case(
         "parallel",
@@ -384,6 +390,9 @@ class Fixture:
             (p / "output.dat").write_text("ready\n")
             (p / "summarize.py").write_text(PAYLOAD)
             (p / "records.jsonl").write_text(records())
+        elif kind == "usage":
+            sample = Path(__file__).resolve().parents[1] / "examples/usage/mise.toml"
+            shutil.copyfile(sample, config)
         elif kind == "history":
             self.expected = history_rows(root, p)
             config.write_text(
@@ -505,6 +514,9 @@ def validate(name: str, fixture: Fixture, stdout: str, stderr: str):
     if name == "version":
         if len(stdout.splitlines()) != 1 or not re.search(r"\d+\.\d+", stdout):
             raise ValueError("expected one line with a version number")
+    elif name == "usage":
+        expect(stdout, "Hola, Ada Lovelace\n")
+        expect(stderr, "")
     elif name in ("vars", "history"):
         expect(json.loads(stdout), fixture.expected)
         expect(stderr, "")
