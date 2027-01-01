@@ -60,7 +60,7 @@ priv fn valid_signature_report(text: str) -> bool {
 
 priv fn node_release(version: str) -> Release
     needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
-    let dir = std.r#test.TempDir.with_prefix("mise-blood-node-")?
+    let dir = std.r#test.TempDir.with_prefix("miseblood-node-")?
     defer std.r#test.TempDir.close_quiet(move dir)
     let cwd = dir.path()
     let base = "https://nodejs.org/dist/v$version"

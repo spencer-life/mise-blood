@@ -9,16 +9,14 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from bench.workloads import Fixture, script
+from bench.workloads import Fixture, paired_env, script
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class Trust(unittest.TestCase):
     def setUp(self):
-        self.bin = Path(
-            os.getenv("MISE_BLOOD_BIN", ROOT / "build/mise-blood")
-        ).resolve()
+        self.bin = Path(os.getenv("MISEBLOOD_BIN", ROOT / "build/miseblood")).resolve()
         scratch = tempfile.TemporaryDirectory(prefix="mise-trust-")
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name).resolve()
@@ -27,7 +25,7 @@ class Trust(unittest.TestCase):
         self.env.pop("MISE_TRUSTED_CONFIG_PATHS", None)
         self.project = fixture.project
         self.state = Path(self.env["MISE_STATE_DIR"])
-        self.saved = self.state / "mise-blood" / "trusted.json"
+        self.saved = self.state / "miseblood" / "trusted.json"
         self.file = self.project / "mise.toml"
         self.file.write_text('[env]\nVARIABLE="example"\n[tasks]\nprobe="echo safe"\n')
 
@@ -35,7 +33,7 @@ class Trust(unittest.TestCase):
         result = subprocess.run(
             [self.bin, *args],
             cwd=self.project,
-            env=self.env | env,
+            env=paired_env(self.env | env),
             input=line,
             umask=umask,
             text=True,
@@ -60,7 +58,7 @@ class Trust(unittest.TestCase):
         self.assertFalse((self.state / "trusted-configs").exists())
         self.assertTrue(self.call("trust", "--show").startswith("trusted:"))
         self.assertEqual(self.call("run", "-q", "probe"), "safe\n")
-        query = {"line": "mise-blood run pro"}
+        query = {"line": "miseblood run pro"}
         self.assertEqual(self.call("--complete-line", "bash", **query), "probe\n")
         self.call("untrust")
         self.call("run", "-q", "probe", ok=False)
@@ -117,7 +115,9 @@ class Trust(unittest.TestCase):
             self.call("trust", "--show", **override).startswith("untrusted:")
         )
         explicit = {"MISE_TRUSTED_CONFIG_PATHS": str(self.project)}
-        self.assertIn("MISE_TRUSTED_CONFIG_PATHS", self.call("untrust", **explicit))
+        self.assertIn(
+            "MISEBLOOD_TRUSTED_CONFIG_PATHS", self.call("untrust", **explicit)
+        )
         self.assertEqual(self.call("run", "-q", "probe", **explicit), "safe\n")
         self.call("run", "-q", "probe", ok=False)
 

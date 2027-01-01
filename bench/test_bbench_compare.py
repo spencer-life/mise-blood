@@ -106,7 +106,7 @@ class BbenchTests(unittest.TestCase):
             Path(args[args.index("--json") + 1]).write_text(json.dumps(example()))
             return "", "", {}
 
-        for subdir in ("", "mise-blood"):
+        for subdir in ("", "miseblood"):
             with (
                 self.subTest(store=subdir),
                 tempfile.TemporaryDirectory() as tmp,
@@ -133,7 +133,11 @@ class BbenchTests(unittest.TestCase):
             self.assertEqual(f.env["BLOOD_SHIM_OFF"], "1")
             self.assertEqual(f.env["MISE_TASK_HISTORY"], "0")
             self.assertEqual(f.env["MISE_OFFLINE"], "1")
-            self.assertNotIn("MISE_BLOOD_FALLBACK", f.env)
+            self.assertNotIn("MISEBLOOD_FALLBACK", f.env)
+            env = bc.compare.benchmark_env(f)
+            self.assertNotIn("MISEBLOOD_USE_MISE_DIRS", env)
+            self.assertEqual(env["MISEBLOOD_TRUSTED_CONFIG_PATHS"], str(f.project))
+            self.assertEqual(env["MISEBLOOD_DATA_DIR"], env["MISE_DATA_DIR"])
             Path(args[args.index("--json") + 1]).write_text(json.dumps(example()))
             return "", "", {}
 

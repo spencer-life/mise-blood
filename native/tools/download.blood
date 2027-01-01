@@ -75,7 +75,7 @@ priv fn stage_install(stage: str, index: u64, item: Pending, local: str)
 
 priv fn store_data(dirs: Roots) -> str needs { std.sys.Env } fails { std.sys.IoError } {
     let data = std.path.parent(dirs.installs) ?? fail std.sys.io(.Invalid, "invalid install root")
-    if std.sys.Env.var_non_empty("MISE_INSTALLS_DIR").is_some() || dirs.installs != "$data/installs" ||
+    if mbl.layout.value("MISE_INSTALLS_DIR").is_some() || dirs.installs != "$data/installs" ||
         nested(dirs.installs, dirs.cache) || nested(dirs.installs, dirs.state) ||
         nested(dirs.cache, dirs.installs) || nested(dirs.state, dirs.installs) ||
         !std.path.is_abs(dirs.state) || !std.path.is_normalized(dirs.state) {
@@ -128,7 +128,7 @@ pub fn install_all(items: Vec<Pending>, local: str, quiet: bool)
     }
     // Complete every download, digest check and extraction before publishing
     // the first version. Each version is committed in a single no-replace call.
-    let stage = std.r#test.TempDir.new_in(data, "mise-blood-install")?
+    let stage = std.r#test.TempDir.new_in(data, "miseblood-install")?
     defer std.r#test.TempDir.close_quiet(move stage)
     for i in 0..items.len() {
         stage_install(stage.path(), i, items[i], local)?
@@ -138,6 +138,6 @@ pub fn install_all(items: Vec<Pending>, local: str, quiet: bool)
         publish(dirs, data, stage.path(), "payload-$i", v) catch {
             std.os.Errno { .. } => fail std.sys.io(.Denied, "busy or unsafe installation slot: ${v.name}@${v.version}")
         }
-        if !quiet { std.sys.Stdio.eprintln("mise-blood ${v.name}@${v.version}  ⇢ installed") }
+        if !quiet { std.sys.Stdio.eprintln("miseblood ${v.name}@${v.version}  ⇢ installed") }
     }
 }

@@ -20,7 +20,7 @@ class MiseProjectTests(unittest.TestCase):
                 )
                 with self.assertRaisesRegex(SystemExit, "blood_cli.py build"):
                     project_command(root, ["--blood", "tasks"])
-            binary = root / "build" / "mise-blood"
+            binary = root / "build" / "miseblood"
             binary.parent.mkdir()
             binary.write_text("#!/bin/sh\n")
             binary.chmod(0o700)
@@ -35,15 +35,15 @@ class MiseProjectTests(unittest.TestCase):
             root = Path(directory)
             target = root / "target"
             target.mkdir()
-            other = target / "mise-blood"
+            other = target / "miseblood"
             other.touch(mode=0o700)
             (root / "build").symlink_to(target, target_is_directory=True)
-            with self.assertRaisesRegex(SystemExit, "build/mise-blood"):
+            with self.assertRaisesRegex(SystemExit, "build/miseblood"):
                 project_command(root, ["--blood", "tasks"])
             second = root / "second"
             (second / "build").mkdir(parents=True)
-            (second / "build/mise-blood").symlink_to(other)
-            with self.assertRaisesRegex(SystemExit, "build/mise-blood"):
+            (second / "build/miseblood").symlink_to(other)
+            with self.assertRaisesRegex(SystemExit, "build/miseblood"):
                 project_command(second, ["--blood", "tasks"])
 
     def test_rejects_linked_state_without_overwriting_the_target(self):
@@ -105,6 +105,10 @@ class MiseProjectTests(unittest.TestCase):
                 "MISE_GITHUB_TOKEN": "test-placeholder",
                 "PATH": "/bin",
                 "MISE_CONFIG_FILE": str(file),
+                "MISEBLOOD_USE_MISE_DIRS": "1",
+                "MISEBLOOD_CONFIG_FILE": str(file),
+                "MISEBLOOD_DATA_DIR": str(original),
+                "MISEBLOOD_TRUSTED_CONFIG_PATHS": "/",
                 "MISE_ENV": "unrelated",
                 "MISE_PROFILE": "unrelated",
                 "MISE_ENVIRONMENT": "unrelated",
@@ -116,6 +120,18 @@ class MiseProjectTests(unittest.TestCase):
             self.assertEqual(file.read_text(), '[tools]\nnode = "latest"\n')
             self.assertNotEqual(env["MISE_CONFIG_DIR"], str(original))
             self.assertTrue(Path(env["UV_CACHE_DIR"]).is_relative_to(root))
+            self.assertNotIn("MISEBLOOD_USE_MISE_DIRS", env)
+            self.assertNotIn("MISEBLOOD_CONFIG_FILE", env)
+            for name in (
+                "CONFIG_DIR",
+                "DATA_DIR",
+                "INSTALLS_DIR",
+                "SHIMS_DIR",
+                "CACHE_DIR",
+                "STATE_DIR",
+                "TRUSTED_CONFIG_PATHS",
+            ):
+                self.assertEqual(env["MISEBLOOD_" + name], env["MISE_" + name])
             for directory in ("installs", "shims", "downloads"):
                 key = f"MISE_{directory.upper()}_DIR"
                 self.assertEqual(

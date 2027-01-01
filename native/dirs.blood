@@ -1,0 +1,58 @@
+namespace mbl
+
+@derive(std.Json)
+priv struct DirectoryInfo {
+    schema_version: u64 = 1,
+    use_mise_dirs: bool,
+    config: str,
+    data: str,
+    installs: str,
+    cache: str,
+    state: str,
+    shims: str,
+    trust_file: str,
+    task_history: str,
+}
+
+// Report configured roots without loading project files, resolving tools,
+// reading history or creating any directories.
+priv fn directory_info() -> DirectoryInfo needs { std.sys.Env } fails { Problem } {
+    let data = mbl.layout.data_dir()
+    let base = state_root() ?? fail invalid("invalid state root")
+    let private = std.path.join(base, "miseblood")
+    DirectoryInfo {
+        use_mise_dirs: mbl.layout.shared(),
+        config: mbl.layout.config_dir(), data,
+        installs: mbl.layout.value("MISE_INSTALLS_DIR") ?? std.path.join(data, "installs"),
+        cache: mbl.layout.cache_dir(), state: mbl.layout.state_dir(),
+        shims: mbl.layout.value("MISE_SHIMS_DIR") ?? std.path.join(data, "shims"),
+        trust_file: std.path.join(private, TRUST_FILE),
+        task_history: std.path.join(private, "task-history"),
+    }
+}
+
+priv fn print_dirs(args: Vec<str>) needs { std.sys.Env, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    if !args.is_empty() && args != ["--json"] { fail invalid("expected dirs [--json]") }
+    let d = directory_info()?
+    if !args.is_empty() {
+        output(std.json.encode(d))?
+        output("\n")?
+        return
+    }
+    for (name, dir) in [("config", d.config), ("data", d.data), ("installs", d.installs),
+        ("cache", d.cache), ("state", d.state), ("shims", d.shims),
+        ("trust_file", d.trust_file), ("task_history", d.task_history)] {
+        output("$name\t${std.text.escape_term_hazards(dir)}\n")?
+    }
+}
+
+test "reported state paths point at the private records" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        let d = directory_info()?
+        assert d.trust_file == "/home/test/.local/state/miseblood/trusted.json"
+        assert d.task_history == "/home/test/.local/state/miseblood/task-history"
+        std.sys.Env.Test.set("MISEBLOOD_STATE_DIR", "/isolated")
+        assert directory_info()?.trust_file == "/isolated/miseblood/trusted.json"
+    }
+}

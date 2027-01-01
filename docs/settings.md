@@ -3,14 +3,14 @@
 Run these commands from a reviewed, trusted project directory.
 
 ```sh
-mise-blood settings get jobs
-mise-blood settings ls --local --json
-mise-blood settings set --local jobs 4
-mise-blood settings set --local pin true
-mise-blood settings set --local idiomatic_version_file_enable_tools node,python
-mise-blood settings set --local task.history=false
-mise-blood settings get --local task.history
-mise-blood settings unset --local task.history
+miseblood settings get jobs
+miseblood settings ls --local --json
+miseblood settings set --local jobs 4
+miseblood settings set --local pin true
+miseblood settings set --local idiomatic_version_file_enable_tools node,python
+miseblood settings set --local task.history=false
+miseblood settings get --local task.history
+miseblood settings unset --local task.history
 ```
 
 `settings get KEY` and `settings KEY` show the effective value. For the keys

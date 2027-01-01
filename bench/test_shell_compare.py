@@ -14,24 +14,27 @@ from workloads import script
 
 # Shell text and private paths stay fixed even if caller paths contain quotes.
 FAKE = r"""#!/bin/bash
+[[ "$MISEBLOOD_DATA_DIR" == "$MISE_DATA_DIR" ]] || exit 31
+[[ "$MISEBLOOD_TRUSTED_CONFIG_PATHS" == "$MISE_TRUSTED_CONFIG_PATHS" ]] || exit 32
+[[ ! -v MISEBLOOD_USE_MISE_DIRS ]] || exit 33
 case "$1" in
-    --version) printf 'mise-blood 0.1.0\n' ;;
+    --version) printf 'miseblood 0.1.0\n' ;;
     activate)
-        printf '%s\n' 'PROMPT_COMMAND=__mise_blood_hook' \
-            'function mise-blood {' \
+        printf '%s\n' 'PROMPT_COMMAND=__miseblood_hook' \
+            'function miseblood {' \
             '    case "$2" in' \
-            '        node@24) export MISE_NODE_VERSION=24.9.0 ;;' \
-            '        --unset) unset MISE_NODE_VERSION ;;' \
+            '        node@24) export MISEBLOOD_TOOL_NODE=24.9.0 ;;' \
+            '        --unset) unset MISEBLOOD_TOOL_NODE ;;' \
             '        *) return 1 ;;' \
             '    esac' \
             '}' \
-            '__mise_blood_hook() { builtin eval "$(command mise hook-env -s bash)"; }' \
-            '__mise_blood_hook' ;;
+            '__miseblood_hook() { builtin eval "$(command mise hook-env -s bash)"; }' \
+            '__miseblood_hook' ;;
     hook-env)
         [[ "$2" == -s && "$3" == bash ]] || exit 1
         printf '%s\n' 'saved=${saved-"$PATH"}' 'export PATH="$PWD/bin:$saved"'
-        if [[ -n "$MISE_NODE_VERSION" ]]; then
-            printf '%s\n' 'node="$MISE_DATA_DIR/installs/node/24.9.0/bin:"' \
+        if [[ -n "$MISEBLOOD_TOOL_NODE" ]]; then
+            printf '%s\n' 'node="$MISEBLOOD_DATA_DIR/installs/node/24.9.0/bin:"' \
                 'export PATH="$PWD/bin:$node$saved"'
         fi
         case "$PWD" in
@@ -44,6 +47,10 @@ case "$1" in
     *) exit 3 ;;
 esac
 """
+LEGACY = FAKE.replace("MISEBLOOD_TOOL_NODE", "MISE_NODE_VERSION")
+RUST = LEGACY.replace("function miseblood", "function mise").replace(
+    "__miseblood_hook", "_mise_hook_prompt_command"
+)
 
 
 class ShellComparisonTests(unittest.TestCase):
@@ -74,8 +81,8 @@ class ShellComparisonTests(unittest.TestCase):
 
     def test_a_noop_with_the_expected_values_is_not_a_refresh(self):
         noop = FAKE.replace(
-            "'__mise_blood_hook' ;;",
-            "'__mise_blood_hook' '__mise_blood_hook() { :; }' ;;",
+            "'__miseblood_hook' ;;",
+            "'__miseblood_hook' '__miseblood_hook() { :; }' ;;",
         )
         with self.assertRaisesRegex(ValueError, "did not open"):
             with shell.live(self.projects(code=noop)) as refresh:
@@ -93,15 +100,31 @@ class ShellComparisonTests(unittest.TestCase):
                 )
         for i, broken in enumerate(
             (
-                FAKE.replace("export MISE_NODE_VERSION=24.9.0", ":"),
-                FAKE.replace("unset MISE_NODE_VERSION", ":"),
-                FAKE.replace("MISE_NODE_VERSION=24.9.0", "MISE_NODE_VERSION=24.9.1"),
+                FAKE.replace("export MISEBLOOD_TOOL_NODE=24.9.0", ":"),
+                FAKE.replace("unset MISEBLOOD_TOOL_NODE", ":"),
+                FAKE.replace(
+                    "MISEBLOOD_TOOL_NODE=24.9.0", "MISEBLOOD_TOOL_NODE=24.9.1"
+                ),
+                FAKE.replace("node@24) ", "node@24) export MISE_NODE_VERSION=24.9.0; "),
+                FAKE.replace("--unset) ", "--unset) export MISE_NODE_VERSION=; "),
+                FAKE.replace("--unset) ", "--unset) unset MISE_NODE_VERSION; "),
+                LEGACY,
                 FAKE.replace("/24.9.0/bin:", "/26.0.0/bin:"),
             )
         ):
             with self.subTest(case=i), self.assertRaises(ValueError):
                 test = {s: self.projects(f"bad-{i}-{s}", broken) for s in shell.SIDES}
                 shell.measure("shell-select", test, opts)
+
+    def test_client_hook_decides_the_override_for_rust_controls_and_blood(self):
+        opts = SimpleNamespace(check_only=True)
+        for i, other in enumerate((RUST, FAKE)):
+            projects = {
+                "before": self.projects(f"before-{i}", RUST),
+                "after": self.projects(f"after-{i}", other),
+            }
+            with self.subTest(case=i):
+                self.assertIsNone(shell.measure("shell-select", projects, opts))
 
     def test_broken_exports_path_and_side_effects_fail_checks(self):
         for i, code in enumerate(

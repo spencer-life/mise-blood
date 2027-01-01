@@ -75,7 +75,7 @@ priv fn table(rows: Vec<Row>) -> str {
 }
 
 priv fn reject(message: str, code: u8 = 2) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("mise-blood: $message")
+    std.sys.Stdio.eprintln("miseblood: $message")
     code
 }
 

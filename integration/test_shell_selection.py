@@ -3,7 +3,15 @@
 import subprocess
 from pathlib import Path
 
+from bench.workloads import paired_env
 from integration.test_shell import SHELLS, ShellFixture
+
+
+def blood_selectors(text):
+    """Translate the three fixture keys for differential scripts and output."""
+    for name in ("NODE", "GO", "MY_TOOL"):
+        text = text.replace(f"MISE_{name}_VERSION", f"MISEBLOOD_TOOL_{name}")
+    return text
 
 
 class ToolSelections(ShellFixture):
@@ -33,18 +41,18 @@ class ToolSelections(ShellFixture):
         code = r"""
         eval "$("$1" -E qa activate "$2")"
         unset MISE_ENV
-        __mise_blood_hook
+        __miseblood_hook
         [[ "$(command -v node)" == "$3/24.15.1/bin/node" ]]
-        [[ "$(mise-blood current node)" == 24.15.1 ]]
-        [[ "$(mise-blood -E other current node)" == 26.15.0 ]]
-        mise-blood run -q probe
+        [[ "$(miseblood current node)" == 24.15.1 ]]
+        [[ "$(miseblood -E other current node)" == 26.15.0 ]]
+        miseblood run -q probe
         [[ -z "${MISE_ENV+x}" ]]
         if eval "$("$1" -E other activate "$2")"; then exit 18; fi
-        [[ "$(mise-blood current node)" == 24.15.1 ]]
-        mise-blood deactivate
+        [[ "$(miseblood current node)" == 24.15.1 ]]
+        miseblood deactivate
         eval "$("$1" -E other activate "$2")"
-        [[ "$(mise-blood current node)" == 26.15.0 ]]
-        mise-blood deactivate
+        [[ "$(miseblood current node)" == 26.15.0 ]]
+        miseblood deactivate
         """
         for shell in self.dynamic_shells():
             for extra in ({}, {"MISE_ENV": "qa"}):
@@ -72,8 +80,8 @@ class ToolSelections(ShellFixture):
                         protection
                         + r"""
                     eval "$("$1" -E qa activate "$2")"
-                    if mise-blood run -q probe; then exit 18; fi
-                    mise-blood deactivate
+                    if miseblood run -q probe; then exit 18; fi
+                    miseblood deactivate
                     """
                     )
                     result = self.active(shell, code)
@@ -83,14 +91,14 @@ class ToolSelections(ShellFixture):
     def test_leading_global_options_do_not_print_unevaluated_exports(self):
         code = r"""
         eval "$("$1" activate "$2")"
-        mise-blood -v shell node@24
-        [[ "$MISE_NODE_VERSION" == 24.15.1 ]]
-        mise-blood --jobs 2 sh --unset node
-        [[ -z "${MISE_NODE_VERSION+x}" ]]
-        if mise-blood -E other shell node@24; then exit 17; fi
-        [[ -z "${MISE_NODE_VERSION+x}" ]]
-        mise-blood exec -- /usr/bin/printf '%s\n' shell deactivate
-        mise-blood -q deactivate
+        miseblood -v shell node@24
+        [[ "$MISEBLOOD_TOOL_NODE" == 24.15.1 ]]
+        miseblood --jobs 2 sh --unset node
+        [[ -z "${MISEBLOOD_TOOL_NODE+x}" ]]
+        if miseblood -E other shell node@24; then exit 17; fi
+        [[ -z "${MISEBLOOD_TOOL_NODE+x}" ]]
+        miseblood exec -- /usr/bin/printf '%s\n' shell deactivate
+        miseblood -q deactivate
         [[ -z "${__MBL_ACTIVE+x}" ]]
         """
         for shell in self.dynamic_shells():
@@ -102,12 +110,12 @@ class ToolSelections(ShellFixture):
     def test_preexisting_path_entries_cannot_shadow_the_selected_tool(self):
         code = r"""
         eval "$("$1" activate "$2")"
-        mise-blood -q shell node@24
+        miseblood -q shell node@24
         [[ "$(command -v node)" == "$3/24.15.1/bin/node" ]]
-        __mise_blood_hook
+        __miseblood_hook
         [[ "$(command -v node)" == "$3/24.15.1/bin/node" ]]
-        [[ "$(mise-blood current node)" == 24.15.1 ]]
-        mise-blood deactivate
+        [[ "$(miseblood current node)" == 24.15.1 ]]
+        miseblood deactivate
         [[ "$PATH" == "$4" ]]
         """
         base = self.store / "node"
@@ -121,15 +129,15 @@ class ToolSelections(ShellFixture):
     def test_unfinished_slots_cannot_enter_or_stay_in_the_shell(self):
         code = r"""
         eval "$("$1" activate "$2")"
-        mise-blood shell node@24
+        miseblood shell node@24
         [[ "$(command -v node)" == "$3/24.15.1/bin/node" ]]
         : > "$4"
-        __mise_blood_hook
+        __miseblood_hook
         [[ "$PATH" == "$5" ]]
-        if mise-blood shell node@24.15.1; then exit 15; fi
-        mise-blood sh -u node
+        if miseblood shell node@24.15.1; then exit 15; fi
+        miseblood sh -u node
         [[ "$(command -v node)" == "$3/26.15.0/bin/node" ]]
-        mise-blood deactivate
+        miseblood deactivate
         """
         state = Path(self.env["MISE_STATE_DIR"]) / "incomplete-installs"
         state.mkdir()
@@ -170,8 +178,8 @@ class ToolSelections(ShellFixture):
             with self.subTest(shell=shell):
                 env = self.env | {"SHELL": SHELLS[shell][0]}
                 expected = self.session(shell, env, code, self.reference, shell)
-                actual = self.active(shell, code)
-                self.assertEqual(actual.stdout, expected.stdout)
+                actual = self.active(shell, blood_selectors(code))
+                self.assertEqual(actual.stdout, blood_selectors(expected.stdout))
                 self.assertEqual(actual.stderr, "")
 
     def test_activated_selection_matches_mise_after_prompt(self):
@@ -196,9 +204,48 @@ class ToolSelections(ShellFixture):
                 expected = self.session(
                     shell, env, code, self.reference, shell, "mise", "_mise_hook"
                 )
-                actual = self.active(shell, code, "mise-blood", "__mise_blood_hook")
+                actual = self.active(
+                    shell, blood_selectors(code), "miseblood", "__miseblood_hook"
+                )
                 self.assertEqual(actual.stdout, expected.stdout)
                 self.assertEqual(actual.stderr, "")
+
+    def test_live_shell_keeps_rust_and_blood_selectors_separate(self):
+        code = r"""
+        export MISE_NODE_VERSION=24.9.0 MISE_GO_VERSION=1.26.1
+        readonly MISE_NODE_VERSION
+        eval "$("$1" activate "$2")"
+        [[ "$(command -v node)" == "$4/26.15.0/bin/node" ]]
+        miseblood shell node@24
+        [[ "$MISEBLOOD_TOOL_NODE" == 24.15.1 ]]
+        [[ "$(miseblood current node)" == 24.15.1 ]]
+        [[ "$("$3" current node)" == 24.9.0 ]]
+        [[ "$MISE_NODE_VERSION" == 24.9.0 ]]
+        miseblood sh -u nodejs
+        [[ -z "${MISEBLOOD_TOOL_NODE+x}" && "$MISE_NODE_VERSION" == 24.9.0 ]]
+        [[ "$(command -v node)" == "$4/26.15.0/bin/node" ]]
+        export MISEBLOOD_TOOL__VERSION=keep MISEBLOOD_TOOL_NODE_=keep
+        miseblood shell node@24 go@1.26.1
+        miseblood sh --unset --all
+        [[ -z "${MISEBLOOD_TOOL_NODE+x}${MISEBLOOD_TOOL_GO+x}" ]]
+        [[ "$MISE_NODE_VERSION" == 24.9.0 && "$MISE_GO_VERSION" == 1.26.1 ]]
+        [[ "$MISEBLOOD_TOOL__VERSION" == keep ]]
+        [[ "$MISEBLOOD_TOOL_NODE_" == keep ]]
+        miseblood shell node@24
+        # A stale restoration entry cannot authorize changing another CLI.
+        __MBL_TOOL_LAST[MISE_GO_VERSION]=1.26.1
+        __MBL_TOOL_OLD[MISE_GO_VERSION]=''
+        __MBL_TOOL_LAST[MISEBLOOD_TOOL_NODE_]=keep
+        __MBL_TOOL_OLD[MISEBLOOD_TOOL_NODE_]=''
+        miseblood deactivate
+        [[ -z "${MISEBLOOD_TOOL_NODE+x}" ]]
+        [[ "$MISE_NODE_VERSION" == 24.9.0 && "$MISE_GO_VERSION" == 1.26.1 ]]
+        [[ "$MISEBLOOD_TOOL_NODE_" == keep ]]
+        """
+        for shell in self.dynamic_shells():
+            with self.subTest(shell=shell):
+                result = self.active(shell, code, self.reference, self.store / "node")
+                self.assertEqual((result.stdout, result.stderr), ("", ""))
 
     def test_interactive_prompts_follow_directory_and_unset(self):
         sub = self.project / "sub"
@@ -206,15 +253,15 @@ class ToolSelections(ShellFixture):
         (sub / "mise.toml").write_text('[tools]\nnode="24.9.0"\n')
         code = r"""
 eval "$("$BINARY" activate "$SESSION")"
-mise-blood shell node@24
+miseblood shell node@24
 command -v node
 cd sub
 command -v node
-mise-blood sh --unset node
+miseblood sh --unset node
 command -v node
-mise-blood shell node@26
-mise-blood deactivate
-printf '%s %s\n' "${MISE_NODE_VERSION-unset}" "$PATH"
+miseblood shell node@26
+miseblood deactivate
+printf '%s %s\n' "${MISEBLOOD_TOOL_NODE-unset}" "$PATH"
 exit 0
 """
         for shell in self.dynamic_shells():
@@ -222,14 +269,16 @@ exit 0
                 result = subprocess.run(
                     [*SHELLS[shell], "-i"],
                     cwd=self.project,
-                    env=self.env
-                    | dict(
-                        PS1="",
-                        PS2="",
-                        PROMPT="",
-                        BINARY=str(self.blood),
-                        SESSION=shell,
-                        SHELL=SHELLS[shell][0],
+                    env=paired_env(
+                        self.env
+                        | dict(
+                            PS1="",
+                            PS2="",
+                            PROMPT="",
+                            BINARY=str(self.blood),
+                            SESSION=shell,
+                            SHELL=SHELLS[shell][0],
+                        )
                     ),
                     input=code,
                     capture_output=True,
@@ -238,7 +287,7 @@ exit 0
                     timeout=10,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertNotIn("mise-blood:", result.stderr)
+                self.assertNotIn("miseblood:", result.stderr)
                 self.assertEqual(
                     result.stdout.splitlines(),
                     [
@@ -251,31 +300,33 @@ exit 0
     def test_restore_manual_overrides_and_remove_owned_function(self):
         code = r"""
         set -a
-        export MISE_NODE_VERSION=24.9.0
+        export MISEBLOOD_TOOL_NODE=24.9.0
         eval "$("$1" activate "$2")"
-        mise-blood shell node@26 go@1.26.1
-        [[ "$MISE_GO_VERSION" == 1.26.1 && "$GOROOT" == "$3/go/1.26.1" ]]
+        miseblood shell node@26 go@1.26.1
+        [[ "$MISEBLOOD_TOOL_GO" == 1.26.1 && "$GOROOT" == "$3/go/1.26.1" ]]
         [[ "$(command -v node)" == "$3/node/26.15.0/bin/node" ]]
-        mise-blood sh node@24
-        [[ "$(mise-blood current node)" == 24.15.1 ]]
-        if /usr/bin/env | /usr/bin/grep -qE '^(__MBL_|BASH_FUNC_mise-blood)'; then
+        miseblood sh node@24
+        [[ "$(miseblood current node)" == 24.15.1 ]]
+        if /usr/bin/env | /usr/bin/grep -qE '^(__MBL_|BASH_FUNC_miseblood)'; then
             exit 9
         fi
         eval "$("$1" deactivate)"
-        [[ "$MISE_NODE_VERSION" == 24.9.0 && -z "${MISE_GO_VERSION+x}${GOROOT+x}" ]]
-        if builtin typeset -f mise-blood >/dev/null 2>&1; then exit 10; fi
+        [[ "$MISEBLOOD_TOOL_NODE" == 24.9.0 ]]
+        [[ -z "${MISEBLOOD_TOOL_GO+x}${GOROOT+x}" ]]
+        if builtin typeset -f miseblood >/dev/null 2>&1; then exit 10; fi
         eval "$("$1" activate "$2")"
-        mise-blood shell node@26
-        export MISE_NODE_VERSION=24.15.1
-        mise-blood deactivate "$2"
-        [[ "$MISE_NODE_VERSION" == 24.15.1 ]]
+        miseblood shell node@26
+        export MISEBLOOD_TOOL_NODE=24.15.1
+        miseblood deactivate "$2"
+        [[ "$MISEBLOOD_TOOL_NODE" == 24.15.1 ]]
         eval "$("$1" activate "$2")"
-        mise-blood shell node@26
-        export MISE_GO_VERSION=1.26.1 MISE_INSTALL_VERSION=keep MISE_TOOL_VERSION=keep
-        mise-blood sh --unset --all
+        miseblood shell node@26
+        export MISEBLOOD_TOOL_GO=1.26.1
+        export MISE_INSTALL_VERSION=keep MISE_TOOL_VERSION=keep
+        miseblood sh --unset --all
         [[ "$(command -v node)" == "$3/node/26.15.0/bin/node" ]]
-        mise-blood deactivate
-        [[ -z "${MISE_NODE_VERSION+x}${MISE_GO_VERSION+x}" ]]
+        miseblood deactivate
+        [[ -z "${MISEBLOOD_TOOL_NODE+x}${MISEBLOOD_TOOL_GO+x}" ]]
         [[ "$MISE_INSTALL_VERSION" == keep && "$MISE_TOOL_VERSION" == keep ]]
         printf '%s' "$PATH"
         """
@@ -290,18 +341,18 @@ exit 0
         eval "$("$1" activate "$2")"
         if [[ "$2" == bash ]]; then
             protected=original
-            declare -n MISE_GO_VERSION=protected
+            declare -n MISEBLOOD_TOOL_GO=protected
         else
-            typeset -i MISE_GO_VERSION=111
+            typeset -i MISEBLOOD_TOOL_GO=111
         fi
-        before="$(builtin typeset -p MISE_GO_VERSION)"
+        before="$(builtin typeset -p MISEBLOOD_TOOL_GO)"
         prior="$PATH"
-        if mise-blood shell node@24 go@1.26.1; then exit 7; fi
-        if mise-blood sh --unset node go; then exit 8; fi
-        [[ -z "${MISE_NODE_VERSION+x}" && "$PATH" == "$prior" ]]
+        if miseblood shell node@24 go@1.26.1; then exit 7; fi
+        if miseblood sh --unset node go; then exit 8; fi
+        [[ -z "${MISEBLOOD_TOOL_NODE+x}" && "$PATH" == "$prior" ]]
         [[ "${protected-original}" == original ]]
-        builtin test "$before" = "$(builtin typeset -p MISE_GO_VERSION)"
-        mise-blood deactivate
+        builtin test "$before" = "$(builtin typeset -p MISEBLOOD_TOOL_GO)"
+        miseblood deactivate
         """
         for shell in self.dynamic_shells():
             with self.subTest(shell=shell):
@@ -314,15 +365,15 @@ exit 0
         self.config.write_text(f'[tools]\nnode="26.15.0"\n[env]\nVALUE="{literal}"\n')
         code = r"""
         eval "$("$1" activate "$2")"
-        mise-blood shell node@24
+        miseblood shell node@24
         prior="$PATH"
         typeset GOROOT=local
-        if mise-blood shell node@26 go@1.26.1; then exit 19; fi
-        [[ "$-" == *e* && "$MISE_NODE_VERSION" == 24.15.1 ]]
-        [[ "$GOROOT" == local && -z "${MISE_GO_VERSION+x}" && "$PATH" == "$prior" ]]
+        if miseblood shell node@26 go@1.26.1; then exit 19; fi
+        [[ "$-" == *e* && "$MISEBLOOD_TOOL_NODE" == 24.15.1 ]]
+        [[ "$GOROOT" == local && -z "${MISEBLOOD_TOOL_GO+x}" && "$PATH" == "$prior" ]]
         printf '%s' "$VALUE"
-        mise-blood deactivate
-        [[ -z "${VALUE+x}${MISE_NODE_VERSION+x}" ]]
+        miseblood deactivate
+        [[ -z "${VALUE+x}${MISEBLOOD_TOOL_NODE+x}" ]]
         """
         for shell in self.dynamic_shells():
             with self.subTest(shell=shell):
@@ -343,16 +394,17 @@ exit 0
         prior="$PATH"
         for arg in node@99 node@25 'node@path:./bin' 'node@$(touch unwanted)' \
             'a[0]@1' 'node@24;touch unwanted' --flake --no-flake; do
-            if mise-blood shell go@1.26.1 "$arg"; then exit 12; fi
+            if miseblood shell go@1.26.1 "$arg"; then exit 12; fi
         done
-        if mise-blood sh -u 'tool'; then exit 13; fi
-        if mise-blood shell --unset --all node; then exit 14; fi
+        if miseblood sh -u 'tool'; then exit 13; fi
+        if miseblood shell --unset --all node; then exit 14; fi
         export MISE_DISABLE_TOOLS=node
-        if mise-blood shell node@24; then exit 15; fi
+        if miseblood shell node@24; then exit 15; fi
         unset MISE_DISABLE_TOOLS
-        [[ "$PATH" == "$prior" && -z "${MISE_NODE_VERSION+x}${MISE_GO_VERSION+x}" ]]
-        mise-blood shell --help | /usr/bin/grep -q 'shell TOOL@VERSION'
-        mise-blood deactivate
+        [[ "$PATH" == "$prior" ]]
+        [[ -z "${MISEBLOOD_TOOL_NODE+x}${MISEBLOOD_TOOL_GO+x}" ]]
+        miseblood shell --help | /usr/bin/grep -q 'shell TOOL@VERSION'
+        miseblood deactivate
         if "$1" shell --unset node; then exit 16; fi
         """
         for shell in self.dynamic_shells():
@@ -369,7 +421,7 @@ exit 0
     def test_pinned_binary_profile_locks_and_revocation(self):
         shadow = self.project / "bin"
         shadow.mkdir()
-        fake = shadow / "mise-blood"
+        fake = shadow / "miseblood"
         fake.write_text("#!/bin/sh\ntouch shadowed\n")
         fake.chmod(0o755)
         (self.project / "mise.qa.toml").write_text(
@@ -381,15 +433,15 @@ exit 0
         )
         code = r"""
         eval "$("$1" -E qa activate "$2")"
-        if mise-blood shell node@24; then exit 21; fi
-        mise-blood shell node@26
-        [[ "$MISE_NODE_VERSION" == 26.15.0 ]]
-        export MISE_TRUSTED_CONFIG_PATHS=''
-        if mise-blood shell go@1.26.1; then exit 22; fi
-        mise-blood sh -u node
-        [[ -z "${MISE_NODE_VERSION+x}${MISE_GO_VERSION+x}" ]]
+        if miseblood shell node@24; then exit 21; fi
+        miseblood shell node@26
+        [[ "$MISEBLOOD_TOOL_NODE" == 26.15.0 ]]
+        export MISEBLOOD_TRUSTED_CONFIG_PATHS=''
+        if miseblood shell go@1.26.1; then exit 22; fi
+        miseblood sh -u node
+        [[ -z "${MISEBLOOD_TOOL_NODE+x}${MISEBLOOD_TOOL_GO+x}" ]]
         [[ "$PATH" == "$3" ]]
-        mise-blood deactivate
+        miseblood deactivate
         """
         for shell in self.dynamic_shells():
             with self.subTest(shell=shell):
@@ -402,25 +454,25 @@ exit 0
     def test_preexisting_or_later_wrappers_survive_activation(self):
         code = r"""
         if [[ "$2" == bash ]]; then shopt -s expand_aliases; fi
-        alias mise-blood='printf "alias\n"'
-        before="$(builtin alias mise-blood)"
+        alias miseblood='printf "alias\n"'
+        before="$(builtin alias miseblood)"
         eval "$("$1" activate "$2")"
-        if builtin typeset -f mise-blood >/dev/null 2>&1; then exit 7; fi
+        if builtin typeset -f miseblood >/dev/null 2>&1; then exit 7; fi
         eval "$("$1" deactivate)"
-        builtin test "$before" = "$(builtin alias mise-blood)"
-        builtin unalias mise-blood
-        function mise-blood { printf 'existing\n'; }
+        builtin test "$before" = "$(builtin alias miseblood)"
+        builtin unalias miseblood
+        function miseblood { printf 'existing\n'; }
         eval "$("$1" activate "$2")"
-        mise-blood
+        miseblood
         eval "$("$1" deactivate)"
-        mise-blood
-        builtin unset -f mise-blood
+        miseblood
+        builtin unset -f miseblood
         eval "$("$1" activate "$2")"
-        mise-blood shell node@24
-        function mise-blood { printf 'later\n'; }
+        miseblood shell node@24
+        function miseblood { printf 'later\n'; }
         eval "$("$1" deactivate)"
-        mise-blood
-        [[ -z "${MISE_NODE_VERSION+x}" ]]
+        miseblood
+        [[ -z "${MISEBLOOD_TOOL_NODE+x}" ]]
         """
         for shell in self.dynamic_shells():
             with self.subTest(shell=shell):
@@ -431,17 +483,17 @@ exit 0
     def test_manual_protection_after_selection_survives_deactivation(self):
         code = r"""
         eval "$("$1" activate "$2")"
-        mise-blood shell node@24
+        miseblood shell node@24
         if [[ "$2" == bash ]]; then
             protected=24.15.1
-            unset MISE_NODE_VERSION
-            declare -n MISE_NODE_VERSION=protected
+            unset MISEBLOOD_TOOL_NODE
+            declare -n MISEBLOOD_TOOL_NODE=protected
         else
-            export -r MISE_NODE_VERSION
+            export -r MISEBLOOD_TOOL_NODE
         fi
-        before="$(builtin typeset -p MISE_NODE_VERSION)"
-        eval "$(mise-blood deactivate)"
-        builtin test "$before" = "$(builtin typeset -p MISE_NODE_VERSION)"
+        before="$(builtin typeset -p MISEBLOOD_TOOL_NODE)"
+        eval "$(miseblood deactivate)"
+        builtin test "$before" = "$(builtin typeset -p MISEBLOOD_TOOL_NODE)"
         [[ "${protected-24.15.1}" == 24.15.1 && "$PATH" == "$3" ]]
         """
         for shell in self.dynamic_shells():

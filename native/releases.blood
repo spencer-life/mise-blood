@@ -136,7 +136,7 @@ priv fn latest_release(p: Project, name: str, prefix: str, offline: bool = false
 }
 
 priv fn release_usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: mise-blood latest [-i] TOOL[@PREFIX] or ls-remote TOOL[@PREFIX] [-J]")
+    std.sys.Stdio.eprintln("usage: miseblood latest [-i] TOOL[@PREFIX] or ls-remote TOOL[@PREFIX] [-J]")
     2
 }
 

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from bench.workloads import Fixture
+from bench.workloads import Fixture, paired_env
 
 ROOT = Path(__file__).resolve().parents[1]
 HAZARDS = r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]"
@@ -17,9 +17,7 @@ HAZARDS = r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u
 class TaskTerminal(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.blood = Path(
-            os.getenv("MISE_BLOOD_BIN", ROOT / "build/mise-blood")
-        ).resolve()
+        cls.blood = Path(os.getenv("MISEBLOOD_BIN", ROOT / "build/miseblood")).resolve()
         cls.rust = Path(shutil.which(os.getenv("MISE_ORIGINAL_BIN", "mise"))).resolve()
         if cls.blood.samefile(cls.rust):
             raise ValueError("Expected separate Rust and Blood executables")
@@ -35,7 +33,7 @@ class TaskTerminal(unittest.TestCase):
         result = subprocess.run(
             [binary or self.blood, *args],
             cwd=self.project,
-            env=self.env,
+            env=paired_env(self.env),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,
@@ -101,7 +99,7 @@ class TaskTerminal(unittest.TestCase):
         text = self.call("run", "cli\x1b[0m", "--help")
         self.assertEqual(
             text,
-            "Usage: mise-blood run cli\\x1b[0m [-- ARGS]\nFirst\nNext\\rmark\n"
+            "Usage: miseblood run cli\\x1b[0m [-- ARGS]\nFirst\nNext\\rmark\n"
             'arg "<target>" help="Target\\x1b[0m"\n\tflag "--extra"\n',
         )
         self.assertEqual(self.call("tasks", "--json")[0]["usage"], usage)

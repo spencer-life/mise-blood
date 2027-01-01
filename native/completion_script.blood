@@ -3,7 +3,7 @@ namespace mbl
 // Pass the raw line on stdin so no project text becomes executable shell code
 // or a process argument. The callback uses this executable's absolute path.
 priv const COMPLETE_BASH: str = r#"if [[ -n "${BASH_VERSION-}" ]]; then
-function __mise_blood_complete {
+function __miseblood_complete {
     builtin local -
     set +a
     local __mb_line="${COMP_LINE-}" __mb_point="${COMP_POINT-}" __mb_value __mb_quoted
@@ -20,10 +20,10 @@ function __mise_blood_complete {
     done < <(builtin printf '%s' "$__mb_line" | command @EXE@ --complete-line bash@MODE@ "${__mb_flags[@]}" 2>/dev/null)
     return 0
 }
-builtin export -nf __mise_blood_complete
-builtin complete -F __mise_blood_complete mise-blood
+builtin export -nf __miseblood_complete
+builtin complete -F __miseblood_complete miseblood
 else
-    builtin printf '%s\n' 'mise-blood: expected Bash' >&2
+    builtin printf '%s\n' 'miseblood: expected Bash' >&2
     builtin false
 fi
 "#
@@ -31,7 +31,7 @@ fi
 // compdef is supplied by the user's already initialized completion system.
 // Never run compinit, write a dump, or source anything from fpath here.
 priv const COMPLETE_ZSH: str = r#"if [[ -n "${ZSH_VERSION-}" ]] && (( $+functions[compdef] )); then
-function __mise_blood_complete {
+function __miseblood_complete {
     emulate -L zsh
     unsetopt allexport
     local __mb_result
@@ -41,9 +41,9 @@ function __mise_blood_complete {
     __mb_matches=("${(@f)__mb_result}")
     builtin compadd -- "${__mb_matches[@]}"
 }
-\compdef __mise_blood_complete mise-blood
+\compdef __miseblood_complete miseblood
 else
-    builtin printf '%s\n' 'mise-blood: initialize Zsh completion with compinit first' >&2
+    builtin printf '%s\n' 'miseblood: initialize Zsh completion with compinit first' >&2
     builtin false
 fi
 "#

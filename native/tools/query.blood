@@ -1,12 +1,12 @@
 namespace mbl.tools
 
 priv fn reject(reason: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("mise-blood: $reason")
+    std.sys.Stdio.eprintln("miseblood: $reason")
     1
 }
 
 priv fn misuse(reason: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("mise-blood: $reason")
+    std.sys.Stdio.eprintln("miseblood: $reason")
     2
 }
 

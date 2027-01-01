@@ -39,7 +39,7 @@ class ToolInventory(unittest.TestCase):
             with self.subTest(field=field):
                 self.c.compare("tool", "node", field)
                 self.c.compare("tool", "node", field, "--json")
-        self.c.env["MISE_NODE_VERSION"] = "24.9.0   26.15.0"
+        self.c.env["MISEBLOOD_TOOL_NODE"] = "24.9.0   26.15.0"
         self.c.compare("tool", "node", "--json")
         self.c.compare("ls", "--current", "--json")
 
@@ -126,7 +126,7 @@ class ToolInventory(unittest.TestCase):
         sub = self.c.project / "sub"
         sub.mkdir()
         (sub / "mise.toml").write_text('[tools]\nnode="26"\n')
-        self.c.env["MISE_NODE_VERSION"] = "24.15.1"
+        self.c.env["MISEBLOOD_TOOL_NODE"] = "24.15.1"
         for scope in ("--global", "--no-global", "--project", "--current"):
             with self.subTest(scope=scope):
                 self.c.compare("-C", "sub", "ls", scope, "--json")

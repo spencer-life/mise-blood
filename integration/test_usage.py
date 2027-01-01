@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from bench.workloads import paired_env
+
 ROOT = Path(__file__).resolve().parents[1]
 SHOW = """import json, os, sys
 values = {k: v for k, v in os.environ.items() if k.startswith("usage_")}
@@ -27,9 +29,7 @@ class UsageCompatibility(unittest.TestCase):
         if not rust:
             raise FileNotFoundError("Set MISE_ORIGINAL_BIN to the Rust mise executable")
         cls.rust = Path(rust).resolve()
-        cls.blood = Path(
-            os.getenv("MISE_BLOOD_BIN", ROOT / "build/mise-blood")
-        ).resolve()
+        cls.blood = Path(os.getenv("MISEBLOOD_BIN", ROOT / "build/miseblood")).resolve()
         if cls.rust.samefile(cls.blood):
             raise ValueError("The Rust and Blood binaries must be different")
 
@@ -83,7 +83,7 @@ class UsageCompatibility(unittest.TestCase):
         return subprocess.run(
             [binary, *command],
             cwd=self.project,
-            env=self.env,
+            env=paired_env(self.env),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,

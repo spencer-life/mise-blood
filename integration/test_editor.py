@@ -9,6 +9,8 @@ import tomllib
 import unittest
 from pathlib import Path
 
+from bench.workloads import paired_env
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = """# project
 [tools]
@@ -29,9 +31,7 @@ class EditorCompatibility(unittest.TestCase):
         if not rust:
             raise FileNotFoundError("Set MISE_ORIGINAL_BIN to the Rust mise executable")
         cls.rust = Path(rust).resolve()
-        cls.blood = Path(
-            os.getenv("MISE_BLOOD_BIN", ROOT / "build/mise-blood")
-        ).resolve()
+        cls.blood = Path(os.getenv("MISEBLOOD_BIN", ROOT / "build/miseblood")).resolve()
         if cls.rust.samefile(cls.blood):
             raise ValueError("The Rust and Blood binaries must be different")
 
@@ -71,7 +71,7 @@ class EditorCompatibility(unittest.TestCase):
         proc = subprocess.run(
             [binary, *args],
             cwd=cwd or self.project,
-            env=self.env,
+            env=paired_env(self.env),
             input=stdin,
             capture_output=True,
             text=True,
@@ -227,7 +227,10 @@ class EditorCompatibility(unittest.TestCase):
             proc = self.invoke(self.blood, "use", *args, status=2)
             self.assertNotIn("private-value", proc.stderr)
         args = ("use", "node@26")
-        for key in ("MISE_NODE_VERSION", "MISE_DISABLE_TOOLS", "MISE_INSTALLS_DIR"):
+        self.env["MISE_NODE_VERSION"] = "24.0.0"
+        self.invoke(self.blood, "use", "-n", "node@26")
+        self.env.pop("MISE_NODE_VERSION")
+        for key in ("MISEBLOOD_TOOL_NODE", "MISE_DISABLE_TOOLS", "MISE_INSTALLS_DIR"):
             self.env[key] = "node"
             self.invoke(self.blood, *args, status=2)
             self.env.pop(key)

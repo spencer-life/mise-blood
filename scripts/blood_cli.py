@@ -20,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT / ".repo-state"
 NATIVE = ROOT / "native"
-EXE = ROOT / "build/mise-blood"
+EXE = ROOT / "build/miseblood"
 VERSION = "0.0.29"
 ARCHIVE = f"blood-{VERSION}-linux-x86_64.tar.gz"
 URL = f"https://github.com/anomalyco/blood/releases/download/v{VERSION}/{ARCHIVE}"
@@ -126,12 +126,12 @@ def package(exe: Path, compiler_dir: Path, destination: Path) -> Path:
     line = subprocess.check_output(
         [exe, "--version"], text=True, env={"PATH": "/usr/bin:/bin"}
     )
-    match = re.fullmatch(r"mise-blood (\d+\.\d+\.\d+) \([^\n]+\)\n", line)
+    match = re.fullmatch(r"miseblood (\d+\.\d+\.\d+) \([^\n]+\)\n", line)
     if not match:
-        raise ValueError("Unexpected mise-blood release label")
-    name = f"mise-blood-{match[1]}-linux-x86_64"
+        raise ValueError("Unexpected miseblood release label")
+    name = f"miseblood-{match[1]}-linux-x86_64"
     files = {
-        "mise-blood": exe,
+        "miseblood": exe,
         "README.md": ROOT / "docs/binary.md",
         "example/mise.toml": ROOT / "examples/hello/mise.toml",
         "LICENSE": ROOT / "LICENSE",
@@ -154,7 +154,7 @@ def package(exe: Path, compiler_dir: Path, destination: Path) -> Path:
                 with source.open("rb") as stream:
                     item = tarfile.TarInfo(f"{name}/{relative}")
                     item.size = os.fstat(stream.fileno()).st_size
-                    item.mode = 0o755 if relative == "mise-blood" else 0o644
+                    item.mode = 0o755 if relative == "miseblood" else 0o644
                     out.addfile(item, stream)
         with staged.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -204,7 +204,7 @@ def run(args: argparse.Namespace, binary: Path, env: dict[str, str]) -> None:
         before = shutil.which("mise")
         if not before:
             raise SystemExit("Rust mise is required for compatibility tests")
-        env["MISE_BLOOD_BIN"] = str(EXE)
+        env["MISEBLOOD_BIN"] = str(EXE)
         env["MISE_ORIGINAL_BIN"] = before
         for command in [
             ["-m", "unittest", "discover", "-s", "integration", "-v"],

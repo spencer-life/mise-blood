@@ -24,19 +24,19 @@ priv fn shell_scalar(shell: str, key: str) -> str {
 }
 
 priv const FRAME_CHECK: str = r#"    if builtin typeset -p -- @KEY@ >/dev/null 2>&1 && ! @SCALAR@; then
-        builtin printf '%s\n' 'mise-blood: protected shell variable @KEY@' >&2
+        builtin printf '%s\n' 'miseblood: protected shell variable @KEY@' >&2
         return 1
     fi
 "#
 
-priv const FRAME_START: str = r#"    if builtin typeset -f __mise_blood_restore >/dev/null 2>&1; then
-        builtin printf '%s\n' 'mise-blood: restore function already exists' >&2
+priv const FRAME_START: str = r#"    if builtin typeset -f __miseblood_restore >/dev/null 2>&1; then
+        builtin printf '%s\n' 'miseblood: restore function already exists' >&2
         return 1
     fi
     local __mb_key
     for __mb_key in __MBL_FRAME __MBL_SET __MBL_SAVED __MBL_LAST __MBL_PATHS __MBL_DIRECTORY __MBL_SNAPSHOT __MBL_PRIOR_PATH __MBL_CURRENT_PATH; do
         if builtin typeset -p -- "$__mb_key" >/dev/null 2>&1; then
-            builtin printf '%s\n' 'mise-blood: private shell state already exists' >&2
+            builtin printf '%s\n' 'miseblood: private shell state already exists' >&2
             return 1
         fi
     done
@@ -91,7 +91,7 @@ priv const FRAME_UNDO: str = r#"        if @MATCH@; then
 "#
 
 priv const FRAME_FINISH: str = r#"        builtin unset -v __MBL_FRAME __MBL_SET __MBL_SAVED __MBL_LAST __MBL_PATHS __MBL_DIRECTORY __MBL_SNAPSHOT __MBL_PRIOR_PATH __MBL_CURRENT_PATH
-        builtin unset -f __mise_blood_restore
+        builtin unset -f __miseblood_restore
         if [[ "${1-}" == reload ]]; then
             local __mb_fresh
             shift
@@ -100,38 +100,38 @@ priv const FRAME_FINISH: str = r#"        builtin unset -v __MBL_FRAME __MBL_SET
         fi
     }
 }
-if [[ -n "${BASH_VERSION-}" ]]; then builtin export -nf __mise_blood_apply; fi
-if \__mise_blood_apply; then
-    builtin unset -f __mise_blood_apply
+if [[ -n "${BASH_VERSION-}" ]]; then builtin export -nf __miseblood_apply; fi
+if \__miseblood_apply; then
+    builtin unset -f __miseblood_apply
 else
-    builtin unset -f __mise_blood_apply
+    builtin unset -f __miseblood_apply
     builtin false
 fi
 fi
 "#
 
 priv fn frame_script(shell: str, executable: str, delta: ShellDelta) -> str {
-    let code = "if ! { ${shell_guard(shell)}; }; then\n    builtin printf '%s\\n' 'mise-blood: wrong or unsupported shell' >&2; builtin false\n"
-    code.push(r#"elif [[ -n "${__MISE_BLOOD_SHIMS_BEFORE+x}${__MISE_BLOOD_SHIMS_AFTER+x}" ]]; then
-    builtin printf '%s\n' 'mise-blood: deactivate static shims before applying a hook' >&2
+    let code = "if ! { ${shell_guard(shell)}; }; then\n    builtin printf '%s\\n' 'miseblood: wrong or unsupported shell' >&2; builtin false\n"
+    code.push(r#"elif [[ -n "${__MISEBLOOD_SHIMS_BEFORE+x}${__MISEBLOOD_SHIMS_AFTER+x}" ]]; then
+    builtin printf '%s\n' 'miseblood: deactivate static shims before applying a hook' >&2
     builtin false
-elif [[ "${__MBL_FRAME-}" == 'v1-@SHELL@' ]] && builtin typeset -f __mise_blood_restore >/dev/null 2>&1; then
-    \__mise_blood_restore reload @EXE@ hook-env -s @SHELL@
+elif [[ "${__MBL_FRAME-}" == 'v1-@SHELL@' ]] && builtin typeset -f __miseblood_restore >/dev/null 2>&1; then
+    \__miseblood_restore reload @EXE@ hook-env -s @SHELL@
 "#.replace("@SHELL@", shell).replace("@EXE@", executable))
     if delta.keys.is_empty() && delta.paths.is_empty() {
         code.push("fi\n")
         return code
     }
-    code.push(r#"elif builtin typeset -f __mise_blood_apply >/dev/null 2>&1; then
-    builtin printf '%s\n' 'mise-blood: private apply function already exists' >&2; builtin false
+    code.push(r#"elif builtin typeset -f __miseblood_apply >/dev/null 2>&1; then
+    builtin printf '%s\n' 'miseblood: private apply function already exists' >&2; builtin false
 else
-function __mise_blood_apply {
+function __miseblood_apply {
 "#)
     code.push("    ${shell_local(shell)}\n")
     code.push(FRAME_START)
     if !delta.paths.is_empty() {
         code.push(r#"    if ! @SCALAR@; then
-        builtin printf '%s\n' 'mise-blood: protected PATH' >&2
+        builtin printf '%s\n' 'miseblood: protected PATH' >&2
         return 1
     fi
 "#.replace("@SCALAR@", shell_scalar(shell, "PATH")))
@@ -147,7 +147,7 @@ function __mise_blood_apply {
     // builtin test sees it. It never goes to a child environment or argv.
     let state = std.os.shell_quote(std.json.encode(delta))
     code.push("    builtin typeset -g __MBL_SNAPSHOT=$state\n")
-    let unchanged = "    function __mise_blood_restore {\n        ${shell_local(shell)}\n"
+    let unchanged = "    function __miseblood_restore {\n        ${shell_local(shell)}\n"
     unchanged.push(r#"        if [[ "${1-}" == unchanged ]]; then
 "#)
     let refresh = r#"        if [[ "${1-}" == refresh ]]; then

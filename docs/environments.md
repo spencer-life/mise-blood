@@ -380,7 +380,7 @@ and `python3 scripts/mise_project.py tasks ls` to inspect the isolated graph.
 Run `python3 scripts/mise_project.py run setup`, `run ci`, or `run security` through
 the same wrapper. After building the native CLI, put `--blood` first to select it.
 For example, `python3 scripts/mise_project.py --blood run format:check` runs
-that task with `build/mise-blood`. The wrapper never aliases `mise` or retries
+that task with `build/miseblood`. The wrapper never aliases `mise` or retries
 with another runner. It sets process-scoped config/trust and ignored `.repo-state`
 data/cache/state paths, excludes machine-global tools and file tasks, and preserves
 inherited proxy and credential handling. It drops inherited `MISE_CONFIG_FILE`,

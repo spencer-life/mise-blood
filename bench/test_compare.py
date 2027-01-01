@@ -49,6 +49,44 @@ class ComparisonTests(unittest.TestCase):
                 other = next(c for c in CASES if c.label == case.name)
                 self.assertEqual((case.fixture, case.args), (other.fixture, other.args))
 
+    def test_each_launch_mirrors_the_current_fixture_for_both_clients(self):
+        fixture = Fixture(self.root / "python", "direct")
+        keys = (
+            "CONFIG_DIR DATA_DIR CACHE_DIR STATE_DIR SHIMS_DIR INSTALLS_DIR "
+            "SYSTEM_CONFIG_DIR SYSTEM_DATA_DIR SYSTEM_PLUGINS_DIRS "
+            "TRUSTED_CONFIG_PATHS CEILING_PATHS"
+        ).split()
+        probe = (
+            "import json, os, sys\n"
+            "print(json.dumps([[os.getenv(prefix + key) for prefix in "
+            "('MISE_', 'MISEBLOOD_')] for key in sys.argv[1:]]))"
+        )
+
+        def check():
+            original = fixture.env.copy()
+            out, err, _ = compare.run(sys.executable, ("-c", probe, *keys), fixture)
+            self.assertEqual(err, "")
+            expected = original.copy()
+            expected.setdefault("MISE_SHIMS_DIR", str(fixture.root / "data/shims"))
+            values = [[expected.get(f"MISE_{key}")] * 2 for key in keys]
+            self.assertEqual(json.loads(out), values)
+            self.assertEqual(fixture.env, original)
+
+        check()
+        # The repository benchmark supplies its installs only after setup.
+        fixture.env.update(
+            MISE_INSTALLS_DIR=str(self.root / "tools"),
+            MISE_SHIMS_DIR=str(self.root / "shims"),
+            MISE_TRUSTED_CONFIG_PATHS="",
+        )
+        check()
+        del fixture.env["MISE_INSTALLS_DIR"]
+        fixture.env["MISEBLOOD_INSTALLS_DIR"] = str(self.root / "stale")
+        check()
+        fixture.env["MISEBLOOD_USE_MISE_DIRS"] = "1"
+        with self.assertRaisesRegex(ValueError, "explicit fixture"):
+            compare.run(sys.executable, ("--version",), fixture)
+
     def test_every_edit_starts_from_scratch_and_has_an_untimed_readback(self):
         fixtures = {"empty": Fixture(self.root / "empty", "empty")}
         roots = []
@@ -171,7 +209,7 @@ class ComparisonTests(unittest.TestCase):
                 fixture.env["MISE_TRUSTED_CONFIG_PATHS"], str(fixture.project)
             )
             self.assertEqual(fixture.env["MISE_OFFLINE"], "1")
-            self.assertNotIn("MISE_BLOOD_FALLBACK", fixture.env)
+            self.assertNotIn("MISEBLOOD_FALLBACK", fixture.env)
             self.assertTrue((fixture.project / "mise.lock").is_file())
             for key in ("HOME", "MISE_STATE_DIR", "MISE_CACHE_DIR"):
                 path = Path(fixture.env[key])
@@ -226,7 +264,7 @@ class ComparisonTests(unittest.TestCase):
             (history / "test.json").write_text("{}")
             return "hello\n", "", reading(1)
 
-        for subdir in ("mise-blood", ""):
+        for subdir in ("miseblood", ""):
             for case in [case for case in CASES if case.name == "hello"]:
                 with (
                     self.subTest(case=case.label, subdir=subdir),

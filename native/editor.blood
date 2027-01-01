@@ -268,19 +268,24 @@ priv fn edited(text: str, r: Request) -> str fails { Issue } {
 priv fn global_target(cwd: str, path: str) -> bool needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     if std.sys.Env.var_non_empty("HOME") is .Some(home) {
         if cwd == std.path.resolve(home)? { return true }
-        let user_dir = std.path.resolve("$home/.config/mise")?
-        if std.path.is_under_in(.Posix, path, user_dir) { return true }
+        for app in ["mise", "miseblood"] {
+            if std.path.is_under_in(.Posix, path, std.path.resolve("$home/.config/$app")?) { return true }
+        }
     }
     if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(xdg) {
-        if std.path.is_under_in(.Posix, path, std.path.resolve("$xdg/mise")?) { return true }
+        for app in ["mise", "miseblood"] {
+            if std.path.is_under_in(.Posix, path, std.path.resolve("$xdg/$app")?) { return true }
+        }
     }
-    if std.path.is_under_in(.Posix, path, "/etc/mise") { return true }
-    for name in ["MISE_CONFIG_DIR", "MISE_SYSTEM_CONFIG_DIR", "MISE_SYSTEM_DIR"] {
+    if std.path.is_under_in(.Posix, path, "/etc/mise") || std.path.is_under_in(.Posix, path, "/etc/miseblood") { return true }
+    for name in ["MISE_CONFIG_DIR", "MISE_SYSTEM_CONFIG_DIR", "MISE_SYSTEM_DIR",
+        "MISEBLOOD_CONFIG_DIR", "MISEBLOOD_SYSTEM_CONFIG_DIR", "MISEBLOOD_SYSTEM_DIR"] {
         if std.sys.Env.var_non_empty(name) is .Some(dir) {
             if std.path.is_under_in(.Posix, path, std.path.resolve(dir)?) { return true }
         }
     }
-    for name in ["MISE_GLOBAL_CONFIG_FILE", "MISE_SYSTEM_CONFIG_FILE", "MISE_OVERRIDE_CONFIG_FILE"] {
+    for name in ["MISE_GLOBAL_CONFIG_FILE", "MISE_SYSTEM_CONFIG_FILE", "MISE_OVERRIDE_CONFIG_FILE",
+        "MISEBLOOD_GLOBAL_CONFIG_FILE", "MISEBLOOD_SYSTEM_CONFIG_FILE", "MISEBLOOD_CONFIG_FILE"] {
         if std.sys.Env.var_non_empty(name) is .Some(file) {
             if path == std.path.resolve(file)? { return true }
         }
@@ -296,7 +301,7 @@ priv fn authorize(cwd: str, trusted: Vec<str>) needs { std.sys.Env, std.sys.Fs }
             return
         }
     }
-    fail Issue { message: "untrusted local configuration. Review the project and set MISE_TRUSTED_CONFIG_PATHS before editing" }
+    fail Issue { message: "untrusted local configuration. Review the project and set MISEBLOOD_TRUSTED_CONFIG_PATHS before editing" }
 }
 
 priv fn snapshot(path: str, writing: bool) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { Issue, std.sys.IoError } {
@@ -411,7 +416,7 @@ pub fn run_with_plan(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Sele
     execute(cwd, args, trusted, mut plan) catch {
         Issue { message, status } => {
             plan.pending.clear()
-            std.sys.Stdio.write_err_bytes("mise-blood: $message\n")?
+            std.sys.Stdio.write_err_bytes("miseblood: $message\n")?
             return status
         }
         std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }

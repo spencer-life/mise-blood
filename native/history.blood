@@ -4,7 +4,7 @@ priv const HISTORY_BYTES: u64 = 4 * 1024 * 1024
 
 priv fn history_dir(root: str, native: bool, create: bool) -> std.os.DirFd
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
-    let names: Vec<str> = if native { ["mise-blood", "task-history", record_id(root)] }
+    let names: Vec<str> = if native { ["miseblood", "task-history", record_id(root)] }
         else { ["task-history", record_id(root)] }
     state_dir(names, native, create)?
 }

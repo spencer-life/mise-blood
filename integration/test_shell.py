@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from bench.workloads import paired_env
+
 ROOT = Path(__file__).resolve().parents[1]
 SHELLS = {"bash": ["/bin/bash", "--noprofile", "--norc"], "zsh": ["/bin/zsh", "-df"]}
 
@@ -19,9 +21,7 @@ class ShellFixture(unittest.TestCase):
         if not rust:
             raise FileNotFoundError("Set MISE_ORIGINAL_BIN to the Rust mise executable")
         cls.rust = Path(rust).resolve()
-        cls.blood = Path(
-            os.getenv("MISE_BLOOD_BIN", ROOT / "build/mise-blood")
-        ).resolve()
+        cls.blood = Path(os.getenv("MISEBLOOD_BIN", ROOT / "build/miseblood")).resolve()
         if cls.rust.samefile(cls.blood):
             raise ValueError("The Rust and Blood binaries must be different")
 
@@ -72,7 +72,7 @@ class ShellFixture(unittest.TestCase):
         result = subprocess.run(
             command,
             cwd=self.project,
-            env=env,
+            env=paired_env(env),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -294,8 +294,8 @@ _.path="bin"
                         [[ "${chpwd_functions[*]}" == _mise_hook ]]
                     fi
                     [[ -z "${__MBL_FRAME+x}${__MBL_ACTIVE+x}" ]]
-                    if typeset -f __mise_blood_hook >/dev/null; then exit 2; fi
-                    if typeset -f __mise_blood_restore >/dev/null; then exit 3; fi
+                    if typeset -f __miseblood_hook >/dev/null; then exit 2; fi
+                    if typeset -f __miseblood_restore >/dev/null; then exit 3; fi
                     [[ "$MISE_SHELL" == rust-shell && "$__MISE_DIFF" == rust-diff ]]
                     [[ "$__MISE_SESSION" == rust-session ]]
                     mise
@@ -356,7 +356,7 @@ exit 0
                     [*SHELLS[shell], "-i"],
                     input=code,
                     cwd=first,
-                    env=env,
+                    env=paired_env(env),
                     text=True,
                     capture_output=True,
                     check=False,
@@ -364,7 +364,7 @@ exit 0
                     timeout=10,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertNotIn("mise-blood:", result.stderr)
+                self.assertNotIn("miseblood:", result.stderr)
                 self.assertEqual(
                     result.stdout.splitlines(),
                     [
@@ -397,26 +397,26 @@ exit 0
                     if [[ "$2" == bash ]]; then shopt -s nocasematch; fi
                     prior="$PATH"
                     eval "$("$1" activate "$2")"
-                    __mise_blood_hook
+                    __miseblood_hook
                     [[ "$LABEL" == same && -z "${GONE+x}" ]]
                     [[ "$EXTRA" == first-project ]]
-                    pattern='^(__MBL_|BASH_FUNC___mise_blood_)'
+                    pattern='^(__MBL_|BASH_FUNC___miseblood_)'
                     if /usr/bin/env | /usr/bin/grep -qE "$pattern"; then
                         exit 9
                     fi
                     INPUT=second
-                    __mise_blood_hook
+                    __miseblood_hook
                     [[ "$EXTRA" == second-project ]]
                     printf '[env]\nLABEL="SAME"\n_.path="other"\n' > mise.toml
-                    __mise_blood_hook
+                    __miseblood_hook
                     builtin test "$LABEL" = SAME
                     [[ -z "${EXTRA+x}" && "$GONE" == saved ]]
                     [[ "$PATH" == "$PWD/other:$prior" ]]
                     LABEL=manual
                     PATH="/new:$PATH"
-                    __mise_blood_hook
+                    __miseblood_hook
                     builtin test "$LABEL" = SAME
-                    __mise_blood_hook
+                    __miseblood_hook
                     eval "$("$1" deactivate)"
                     [[ "$LABEL" == manual && "$PATH" == "/new:$prior" ]]
                     [[ -z "${__MBL_SNAPSHOT+x}${__MBL_PRIOR_PATH+x}" ]]
@@ -438,10 +438,10 @@ exit 0
                     self.env | {"SHELL": SHELLS[shell][0], "LABEL": "prior"},
                     r"""
                     eval "$("$1" activate "$2")"
-                    __mise_blood_hook
+                    __miseblood_hook
                     [[ "$LABEL" == configured ]]
                     printf '[invalid]\nbad = [\n' > mise.toml
-                    __mise_blood_hook
+                    __miseblood_hook
                     [[ "$LABEL" == prior && -z "${__MBL_FRAME+x}${__MBL_SNAPSHOT+x}" ]]
                     eval "$("$1" deactivate)"
                     printf done
@@ -495,7 +495,7 @@ exit 0
                     cd "$3"
                     eval "$("$1" hook-env)"
                     [[ "$CHILD" == before-project-child ]]
-                    private='^(__MBL_|BASH_FUNC___mise_blood_)'
+                    private='^(__MBL_|BASH_FUNC___miseblood_)'
                     if /usr/bin/env | /usr/bin/grep -qE "$private"; then
                         exit 5
                     fi
@@ -517,7 +517,7 @@ line ☂ @KEY@ @SHELL@"""
         tools.mkdir()
         binary = self.root / """host's binary $(touch crossed) [*]"""
         shutil.copy(self.blood, binary)
-        fake = tools / "mise-blood"
+        fake = tools / "miseblood"
         fake.write_text("#!/bin/sh\ntouch shadowed\n")
         fake.chmod(0o755)
         install = Path(self.env["MISE_DATA_DIR"]) / "installs/node/24.9.0/bin"
@@ -535,7 +535,7 @@ line ☂ @KEY@ @SHELL@"""
                     self.env | {"EXPECTED": value},
                     r"""
                     eval "$("$1" activate "$2")"
-                    __mise_blood_hook
+                    __miseblood_hook
                     builtin test "$LABEL" = "$EXPECTED"
                     command -v node
                     printf '%s\n' "$PATH"
@@ -614,12 +614,12 @@ line ☂ @KEY@ @SHELL@"""
             with self.subTest(shell=shell):
                 result = self.session(
                     shell,
-                    self.env | {"MISE_BLOOD_FALLBACK": str(fallback)},
+                    self.env | {"MISEBLOOD_FALLBACK": str(fallback)},
                     r"""
                     eval "$("$1" activate "$2")"
                     [[ "$LABEL" == trusted ]]
                     cd "$3"
-                    if [[ "$2" == bash ]]; then __mise_blood_hook; fi
+                    if [[ "$2" == bash ]]; then __miseblood_hook; fi
                     [[ -z "${LABEL+x}" ]]
                     printf '%s' "$PATH"
                     eval "$("$1" deactivate)"
@@ -710,7 +710,7 @@ line ☂ @KEY@ @SHELL@"""
                     self.env,
                     r"""
                     eval "$("$1" -E qa activate "$2")"
-                    __mise_blood_hook
+                    __miseblood_hook
                     [[ "$LABEL" == qa ]]
                     eval "$("$1" deactivate)"
                     eval "$("$1" hook-env -s "$2")"

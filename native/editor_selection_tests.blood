@@ -2,9 +2,9 @@ namespace mbl.editor
 
 priv fn local_layout(root: str) needs { std.sys.Env.TestControl, std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Env.Test.set("HOME", "$root/home")
-    std.sys.Env.Test.set("MISE_DATA_DIR", "$root/data")
-    std.sys.Env.Test.set("MISE_STATE_DIR", "$root/state")
-    std.sys.Env.Test.set("MISE_CACHE_DIR", "$root/cache")
+    std.sys.Env.Test.set("MISEBLOOD_DATA_DIR", "$root/data")
+    std.sys.Env.Test.set("MISEBLOOD_STATE_DIR", "$root/state")
+    std.sys.Env.Test.set("MISEBLOOD_CACHE_DIR", "$root/cache")
     for sub in ["home", "project", "data/installs", "state", "cache"] {
         std.sys.Fs.make_dir_all("$root/$sub")?
     }
@@ -140,7 +140,7 @@ test "lockfiles, hooks, aliases, options and overrides prevent tool edits" {
         assert run(cwd, args, [cwd.clone()])? == 2
         assert run(cwd, ["unuse", "--no-prune", "node"], [cwd.clone()])? == 2
         std.sys.Fs.remove("$cwd/mise.lock")?
-        for name in ["MISE_LOCKFILE", "MISE_LOCKED", "MISE_LOCKFILE_MODE", "MISE_NODE_VERSION", "MISE_DISABLE_TOOLS"] {
+        for name in ["MISE_LOCKFILE", "MISE_LOCKED", "MISE_LOCKFILE_MODE", "MISEBLOOD_TOOL_NODE", "MISE_DISABLE_TOOLS"] {
             std.sys.Env.Test.set(name, "1")
             assert run(cwd, args, [cwd.clone()])? == 2
             std.sys.Env.Test.set(name, "")

@@ -19,6 +19,7 @@ priv struct Project {
     other_grants: Vec<Grant> = [],
     unfiltered: Vec<Layer> = [],
     config_dir: str,
+    global_dirs: Vec<str> = [],
 }
 
 // Task selection filters definitions, not the precedence of settings. Keep
@@ -58,7 +59,7 @@ priv fn authorized(p: Project, path: str) -> bool needs { std.sys.Fs, std.sys.En
 
 priv fn require_trust(p: Project, file: str) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
     if !authorized(p, file)? {
-        fail invalid("untrusted configuration $file. After reviewing the directory, use mise-blood trust DIR or set MISE_TRUSTED_CONFIG_PATHS")
+        fail invalid("untrusted configuration $file. After reviewing the directory, use miseblood trust DIR or set MISEBLOOD_TRUSTED_CONFIG_PATHS")
     }
 }
 
@@ -124,6 +125,7 @@ priv fn project_layers(mut p: Project, root: str, profiles: Vec<str>) needs { st
     for suffix in suffixes(profiles) {
         for base in [".config/mise", ".mise", "mise"] {
             let dir = std.path.join(root, base)
+            if p.global_dirs.contains(dir) { continue }
             fragments(mut p, "$dir/conf.d", root, false, suffix)?
             add_source(mut p, "$dir/config$suffix.toml", root, false, false)?
             if base == ".config/mise" {
@@ -151,10 +153,16 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env, std.os.Li
     if cli.no_config { return Project { cwd, config_dir: "" } }
     if flag_env("MISE_AUTO_ENV")? { fail invalid("automatic platform profiles require upstream mise") }
     let home = std.sys.Env.var_non_empty("HOME") ?? ""
-    let xdg = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config"
-    let config_dir = std.sys.Env.var_non_empty("MISE_CONFIG_DIR") ?? "$xdg/mise"
+    let config_dir = mbl.layout.config_dir()
     let config_dir_abs = std.path.resolve(config_dir)?
     let p = Project { cwd: cwd.clone(), config_dir: config_dir_abs.clone() }
+    let separate = !mbl.layout.shared()
+    if separate {
+        // Never load a global file again as a project under HOME/.config.
+        // This also covers invoking the CLI from inside a config directory.
+        let xdg = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config"
+        p.global_dirs = [config_dir_abs.clone(), "$xdg/mise", "$xdg/miseblood", "$home/.config/mise", "$home/.config/miseblood"]
+    }
     let global = cli.global_only || (cli.verb == "tasks" && (cli.rest.contains("--global") || cli.rest.contains("-g")))
     let local = cli.local_only || (cli.verb == "tasks" && (cli.rest.contains("--local") || cli.rest.contains("-l") || cli.rest.contains("--no-global")))
     if global && (local || cli.no_global_tasks) { fail invalid("select only one configuration scope") }
@@ -164,15 +172,15 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env, std.os.Li
         if name.contains("/") || name == ".." { fail invalid("invalid environment name") }
     }
     // Filtering task sources must never disable system or user restrictions.
-    let sys_dir = std.sys.Env.var_non_empty("MISE_SYSTEM_CONFIG_DIR") ??
-        std.sys.Env.var_non_empty("MISE_SYSTEM_DIR") ?? "/etc/mise"
+    let sys_dir = mbl.layout.value("MISE_SYSTEM_CONFIG_DIR") ??
+        mbl.layout.value("MISE_SYSTEM_DIR") ?? "/etc/${mbl.layout.namespace_dir()}"
     for path in ["$sys_dir/miserc.toml", "$config_dir_abs/miserc.toml"] {
         reject_rc(path)?
     }
-    let system = std.sys.Env.var_non_empty("MISE_SYSTEM_CONFIG_FILE")
-    let selected = std.sys.Env.var_non_empty("MISE_GLOBAL_CONFIG_FILE")
-    if selected.is_none() { selected = std.sys.Env.var_non_empty("MISE_CONFIG_FILE") }
-    let user_root = std.sys.Env.var_non_empty("MISE_GLOBAL_CONFIG_ROOT") ?? home.clone()
+    let system = mbl.layout.value("MISE_SYSTEM_CONFIG_FILE")
+    let selected = mbl.layout.value("MISE_GLOBAL_CONFIG_FILE")
+    if selected.is_none() { selected = mbl.layout.value("MISE_CONFIG_FILE") }
+    let user_root = mbl.layout.value("MISE_GLOBAL_CONFIG_ROOT") ?? home.clone()
     global_layers(mut p, sys_dir, sys_dir, system, profiles)?
     global_layers(mut p, config_dir_abs, user_root, selected, profiles)?
     let project_start = p.files.len()
@@ -182,15 +190,16 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env, std.os.Li
     }
     {
         let ceiling: Vec<str> = []
-        for path in (std.sys.Env.var("MISE_CEILING_PATHS") ?? "").split(":") {
+        for path in (std.sys.Env.var("MISEBLOOD_CEILING_PATHS") ?? std.sys.Env.var("MISE_CEILING_PATHS") ?? "").split(":") {
             if !path.is_empty() { ceiling.push(std.path.resolve(std.path.join(cwd, path))?) }
         }
         let dir = cwd.clone()
         while !ceiling.contains(dir) {
+            if separate && dir == home { break }
             for name in [".miserc.local.toml", ".miserc.toml", ".config/miserc.toml"] {
                 reject_rc(std.path.join(dir, name))?
             }
-            p.roots.push(dir.clone())
+            if !p.global_dirs.contains(dir) { p.roots.push(dir.clone()) }
             let parent = std.path.parent(dir) ?? ""
             if parent == dir || parent.is_empty() { break }
             dir = parent

@@ -77,9 +77,9 @@ class VersionFiles(unittest.TestCase):
         child.mkdir()
         (child / ".nvmrc").write_text("24.9.0\n")
         self.assertEqual(self.c.compare("-C", "sub", "current", "node"), "24.9.0\n")
-        self.c.env["MISE_NODE_VERSION"] = "26"
+        self.c.env["MISEBLOOD_TOOL_NODE"] = "26"
         self.assertEqual(self.c.compare("-C", "sub", "current", "node"), "26.18.1\n")
-        del self.c.env["MISE_NODE_VERSION"]
+        del self.c.env["MISEBLOOD_TOOL_NODE"]
         self.c.env["MISE_CEILING_PATHS"] = str(self.c.project)
         self.c.compare("-C", "sub", "config", "ls", "--json")
 

@@ -91,7 +91,7 @@ priv fn simple_project(doc: toml.Value, source: str) -> bool needs { std.sys.Env
             "env" => {
                 let .Table(env) = entry.value else { return false }
                 for item in env {
-                    if !simple_name(item.key, false) || item.key.starts_with("MISE_") { return false }
+                    if !simple_name(item.key, false) || item.key.starts_with("MISE_") || item.key.starts_with("MISEBLOOD_") { return false }
                     let .Str(value) = item.value else { return false }
                     if value.contains("{{") { return false }
                 }
@@ -116,8 +116,9 @@ priv fn simple_project(doc: toml.Value, source: str) -> bool needs { std.sys.Env
         if value != "0" && value != "false" { return false }
     }
     for key in ["MISE_LOCKFILE_MODE", "MISE_DISABLE_TOOLS", "MISE_DEFAULT_CONFIG_FILENAME",
-        "MISE_OVERRIDE_CONFIG_FILENAMES", "MISE_CONFIG_FILE", "MISE_ENV", "MISE_WRITE_TARGETS_TOOLS",
-        "MISE_INSTALLS_DIR", "MISE_GLOBAL_CONFIG_FILE", "MISE_SYSTEM_CONFIG_FILE", "MISE_GLOBAL_CONFIG_ROOT",
+        "MISE_OVERRIDE_CONFIG_FILENAMES", mbl.layout.key("MISE_CONFIG_FILE"), "MISE_ENV", "MISE_WRITE_TARGETS_TOOLS",
+        mbl.layout.key("MISE_INSTALLS_DIR"), mbl.layout.key("MISE_GLOBAL_CONFIG_FILE"),
+        mbl.layout.key("MISE_SYSTEM_CONFIG_FILE"), mbl.layout.key("MISE_GLOBAL_CONFIG_ROOT"),
         "MISE_DEFAULT_TOOL_VERSIONS_FILENAME", "MISE_OVERRIDE_TOOL_VERSIONS_FILENAMES",
         "MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS", "MISE_LEGACY_VERSION_FILE_ENABLE_TOOLS"] {
         if std.sys.Env.var_non_empty(key).is_some() { return false }
@@ -125,7 +126,7 @@ priv fn simple_project(doc: toml.Value, source: str) -> bool needs { std.sys.Env
     for (key, value) in std.sys.Env.vars() {
         if value.is_empty() { continue }
         if key.starts_with("MISE_LOCKFILE_") || key.starts_with("MISE_LOCKED_") { return false }
-        if key.starts_with("MISE_") && key.ends_with("_VERSION") && key.len() > 13 { return false }
+        if mbl.tools.override_tool(key).is_some() { return false }
     }
     true
 }

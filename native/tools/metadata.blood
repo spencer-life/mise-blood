@@ -107,7 +107,7 @@ priv fn inventory(r: Resolved, filtered: bool) -> Vec<InstalledTool> needs { std
 // silently reuse the same slot. The label describes the input archive,
 // not the integrity of an existing, potentially user-modified installation.
 priv fn verify_record(v: Version) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let path = "${v.install_path}/.mise-blood.toml"
+    let path = "${v.install_path}/.miseblood.toml"
     if absent(path) { return }
     let meta = read_toml(path)?
     let digest = meta.get_str("sha256") ?? ""
@@ -124,7 +124,7 @@ priv fn native_record(dirs: Roots, dir: str) -> Option<InstalledTool> needs { st
     let path = "${dirs.installs}/$dir"
     for version in std.sys.Fs.list(path) ?? [] {
         if !(version.kind is .Dir) || !asset_label(version.name) { continue }
-        let meta = read_toml("$path/${version.name}/.mise-blood.toml") ?? continue
+        let meta = read_toml("$path/${version.name}/.miseblood.toml") ?? continue
         if (meta.get_str("version") ?? "") != version.name || !valid_sha256(meta.get_str("sha256") ?? "") { continue }
         if recorded_toml(dir, meta) is .Some(owner) { return .Some(owner) }
     }

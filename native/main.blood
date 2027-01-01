@@ -45,9 +45,10 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
     if (args.get_cloned(0) ?? "") == "--complete-line" { return complete_line(args)? }
     let cli = options(args) catch { problem => return doctor_option_error(args, move problem)? }
     if cli.verb == "version" {
-        output("mise-blood 0.1.0 (mise 2026.12.19 compatibility target)\n")?
+        output("miseblood 0.1.0 (mise 2026.12.19 compatibility target)\n")?
         return 0
     }
+    if cli.verb == "dirs" { print_dirs(cli.rest)?; return 0 }
     if cli.verb == "doctor" || cli.verb == "dr" { return doctor(cli)? }
     if cli.verb == "help" {
         output(help_text(cli.help_topic))?
@@ -81,7 +82,7 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
     let p = discover(cli)?
     check_policy(p)?
     if cli.verbose && !cli.silent {
-        std.sys.Stdio.eprintln("mise-blood: loaded ${p.files.len()} configuration files")
+        std.sys.Stdio.eprintln("miseblood: loaded ${p.files.len()} configuration files")
     }
     if cli.verb == "settings" && !setting_edit {
         read_settings(p, cli)?
@@ -93,7 +94,7 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
         return 0
     }
     if editing {
-        if cli.global_only || !cli.profile.is_empty() || std.sys.Env.var_non_empty("MISE_CONFIG_FILE").is_some() ||
+        if cli.global_only || !cli.profile.is_empty() || mbl.layout.value("MISE_CONFIG_FILE").is_some() ||
             std.sys.Env.var_non_empty("MISE_OVERRIDE_CONFIG_FILENAMES").is_some() ||
             std.sys.Env.var_non_empty("MISE_DEFAULT_CONFIG_FILENAME").is_some() ||
             std.sys.Env.var_non_empty("MISE_WRITE_TARGETS_ENV").is_some() ||
@@ -168,12 +169,12 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.sys.ProcSys, ExecDir, mbl.tools.Publish, std.os.EpollSys, std.os.Libc } {
         let args = std.os.args()
         if (args.get_cloned(0) ?? "") == "--upstream" {
-            let fallback = std.sys.Env.var_non_empty("MISE_BLOOD_FALLBACK") ?? ""
+            let fallback = std.sys.Env.var_non_empty("MISEBLOOD_FALLBACK") ?? ""
             return upstream(args.slice(1, args.len()), fallback)
         }
         let patch = grant_filter() catch {
             Problem { message } => {
-                std.sys.Stdio.eprintln("mise-blood: ${std.text.escape_term_hazards(message)}")
+                std.sys.Stdio.eprintln("miseblood: ${std.text.escape_term_hazards(message)}")
                 return 1
             }
         }
@@ -181,12 +182,12 @@ pub fn main() -> u8 {
         provide { std.sys.Env.Overlay(move patch) } {
             dispatch(args, inherited) catch {
                 Problem { message } => {
-                    std.sys.Stdio.eprintln("mise-blood: ${std.text.escape_term_hazards(message)}")
+                    std.sys.Stdio.eprintln("miseblood: ${std.text.escape_term_hazards(message)}")
                     1
                 }
                 std.sys.IoError { kind: .BrokenPipe, .. } => 0
                 std.sys.IoError { path, kind } => {
-                    std.sys.Stdio.eprintln("mise-blood: ${std.text.escape_term_hazards(path)}: ${kind.message()}")
+                    std.sys.Stdio.eprintln("miseblood: ${std.text.escape_term_hazards(path)}: ${kind.message()}")
                     1
                 }
             }

@@ -238,7 +238,7 @@ priv fn reserved(verb: str) -> bool {
     match verb {
         "activate" | "audit" | "backends" | "b" | "backend" | "backend-list" | "bootstrap" | "bs" |
         "cache" | "completion" | "complete" | "completions" | "daemons" | "daemon" | "deactivate" |
-        "dep" | "deps" | "prepare" | "doctor" | "dr" | "dotfiles" | "dot" | "edit" | "en" | "fmt" |
+        "dep" | "deps" | "dirs" | "prepare" | "doctor" | "dr" | "dotfiles" | "dot" | "edit" | "en" | "fmt" |
         "generate" | "gen" | "g" | "implode" | "install" | "i" | "install-into" | "installs" |
         "latest" | "link" | "ln" | "lock" | "ls-remote" | "list-all" | "list-remote" | "lsp" |
         "mcp" | "nix" | "oci" | "outdated" | "packages" | "pkg" | "packslip" | "patrons" |

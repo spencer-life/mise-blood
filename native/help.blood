@@ -1,9 +1,9 @@
 namespace mbl
 
 priv const HELP: str = """
-mise-blood — manage tools, environments and tasks
+miseblood — manage tools, environments and tasks
 
-Usage: mise-blood [OPTIONS] COMMAND [ARGUMENTS]
+Usage: miseblood [OPTIONS] COMMAND [ARGUMENTS]
 
 Tools
   search, registry, backends      Find tools and supported backend names
@@ -22,6 +22,7 @@ Projects and shells
   activate, hook-env, deactivate  Refresh a Bash or Zsh environment
   shell, sh                      Select installed tools for this session
   completion                      Print Bash or Zsh completion code
+  dirs                            Show configuration and storage directories
   doctor                          Diagnose shell, trust and tool problems
 
 Tasks
@@ -36,7 +37,7 @@ Options
   -V, --version Print the version
   -h, --help    Show help
 
-Try 'mise-blood help install', 'mise-blood env --help' or 'mise-blood run -h'.
+Try 'miseblood help install', 'miseblood env --help' or 'miseblood run -h'.
 """
 
 priv fn help_text(topic: str) -> str {
@@ -59,7 +60,7 @@ arguments such as --help. Use 'run TASK --help' for a task's own usage.
   --global, --no-global   Select global or local task definitions
   -t, --tool TOOL@VERSION Override a tool for this run
 
-Example: mise-blood run -j 4 --timings lint ::: test
+Example: miseblood run -j 4 --timings lint ::: test
 """
         "tasks" | "task" => """
 tasks [ls] [--json | --name-only | --extended]
@@ -83,14 +84,14 @@ Other supported tools require a trusted Linux x64 lock entry with SHA-256.
   --dry-run-code    Exit 1 when an installation is missing
 
 Examples:
-  mise-blood install node@26
-  mise-blood install --locked
-  mise-blood --offline install --locked --archive FILE node
+  miseblood install node@26
+  miseblood install --locked
+  miseblood --offline install --locked --archive FILE node
 """
         "link" | "ln" => """
 link TOOL@VERSION PATH
-Register a trusted directory in an unused local slot. Set MISE_DATA_DIR
-and MISE_CACHE_DIR explicitly. Existing installations are never replaced.
+Register a trusted directory in an unused local slot. Set MISEBLOOD_DATA_DIR
+and MISEBLOOD_CACHE_DIR explicitly. Existing installations are never replaced.
 """
         "use" => """
 use [OPTIONS] TOOL[@VERSION] ...
@@ -102,7 +103,7 @@ can be installed. Bare names prefer the newest installed version.
   -n, --dry-run  Preview without installing or editing
   --offline      Use only installations already on disk
 
-Example: mise-blood use --pin node@26
+Example: miseblood use --pin node@26
 """
         "unuse" => """
 unuse --no-prune TOOL ...
@@ -136,7 +137,7 @@ Search bundled tool names. Registry coverage exceeds installer coverage.
         "latest" => """
 latest TOOL[@PREFIX] [--installed] [--before DATE]
 Find a release or restrict the search to local installations with -i.
-Example: mise-blood latest -i node
+Example: miseblood latest -i node
 """
         "ls-remote" | "list-remote" | "list-all" => """
 ls-remote TOOL[@PREFIX] [--json] [--prerelease] [--before DATE]
@@ -159,13 +160,13 @@ descendants and future changes. The default directory is the current one.
   trust --show [DIRECTORY]   Inspect effective approval
   untrust [DIRECTORY]        Remove an exact saved approval
 
-A trusted parent still applies. MISE_TRUSTED_CONFIG_PATHS replaces all saved
+A trusted parent still applies. MISEBLOOD_TRUSTED_CONFIG_PATHS replaces all saved
 approvals for the current process. Rust mise trust records remain separate.
 """
         "env" | "e" => """
 env [--json | --dotenv | --paths | --shell bash|sh|zsh]
 Print project environment changes. Output can contain sensitive values.
-Example: mise-blood -E test env --json
+Example: miseblood -E test env --json
 """
         "exec" | "x" => """
 exec [TOOL@VERSION ...] -- COMMAND [ARGS ...]
@@ -173,18 +174,19 @@ Replace the CLI with a program in the project environment. Arguments after
 -- are passed directly to the program. Use installed tools.
 
 Examples:
-  mise-blood exec -- python -V
-  mise-blood exec node@26 -- node --version
+  miseblood exec -- python -V
+  miseblood exec node@26 -- node --version
 """
         "shell" | "sh" => """
 shell TOOL@VERSION [TOOL@VERSION ...]
 shell --unset TOOL [TOOL ...]
 shell --unset --all
 
-In an activated Bash or Zsh session, run 'mise-blood shell node@24' to
-select an installed version until deactivation. Use 'mise-blood sh -u node'
-to follow project configuration again. --unset --all also clears manually
-exported tool selectors. This command never installs tools or edits files.
+In an activated Bash or Zsh session, run 'miseblood shell node@24' to
+select an installed version until deactivation. Use 'miseblood sh -u node'
+to follow project configuration again. --unset --all clears Blood selectors
+such as MISEBLOOD_TOOL_NODE and leaves MISE_NODE_VERSION untouched.
+This command never installs tools or edits files.
 """
         "activate" => """
 activate bash|zsh [--shims]
@@ -195,7 +197,7 @@ it. --shims adds an existing shims directory without a prompt hook.
         "hook-env" => "hook-env --shell bash|zsh\nPrint one environment refresh for the active shell.\n"
         "completion" | "completions" => """
 completion bash|zsh [--no-config]
-Print completion code for mise-blood. --no-config disables task discovery.
+Print completion code for miseblood. --no-config disables task discovery.
 Initialize Zsh completion with compinit before loading the Zsh version.
 """
         "settings" => """
@@ -206,7 +208,7 @@ local declarations. Writes require --local and a trusted project.
   settings set --local KEY VALUE
   settings unset --local KEY
 
-Example: mise-blood settings set --local jobs 4
+Example: miseblood settings set --local jobs 4
 """
         "config" | "cfg" | "toml" => """
 config ls [--json]
@@ -216,17 +218,18 @@ List configuration sources. The following commands target the local mise.toml.
   config set KEY VALUE
   config unset KEY
 
-Example: mise-blood config set env.MODE development
+Example: miseblood config set env.MODE development
 """
         "vars" => "vars [NAME ...] [--json | --json-extended]\nShow variables or values and sources.\n"
         "set" => "set NAME=VALUE ...\nWrite environment entries in the local mise.toml.\n"
         "unset" => "unset NAME ...\nRemove environment entries from the local mise.toml.\n"
         "fmt" => "fmt [--check | --stdin]\nFormat local TOML. --check tests formatting without writing.\n"
+        "dirs" => "dirs [--json]\nShow storage roots without reading project configuration or creating files.\n"
         "doctor" | "dr" => "doctor [--json]\nCheck the shell, configuration and installed tools without running them.\n"
         "version" => "version\nPrint the Blood CLI version and Rust compatibility target.\n"
         _ => return HELP
     }
-    "Usage: mise-blood $body"
+    "Usage: miseblood $body"
 }
 
 test "all native commands have help, including aliases" {

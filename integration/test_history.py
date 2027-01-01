@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
-from bench.workloads import Fixture
+from bench.workloads import Fixture, paired_env
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -26,7 +26,7 @@ class TaskHistory(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.blood = Path(
-            os.environ.get("MISE_BLOOD_BIN", ROOT / "build/mise-blood")
+            os.environ.get("MISEBLOOD_BIN", ROOT / "build/miseblood")
         ).resolve()
         cls.rust = Path(shutil.which(os.getenv("MISE_ORIGINAL_BIN", "mise"))).resolve()
         if cls.blood.samefile(cls.rust):
@@ -40,7 +40,7 @@ class TaskHistory(unittest.TestCase):
         self.env = fixture.env
         self.project = fixture.project
         self.state = Path(self.env["MISE_STATE_DIR"])
-        self.native = self.state / "mise-blood"
+        self.native = self.state / "miseblood"
         self.directory = self.native / "task-history" / label(self.project)
         self.config = self.project / "mise.toml"
         self.config.write_text('[tasks]\nprobe="true"\n')
@@ -48,7 +48,9 @@ class TaskHistory(unittest.TestCase):
     def call(self, *args, binary=None, status=0, **env):
         result = subprocess.run(
             [binary or self.blood, *args],
-            env={k: v for k, v in (self.env | env).items() if v is not None},
+            env=paired_env(
+                {k: v for k, v in (self.env | env).items() if v is not None}
+            ),
             cwd=self.project,
             stdin=subprocess.DEVNULL,
             text=True,
@@ -181,12 +183,12 @@ class TaskHistory(unittest.TestCase):
                         status=None if enabled is None else 0,
                         **variables,
                     )
-                    base = state if binary == self.rust else state / "mise-blood"
+                    base = state if binary == self.rust else state / "miseblood"
                     self.assertEqual(
                         len(list((base / "task-history").rglob("*.json"))),
                         int(bool(enabled)),
                     )
-                self.assertEqual((state / "mise-blood").exists(), bool(enabled))
+                self.assertEqual((state / "miseblood").exists(), bool(enabled))
 
     def test_default_bound_and_disabled_recording_keep_existing_history(self):
         self.config.write_text("""[tasks.probe]
@@ -298,7 +300,7 @@ run = 'exit "$RESULT"'
         target = self.root / "untouched"
         target.mkdir()
         for depth, component in enumerate(
-            ("parent", "state", "mise-blood", "task-history", label(self.project))
+            ("parent", "state", "miseblood", "task-history", label(self.project))
         ):
             with self.subTest(component=component):
                 base = self.root / f"unsafe-{depth}"
@@ -306,7 +308,7 @@ run = 'exit "$RESULT"'
                 for part in (
                     "parent",
                     "state",
-                    "mise-blood",
+                    "miseblood",
                     "task-history",
                     label(self.project),
                 ):
@@ -377,7 +379,7 @@ run = 'exit "$RESULT"'
         xdg = self.root / "xdg"
         variables = {"MISE_STATE_DIR": None, "XDG_STATE_HOME": str(xdg)}
         self.call("-C", str(folder), "run", "-q", "probe", **variables)
-        expected = xdg / "mise/mise-blood/task-history" / label(self.project)
+        expected = xdg / "miseblood/task-history" / label(self.project)
         self.assertTrue((expected / f"{label('probe')}.json").is_file())
         self.assertEqual(self.summary(**variables)[0]["runs"], 1)
         self.assertFalse(self.native.exists())

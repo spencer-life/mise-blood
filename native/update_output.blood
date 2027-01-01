@@ -55,7 +55,7 @@ priv fn display_updates(o: UpdateOptions, report: Report) -> u8
     } else if o.preview { output(preview_changes(report.rows, o))? }
     else { output(update_table(report.rows, o.bump))? }
     if !report.unchecked.is_empty() {
-        std.sys.Stdio.eprintln("mise-blood: Could not check for updates: ${std.text.join(report.unchecked, ", ")}")
+        std.sys.Stdio.eprintln("miseblood: Could not check for updates: ${std.text.join(report.unchecked, ", ")}")
     }
     if o.dry_code && !report.rows.is_empty() { 1 } else { 0 }
 }

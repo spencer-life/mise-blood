@@ -38,7 +38,7 @@ priv fn run_external(argv: Vec<str>, changes: Changes, cwd: str, inherited: Opti
     if argv.is_empty() { fail invalid("exec expects -- and a command") }
     let path = executable(argv[0], changes, cwd) catch {
         Problem { message, .. } => {
-            std.sys.Stdio.eprintln("mise-blood: $message")
+            std.sys.Stdio.eprintln("miseblood: $message")
             return 127
         }
     }
@@ -51,7 +51,7 @@ priv fn run_external(argv: Vec<str>, changes: Changes, cwd: str, inherited: Opti
     }
     std.sys.exec_replace(path, argv, selected) catch {
         std.os.Errno { code } => {
-            std.sys.Stdio.eprintln("mise-blood: cannot execute $path")
+            std.sys.Stdio.eprintln("miseblood: cannot execute $path")
             return if code == std.os.ENOENT { 127 } else { 126 }
         }
     }
@@ -70,7 +70,7 @@ priv fn with_environment(p: Project, cli: Cli, inherited: Option<std.sys.EnvMap>
             i += 1
         }
         if i + 1 >= cli.rest.len() {
-            std.sys.Stdio.eprintln("mise-blood: exec expects -- and a command")
+            std.sys.Stdio.eprintln("miseblood: exec expects -- and a command")
             return 2
         }
         request_tools(mut catalog, cli.rest.slice(0, i))?
@@ -112,20 +112,20 @@ priv fn with_environment(p: Project, cli: Cli, inherited: Option<std.sys.EnvMap>
 /// This replaces the process, preserving the original arguments and status.
 priv fn upstream(args: Vec<str>, path: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.ProcSys, std.sys.Stdio } {
     if !std.path.is_abs(path) || path.contains("\0") {
-        std.sys.Stdio.eprintln("mise-blood: set MISE_BLOOD_FALLBACK to the absolute path of the Rust mise executable")
+        std.sys.Stdio.eprintln("miseblood: set MISEBLOOD_FALLBACK to the absolute path of the Rust mise executable")
         return 2
     }
     let same = (std.path.resolve(path) ?? "") == (std.path.resolve("/proc/self/exe") ?? "")
-    if same || std.sys.Env.var("MISE_BLOOD_DELEGATED").is_some() {
-        std.sys.Stdio.eprintln("mise-blood: refusing recursive upstream invocation")
+    if same || std.sys.Env.var("MISEBLOOD_DELEGATED").is_some() {
+        std.sys.Stdio.eprintln("miseblood: refusing recursive upstream invocation")
         return 2
     }
     let argv = args.clone()
     argv.insert(0, path.clone()) ?? return 2
-    let env = std.sys.EnvMap.set(std.sys.Env.snapshot(), "MISE_BLOOD_DELEGATED", "1") ?? return 2
+    let env = std.sys.EnvMap.set(std.sys.Env.snapshot(), "MISEBLOOD_DELEGATED", "1") ?? return 2
     std.sys.exec_replace(path, argv, env) catch {
         std.os.Errno { .. } => {
-            std.sys.Stdio.eprintln("mise-blood: cannot launch upstream binary")
+            std.sys.Stdio.eprintln("miseblood: cannot launch upstream binary")
             return 126
         }
     }

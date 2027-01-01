@@ -1,11 +1,13 @@
 namespace mbl
 
 priv fn state_root() -> Option<str> needs { std.sys.Env } {
-    let state = if std.sys.Env.var_bytes("MISE_STATE_DIR") is .Some(raw) {
+    // Private records already add their own miseblood component. With
+    // an explicit state root that component protects both CLIs' records.
+    let state = if std.sys.Env.var_bytes(mbl.layout.key("MISE_STATE_DIR")) is .Some(raw) {
         raw.into_str() ?? return .None
     } else {
         let .Some(base) = std.sys.state_dir() else { return .None }
-        std.path.join(base, "mise")
+        if mbl.layout.shared() { std.path.join(base, "mise") } else { base }
     }
     if !std.path.is_abs(state) || state.split("/").contains("..") { return .None }
     let path = std.path.normalize(state)
@@ -70,6 +72,9 @@ priv fn walk_directory(path: str, create: bool) -> std.os.DirFd
 priv fn state_dir(names: Vec<str>, native: bool, create: bool) -> std.os.DirFd
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
     if create && !native { fail std.os.Errno { code: std.os.EPERM } }
+    if !native && !mbl.layout.shared() && std.sys.Env.var_bytes("MISEBLOOD_STATE_DIR").is_none() {
+        fail std.os.Errno { code: std.os.ENOENT }
+    }
     let state = state_root() ?? fail std.os.Errno { code: std.os.EINVAL }
     let dir = walk_directory(state, create)?
     defer std.os.DirFd.close_quiet(move dir)

@@ -980,3 +980,33 @@ def validate(name: str, fixture: Fixture, stdout: str, stderr: str):
             "exec": "fake-node normal ping",
         }
         expect(stdout, f"{expected[name]}\n")
+
+
+def paired_env(settings):
+    """Share only reviewed fixture paths between the two isolated clients."""
+    env = settings.copy()
+    for key in (
+        "CONFIG_FILE",
+        "GLOBAL_CONFIG_FILE",
+        "GLOBAL_CONFIG_ROOT",
+        "SYSTEM_CONFIG_FILE",
+        "CONFIG_DIR",
+        "DATA_DIR",
+        "CACHE_DIR",
+        "STATE_DIR",
+        "SHIMS_DIR",
+        "INSTALLS_DIR",
+        "SYSTEM_DIR",
+        "SYSTEM_CONFIG_DIR",
+        "SYSTEM_DATA_DIR",
+        "SYSTEM_SHIMS_DIR",
+        "SYSTEM_PLUGINS_DIRS",
+        "TRUSTED_CONFIG_PATHS",
+        "CEILING_PATHS",
+    ):
+        original, native = f"MISE_{key}", f"MISEBLOOD_{key}"
+        if original in env:
+            env[native] = env[original]
+        else:
+            env.pop(native, None)
+    return env

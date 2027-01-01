@@ -1,4 +1,4 @@
-# Contributing to mise-blood
+# Contributing to miseblood
 
 Track changes through the [issue workflow](docs/issues.md) and a focused branch
 using the [Git workflow](docs/git-workflow.md). Use the pinned Blood toolchain

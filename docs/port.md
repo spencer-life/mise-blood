@@ -96,8 +96,8 @@ arguments. Quoted declarations, complex shell expressions, mixed usage
 specifications and custom shells require Rust. Prefer `usage` for new tasks.
 
 By default the CLI records up to 20 runs per task under
-`$MISE_STATE_DIR/mise-blood/task-history`. The default state directory is
-`$XDG_STATE_HOME/mise` or `~/.local/state/mise`. Each version 1 record includes
+`~/.local/state/miseblood/task-history`. See `miseblood dirs --json` for the
+effective path, including any overrides. Each version 1 record includes
 project and task identity, start time, elapsed milliseconds, status and an
 optional exit code. Arguments, environment values and output are omitted.
 The writer uses private directories and replaces a complete file under a
@@ -106,13 +106,53 @@ per-project lock. Failure to save history leaves the task's exit code intact.
 Use `MISE_TASK_HISTORY=0` to disable recording or `MISE_TASK_HISTORY_LIMIT`
 to set the limit. Dry runs and jobs that never start leave no record. Use
 `tasks history --summary --source native` or `--source upstream` to inspect
-one store. Regular mise's history stays read-only. The two stores' timing
-samples are never pooled.
+one store. Upstream history is available only with a deliberately shared
+state directory and stays read-only. The two stores' timing samples are
+never pooled.
 
 The port does not implement the full task cache, remote task sources,
 daemons, interactive prompts,
 secret providers, sandboxing, change detection across a monorepo or watch mode.
 Do not rely on it for projects whose correctness depends on those features.
+
+## Storage and overrides
+
+`miseblood dirs --json` prints the effective storage locations without
+opening a project or writing files. By default, Linux and WSL use these
+directories. The corresponding `XDG_*_HOME` variable changes each base.
+
+| Purpose | Default | Override |
+| --- | --- | --- |
+| User configuration | `~/.config/miseblood` | `MISEBLOOD_CONFIG_DIR` |
+| Installed tools | `~/.local/share/miseblood/installs` | `MISEBLOOD_DATA_DIR` selects the parent |
+| Cache | `~/.cache/miseblood` | `MISEBLOOD_CACHE_DIR` |
+| State | `~/.local/state/miseblood` | `MISEBLOOD_STATE_DIR` |
+| Shims | `~/.local/share/miseblood/shims` | `MISEBLOOD_SHIMS_DIR` |
+
+The global configuration file is `config.toml`. Global file tasks live in
+`tasks/` beside it. System configuration defaults to `/etc/miseblood`.
+Discovery stops at the home directory. Project files still use `mise.toml`,
+`mise.lock`, `.tool-versions` and the normal project task directories.
+Edits to those project files affect all clients that read them.
+
+To point at one existing read-only tool inventory, set `MISEBLOOD_INSTALLS_DIR`
+to the absolute path of its `installs` directory for a single invocation.
+This override supports resolution. Installation requires the standard
+layout below `MISEBLOOD_DATA_DIR`.
+
+`MISEBLOOD_USE_MISE_DIRS=1` opts into the regular mise directory defaults
+and its directory overrides. This can **write to the shared tool store**.
+Explicit `MISEBLOOD_*` paths take precedence. The switch leaves trust
+independent. Neither saved Rust approvals nor `MISE_TRUSTED_CONFIG_PATHS`
+authorize miseblood. With an explicit or shared state root, private native
+history and approvals live in a `miseblood/` subdirectory of that root.
+Check `trust_file` and `task_history` in `dirs --json` for the exact locations.
+
+Shell tool selections use `MISEBLOOD_TOOL_NODE` and similar names.
+`miseblood shell --unset --all` clears only those selectors. Prefer one
+prompt integration per shell because both can change PATH. Project-level
+controls such as `MISE_ENV`, `MISE_OFFLINE` and `MISE_TASK_SKIP` still apply.
+The name `MISEBLOOD_CEILING_PATHS` takes priority over `MISE_CEILING_PATHS`.
 
 ## Configuration and environment
 
@@ -212,7 +252,7 @@ local tool resolution and selected core executables. It runs no tools and
 makes no network calls. The text and `--json` reports omit local paths,
 tool names and environment values. Both formats return 0 for warnings alone,
 1 for problems and 2 for invalid arguments. Skipped checks are listed in
-the report. Its JSON schema is specific to mise-blood.
+the report. Its JSON schema is specific to miseblood.
 
 ## Interactive shells
 
@@ -221,7 +261,7 @@ path of the binary you built. Inspect the generated text before evaluating it.
 Substitute `zsh` for `bash` if you use Zsh.
 
 ```sh
-mb="$PWD/build/mise-blood"
+mb="$PWD/build/miseblood"
 "$mb" activate bash
 eval "$("$mb" activate bash)"
 # Change to a trusted project, then leave it.
@@ -230,15 +270,15 @@ eval "$("$mb" deactivate)"
 
 ### Temporary tool selection
 
-Dynamic activation creates a `mise-blood` shell function if that name is free.
+Dynamic activation creates a `miseblood` shell function if that name is free.
 It uses the absolute path of the activated binary. Run the following in that
 shell after installing a matching version of Node.
 
 ```sh
-mise-blood shell node@26
-mise-blood current node
+miseblood shell node@26
+miseblood current node
 node --version
-mise-blood sh -u node
+miseblood sh -u node
 ```
 
 `shell` only selects local, installed versions. It respects the profile used
@@ -248,12 +288,12 @@ commands. A per-command `-E` takes precedence. Deactivate before loading a
 different profile or binary. An explicitly activated profile requires a
 writable exported scalar `MISE_ENV` or an unset variable when forwarding
 ordinary commands. A protected target stops the command. You can pass several selectors, for example
-`mise-blood shell node@26 go@1.26`. A failed selection leaves the previous
+`miseblood shell node@26 go@1.26`. A failed selection leaves the previous
 session in place. Explicit `--unset` clears the named override, including one
 you set manually. `--unset --all` applies to all tool version overrides except
 the install hook variables. Use that form only if you intend to clear them.
 
-`mise-blood deactivate` restores session-owned overrides and leaves later
+`miseblood deactivate` restores session-owned overrides and leaves later
 manual edits intact. The executable invoked by its absolute path prints
 shell instructions instead of changing the caller. Preexisting aliases and
 functions are preserved. Sessions with those conflicts or with `--shims`
@@ -267,12 +307,12 @@ Zsh users should initialize `compinit` before loading the Zsh version.
 
 ```sh
 export PATH="$PWD/build:$PATH"
-mise-blood completion bash
-eval "$(mise-blood completion bash)"
+miseblood completion bash
+eval "$(miseblood completion bash)"
 ```
 
 Use `completion bash --no-config` for static suggestions only. Completion
-registers the `mise-blood` command and leaves `mise` alone. It does not
+registers the `miseblood` command and leaves `mise` alone. It does not
 execute task bodies or fetch remote versions.
 
 Bash refreshes before a prompt. Zsh also refreshes after `cd`. The hook
@@ -347,9 +387,10 @@ Avoid editing files that depend on them or that other programs are changing.
 
 ## Installing releases
 
-Explicit `install` and `use` commands can create versions in the regular mise layout.
-To keep the stores separate, set `MISE_DATA_DIR`, `MISE_CACHE_DIR` and
-`MISE_STATE_DIR` to absolute directories for this CLI. Each must be under a
+Explicit `install` and `use` commands create versions in the
+[configured tool store](#storage-and-overrides). Use absolute paths for
+`MISEBLOOD_DATA_DIR`, `MISEBLOOD_CACHE_DIR` and `MISEBLOOD_STATE_DIR`.
+Each must be under a
 directory you own. Data and cache directories must be free of symlinks and
 must not be writable by other users. These settings also control which
 existing installations the resolver can see.
@@ -399,7 +440,7 @@ GitHub CLI access to public attestations, run
 tag commit and archive hashes, verifies the workflow identity and source
 commit with [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify),
 then matches each signed subject to its version, target and digest.
-Running `mise-blood install` itself requires no GitHub login.
+Running `miseblood install` itself requires no GitHub login.
 
 ### Releases from a lockfile
 
@@ -438,11 +479,11 @@ Listing tasks does not activate runtimes or process tool version files. Custom
 includes, path exclusions and linked directories can require approval even
 during inspection. Commands that apply settings or run work require trust for
 the relevant files. If a user configuration is also loaded, review its
-directory separately, for example `mise-blood trust --show ~/.config/mise`.
+directory separately, for example `miseblood trust --show ~/.config/miseblood`.
 
 Review project files, task scripts, executable directories and PATH as code.
-A child runs with your permissions. Use `mise-blood trust --show` to check the
-current directory. After review, `mise-blood trust` authorizes that directory
+A child runs with your permissions. Use `miseblood trust --show` to check the
+current directory. After review, `miseblood trust` authorizes that directory
 and **all current and future descendants**. Supply a directory as an argument
 to select a different project. This approval covers future edits. For configuration,
 task directories, project-local `env._.path` directories and `path:` tools,
@@ -453,31 +494,31 @@ within those tools. For example, if a reviewed project uses
 the toolchain directory invalidates its saved approval.
 
 Explicit external PATH entries and programs within each PATH directory
-remain part of the code you must review. Use `mise-blood untrust`
-or `mise-blood trust --untrust DIR` to remove an exact grant. A trusted
+remain part of the code you must review. Use `miseblood untrust`
+or `miseblood trust --untrust DIR` to remove an exact grant. A trusted
 ancestor still applies. Check with `trust --show` after removal.
 
-Blood stores directory paths and Linux file identity in
-`$MISE_STATE_DIR/mise-blood/trusted.json`, independently of Rust mise.
-By default the state root is `$XDG_STATE_HOME/mise` or `~/.local/state/mise`.
+miseblood stores directory paths and Linux file identity in
+`~/.local/state/miseblood/trusted.json` by default. The
+[storage settings](#storage-and-overrides) can change this path.
 Saved approvals require a directory you own, without group or world write
 access, symlinks, or a missing filesystem birth time. The home directory
 and its ancestors cannot be approved this way. Blood checks directory identity
 each time. These checks cannot protect against concurrent filesystem changes.
 
-For a temporary scope, set `MISE_TRUSTED_CONFIG_PATHS` to colon-separated
+For a temporary scope, set `MISEBLOOD_TRUSTED_CONFIG_PATHS` to colon-separated
 absolute directories. This replaces saved approvals for the process, even
 when set to an empty string. Unset it before saving a new approval.
-Keep `MISE_CEILING_PATHS` outside the project when limiting parent discovery.
+Keep `MISEBLOOD_CEILING_PATHS` outside the project when limiting parent discovery.
 
 By default an unsupported operation stops. For one explicit upstream call,
-set `MISE_BLOOD_FALLBACK` to an absolute executable path for that process and
+set `MISEBLOOD_FALLBACK` to an absolute executable path for that process and
 place `--upstream` first. This uses Rust's own rules, including any prompts
 and side effects.
 
 ```sh
 rust_mise="$(python3 -c 'import shutil; print(shutil.which("mise"))')"
-MISE_BLOOD_FALLBACK="$rust_mise" ./build/mise-blood --upstream --version
+MISEBLOOD_FALLBACK="$rust_mise" ./build/miseblood --upstream --version
 ```
 
 Only `--upstream` hands control to Rust. Setting the executable path alone has

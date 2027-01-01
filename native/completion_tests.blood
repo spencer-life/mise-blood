@@ -2,16 +2,16 @@ namespace mbl
 
 test "shell completion parses flags and contexts without reading config for static requests" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.os.Libc } {
-        assert candidates("mise-blood comp", true, false) == ["completion", "completions"]
-        assert candidates("mise-blood --no-config task v", false, false) == ["validate"]
-        assert candidates("mise-blood r --dry", false, false) == ["--dry-run"]
-        assert candidates("mise-blood -C '/a b' run --output ", false, false) == ["interleave", "silent"]
-        assert candidates("mise-blood hook-env -s ", true, false) == ["bash", "zsh"]
-        assert candidates("mise-blood registry --hide", false, false) == ["--hide-aliased"]
-        assert candidates("command /bin/mise-blood cfg g", true, false) == ["get"]
+        assert candidates("miseblood comp", true, false) == ["completion", "completions"]
+        assert candidates("miseblood --no-config task v", false, false) == ["validate"]
+        assert candidates("miseblood r --dry", false, false) == ["--dry-run"]
+        assert candidates("miseblood -C '/a b' run --output ", false, false) == ["interleave", "silent"]
+        assert candidates("miseblood hook-env -s ", true, false) == ["bash", "zsh"]
+        assert candidates("miseblood registry --hide", false, false) == ["--hide-aliased"]
+        assert candidates("command /bin/miseblood cfg g", true, false) == ["get"]
         for line in [
-            "", "unrelated run ", "mise-blood run 'unfinished", "mise-blood run x -- ::: ",
-            "mise-blood run --jobs ", "mise-blood --upstream run ", "mise-blood run x\nrun ",
+            "", "unrelated run ", "miseblood run 'unfinished", "miseblood run x -- ::: ",
+            "miseblood run --jobs ", "miseblood --upstream run ", "miseblood run x\nrun ",
         ] { assert candidates(line, true, false).is_empty() }
     }
 }
@@ -28,11 +28,11 @@ test "shell completion suppresses terminal controls and operators" {
 
 test "shell completion is a line protocol separate from dispatch and task execution" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed, std.os.Libc } {
-        std.sys.Stdio.Capture.feed_text("mise-blood tasks history --s")
+        std.sys.Stdio.Capture.feed_text("miseblood tasks history --s")
         assert complete_line(["--complete-line", "bash", "--no-config"])? == 0
         assert std.sys.Stdio.Capture.stdout_text()? == "--source\n--summary\n"
         std.sys.Stdio.Capture.clear_stdout()
-        std.sys.Stdio.Capture.feed_text("mise-blood run ")
+        std.sys.Stdio.Capture.feed_text("miseblood run ")
         assert complete_line(["--complete-line", "zsh", "--no-config"])? == 0
         assert complete_line(["--complete-line", "fish"])? == 2
         assert complete_line(["--complete-line", "bash", "--upstream"])? == 2

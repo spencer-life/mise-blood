@@ -13,10 +13,10 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from bench.workloads import Fixture, script
+from bench.workloads import Fixture, paired_env, script
 
 ROOT = Path(__file__).resolve().parents[1]
-BINARY = Path(os.getenv("MISE_BLOOD_BIN", ROOT / "build/mise-blood")).resolve()
+BINARY = Path(os.getenv("MISEBLOOD_BIN", ROOT / "build/miseblood")).resolve()
 PROGRAM = b"#!/bin/sh\nprintf 'tool:%s\\n' \"$1\"\n"
 TREE = "node-v1.2.3-linux-x64"
 NODE = f"{TREE}/bin/node"
@@ -71,14 +71,14 @@ class Install(unittest.TestCase):
     def invoke(self, *args, status=0):
         proc = subprocess.run(
             [BINARY, *args],
-            env=self.f.env,
+            env=paired_env(self.f.env),
             cwd=self.f.project,
             capture_output=True,
             text=True,
             timeout=8,
         )
         self.assertEqual(proc.returncode, status, (args, proc.stdout, proc.stderr))
-        self.assertEqual(list(self.data.glob(".mise-blood-install*")), [])
+        self.assertEqual(list(self.data.glob(".miseblood-install*")), [])
         return proc
 
     def release(self, archive, *, tool="node", url=URL, extra="", backend=None):
@@ -127,7 +127,7 @@ class Install(unittest.TestCase):
         self.assertEqual((self.version / "bin/npm").readlink(), Path("../lib/npm.js"))
         self.assertIn(
             hashlib.sha256(self.archive.read_bytes()).hexdigest(),
-            (self.version / ".mise-blood.toml").read_text(),
+            (self.version / ".miseblood.toml").read_text(),
         )
         self.assertEqual((self.config.read_bytes(), self.lock.read_bytes()), before)
         self.invoke("i", "node")
@@ -175,7 +175,7 @@ class Install(unittest.TestCase):
                     )
                     self.install()
                     version = Path(self.invoke("where", name).stdout.strip())
-                    self.assertTrue((version / ".mise-blood.toml").is_file())
+                    self.assertTrue((version / ".miseblood.toml").is_file())
                     self.assertEqual(
                         self.invoke("which", tool).stdout.strip(),
                         str(version / "bin" / tool),
@@ -557,7 +557,7 @@ class Install(unittest.TestCase):
             (f"{TREE}/fifo", (tarfile.FIFOTYPE, "")),
             (NODE, PROGRAM),
             ("other/file", PROGRAM),
-            (f"{TREE}/.mise-blood.toml", b"forged"),
+            (f"{TREE}/.miseblood.toml", b"forged"),
             (f"{TREE}/.mise-bins/README", b"invalid bin override"),
         ]:
             with self.subTest(member=entry[0]):

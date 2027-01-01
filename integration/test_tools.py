@@ -11,7 +11,7 @@ import unittest
 from contextlib import ExitStack
 from pathlib import Path
 
-from bench.workloads import script
+from bench.workloads import paired_env, script
 
 # Multi-call coreutils builds may reject a renamed utility at exec time.
 ECHO = """#!/bin/sh
@@ -29,9 +29,7 @@ class ToolCompatibility(unittest.TestCase):
         if not rust:
             raise FileNotFoundError("Set MISE_ORIGINAL_BIN to the Rust mise executable")
         cls.rust = Path(rust).resolve()
-        cls.blood = Path(
-            os.getenv("MISE_BLOOD_BIN", ROOT / "build/mise-blood")
-        ).resolve()
+        cls.blood = Path(os.getenv("MISEBLOOD_BIN", ROOT / "build/miseblood")).resolve()
         if cls.rust.samefile(cls.blood):
             raise ValueError("The Rust and Blood binaries must be different")
 
@@ -73,11 +71,11 @@ class ToolCompatibility(unittest.TestCase):
             (bindir / "npm").symlink_to("node")
             (bindir / "README").write_text("Not executable\n")
 
-    def invoke(self, binary, *args):
+    def invoke(self, binary, *args, env=None):
         return subprocess.run(
             [binary, *args],
             cwd=self.project,
-            env=self.env,
+            env=paired_env(self.env if env is None else env),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -94,14 +92,23 @@ class ToolCompatibility(unittest.TestCase):
     def compare(self, *args, status=0):
         outputs = []
         for binary in (self.rust, self.blood):
-            proc = self.invoke(binary, *args)
+            # Exercise each CLI's own selector and compare the source key
+            # using its native Blood spelling. Direct invoke() stays literal.
+            env = self.env.copy()
+            rename = binary == self.rust and "MISEBLOOD_TOOL_NODE" in env
+            if rename:
+                env["MISE_NODE_VERSION"] = env.pop("MISEBLOOD_TOOL_NODE")
+            proc = self.invoke(binary, *args, env=env)
             self.assertEqual(proc.returncode, status, (binary, args, proc.stderr))
             if status:
                 self.assertTrue(proc.stderr.strip(), (binary, args))
+            text = proc.stdout
+            if rename:
+                text = text.replace("MISE_NODE_VERSION", "MISEBLOOD_TOOL_NODE")
             if "--json" in args and not status:
-                outputs.append(json.loads(proc.stdout))
+                outputs.append(json.loads(text))
             else:
-                outputs.append(proc.stdout)
+                outputs.append(text)
         self.assertEqual(*outputs, msg=str(args))
         return outputs[1]
 
@@ -324,9 +331,39 @@ set_gobin=false
         self.compare("bin-paths", "node")
         self.compare("ls", "--current", "--json")
         self.compare("tool", "node", "--config-source", "--json")
-        self.env["MISE_NODE_VERSION"] = "24.9"
+        self.env["MISEBLOOD_TOOL_NODE"] = "24.9"
         self.assertEqual(self.compare("which", "node", "--version"), "24.9.0\n")
         self.compare("ls", "--current", "--json")
+
+    def test_distinct_overrides_do_not_cross_cli_or_proxy_boundaries(self):
+        self.config.write_text('[tools]\nnode="26.15.0"\n')
+        self.env["MISEBLOOD_FALLBACK"] = str(self.rust)
+        for rust, native in (
+            ("24.9.0", None),
+            (None, "24.15.1"),
+            ("24.9.0", "24.15.1"),
+        ):
+            with self.subTest(rust=rust, native=native):
+                env = self.env.copy()
+                if rust:
+                    env["MISE_NODE_VERSION"] = rust
+                if native:
+                    env["MISEBLOOD_TOOL_NODE"] = native
+                for binary, args, expected in (
+                    (self.rust, (), rust),
+                    (self.blood, (), native),
+                    (self.blood, ("--upstream",), rust),
+                ):
+                    result = self.invoke(binary, *args, "current", "node", env=env)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, (expected or "26.15.0") + "\n")
+                if native:
+                    listing = self.invoke(
+                        self.blood, "ls", "node", "--current", "--json", env=env
+                    )
+                    source = json.loads(listing.stdout)[0]["source"]
+                    self.assertEqual(source["key"], "MISEBLOOD_TOOL_NODE")
+                    self.assertEqual(source["value"], native)
 
     def test_locked_npm_directory(self):
         self.config.write_text('[tools]\n"npm:prettier" = "3.7.1"\n')
@@ -595,7 +632,7 @@ set_gobin=false
         nested.write_text('[tools]\nnode = { path = "./vendor" }\n')
         self.assertEqual(self.compare("where", "node"), f"{vendor}\n")
         self.compare("bin-paths", "node")
-        self.env["MISE_NODE_VERSION"] = "path:./alias"
+        self.env["MISEBLOOD_TOOL_NODE"] = "path:./alias"
         self.compare("ls", "--current", "--json")
         self.compare("tool", "node", "--config-source", "--json")
 
@@ -660,7 +697,7 @@ set_gobin=false
         (self.project / "linked").mkdir()
         (self.project / "linked/bin").symlink_to(outside / "bin")
         (vendor / "bin/untrusted").symlink_to(outside / "bin/node")
-        self.env["MISE_BLOOD_FALLBACK"] = self.rust.as_posix()
+        self.env["MISEBLOOD_FALLBACK"] = self.rust.as_posix()
         for path in (
             "./redirect",
             "./hop/../vendor",
@@ -781,7 +818,7 @@ set_gobin=false
         script(nested / "child-only", ECHO)
         (nested / "node").symlink_to("child-only")
         self.config.write_text('[tasks.demo]\nrun = "child-only task"\n')
-        self.env["MISE_NODE_VERSION"] = "path:./vendor"
+        self.env["MISEBLOOD_TOOL_NODE"] = "path:./vendor"
         root = ("-C", "sub")
         self.assertEqual(self.compare(*root, "where", "node"), f"{nested.parent}\n")
         self.assertEqual(self.compare(*root, "which", "node"), f"{nested}/node\n")
@@ -839,7 +876,7 @@ set_gobin=false
         program = vendor / "bin/node"
         program.unlink()
         program.symlink_to(outside / "node")
-        self.env["MISE_BLOOD_FALLBACK"] = str(self.rust)
+        self.env["MISEBLOOD_FALLBACK"] = str(self.rust)
         self.assert_refused(*args)
         self.assert_refused("which", "node")
         self.assert_refused("bin-paths")

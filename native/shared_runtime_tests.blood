@@ -27,7 +27,7 @@ test "Rustup homes select project values ahead of settings and inherited default
 test "Rustup cannot activate a plain installation or an unbound rolling nightly" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
         std.sys.Env.Test.set("HOME", "/fixture-home")
-        std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/store")
+        std.sys.Env.Test.set("MISEBLOOD_INSTALLS_DIR", "/store")
         let p = Project { cwd: "/src", config_dir: "/config" }
         let catalog = mbl.tools.Catalog {}
         assert mbl.tools.set_request(mut catalog, "rust@nightly")

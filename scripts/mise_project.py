@@ -102,13 +102,37 @@ def environment(root: Path, inherited: dict[str, str]) -> dict[str, str]:
     }.items():
         env[name] = str(path)
     env["MISE_TRUSTED_CONFIG_PATHS"] = str(root) + os.pathsep + str(config)
+    # Both clients operate on this one reviewed fixture. Keep ambient
+    # user stores, profiles and trust lists outside the task graph.
+    for name in (
+        "USE_MISE_DIRS",
+        "CONFIG_FILE",
+        "GLOBAL_CONFIG_ROOT",
+        "SYSTEM_CONFIG_DIR",
+        "SYSTEM_DIR",
+    ):
+        env.pop(f"MISEBLOOD_{name}", None)
+    for name in (
+        "CONFIG_DIR",
+        "GLOBAL_CONFIG_FILE",
+        "SYSTEM_CONFIG_FILE",
+        "CEILING_PATHS",
+        "DATA_DIR",
+        "INSTALLS_DIR",
+        "SHIMS_DIR",
+        "DOWNLOADS_DIR",
+        "CACHE_DIR",
+        "STATE_DIR",
+        "TRUSTED_CONFIG_PATHS",
+    ):
+        env[f"MISEBLOOD_{name}"] = env[f"MISE_{name}"]
     return env
 
 
 def project_command(root: Path, argv: list[str]) -> list[str]:
     """Select the runner explicitly. Never change PATH or retry with another CLI."""
     if argv[:1] == ["--blood"]:
-        binary = root / "build" / "mise-blood"
+        binary = root / "build" / "miseblood"
         if (
             binary.parent.is_symlink()
             or binary.is_symlink()
@@ -116,7 +140,7 @@ def project_command(root: Path, argv: list[str]) -> list[str]:
             or not os.access(binary, os.X_OK)
         ):
             raise SystemExit(
-                "Expected a local build/mise-blood executable. "
+                "Expected a local build/miseblood executable. "
                 "Run python3 scripts/blood_cli.py build first."
             )
         return [str(binary), *argv[1:]]

@@ -11,7 +11,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
-from bench.workloads import Fixture
+from bench.workloads import Fixture, paired_env
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = """# project
@@ -29,7 +29,7 @@ class Settings(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.blood = Path(
-            os.environ.get("MISE_BLOOD_BIN", ROOT / "build/mise-blood")
+            os.environ.get("MISEBLOOD_BIN", ROOT / "build/miseblood")
         ).resolve()
         cls.rust = Path(shutil.which(os.getenv("MISE_ORIGINAL_BIN", "mise"))).resolve()
         if cls.blood.samefile(cls.rust):
@@ -48,7 +48,9 @@ class Settings(unittest.TestCase):
     def call(self, *args, binary=None, status=0, cwd=None, **env):
         result = subprocess.run(
             [binary or self.blood, *args],
-            env={k: v for k, v in (self.env | env).items() if v is not None},
+            env=paired_env(
+                {k: v for k, v in (self.env | env).items() if v is not None}
+            ),
             cwd=cwd or self.project,
             stdin=subprocess.DEVNULL,
             text=True,

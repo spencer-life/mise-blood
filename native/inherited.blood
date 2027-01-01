@@ -17,10 +17,10 @@ priv fn grant_filter() -> std.sys.EnvPatch needs { std.sys.Env } fails { Problem
         let value = entry.value.to_str() ?? fail invalid("invalid inherited secret marker")
         for raw in value.split(",") {
             let name = raw.trim()
-            if !variable_name(name) || name.starts_with("__MISE_") || preserve.contains(name) { continue }
+            if !variable_name(name) || name.starts_with("__MISE_") || name.starts_with("__MISEBLOOD_") || preserve.contains(name) { continue }
             // A marker cannot switch off a safety setting or select another
             // trust store by hiding a control variable from discovery.
-            if (name.starts_with("MISE_") || name.starts_with("__MBL_") || name.starts_with("XDG_")) &&
+            if (name.starts_with("MISE_") || name.starts_with("MISEBLOOD_") || name.starts_with("__MBL_") || name.starts_with("XDG_")) &&
                 std.sys.Env.var_bytes(name).is_some() {
                 fail invalid("a secret grant conflicts with project controls. Use upstream mise")
             }

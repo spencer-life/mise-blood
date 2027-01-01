@@ -4,14 +4,14 @@ test "static shim roots respect environment precedence without filesystem access
     provide { std.sys.Env.Test } {
         assert user_shims().is_none()
         std.sys.Env.Test.set("HOME", "/fixture/home")
-        assert user_shims() == .Some("/fixture/home/.local/share/mise/shims")
+        assert user_shims() == .Some("/fixture/home/.local/share/miseblood/shims")
         std.sys.Env.Test.set("XDG_DATA_HOME", "/fixture/xdg")
-        assert user_shims() == .Some("/fixture/xdg/mise/shims")
-        std.sys.Env.Test.set("MISE_DATA_DIR", "/fixture/data")
+        assert user_shims() == .Some("/fixture/xdg/miseblood/shims")
+        std.sys.Env.Test.set("MISEBLOOD_DATA_DIR", "/fixture/data")
         assert user_shims() == .Some("/fixture/data/shims")
-        std.sys.Env.Test.set("MISE_SHIMS_DIR", "/fixture/user's shims")
+        std.sys.Env.Test.set("MISEBLOOD_SHIMS_DIR", "/fixture/user's shims")
         assert user_shims() == .Some("/fixture/user's shims")
-        std.sys.Env.Test.set_bytes("MISE_SHIMS_DIR", [47u8, 255u8])?
+        std.sys.Env.Test.set_bytes("MISEBLOOD_SHIMS_DIR", [47u8, 255u8])?
         assert user_shims().is_none()
     }
 }
@@ -37,11 +37,11 @@ test "reject ambiguous paths, invalid encoding and restrictive settings without 
         std.sys.Env.Test.set("PATH", "/usr/bin:/bin")
         std.sys.Env.Test.set("HOME", "/fixture")
         for bad in ["", "/", "relative", "/top/../other", "/unsafe:directory", "/unsafe\nline", "/nix/store/test"] {
-            std.sys.Env.Test.set("MISE_SHIMS_DIR", bad)
+            std.sys.Env.Test.set("MISEBLOOD_SHIMS_DIR", bad)
             assert run(args)? == 1
         }
-        std.sys.Env.Test.unset("MISE_SHIMS_DIR")
-        for key in ["MISE_SAFE", "MISE_PARANOID", "MISE_SANDBOX_DENY_ALL", "MISE_SYSTEM_SHIMS_DIR", "MISE_SHIMS_EXCLUDE"] {
+        std.sys.Env.Test.unset("MISEBLOOD_SHIMS_DIR")
+        for key in ["MISE_SAFE", "MISE_PARANOID", "MISE_SANDBOX_DENY_ALL", "MISEBLOOD_SYSTEM_SHIMS_DIR", "MISE_SHIMS_EXCLUDE"] {
             std.sys.Env.Test.set(key, "secret")
             assert run(args)? == 1
             std.sys.Env.Test.unset(key)
@@ -60,7 +60,7 @@ test "reject ambiguous paths, invalid encoding and restrictive settings without 
 test "only the quoted user directory is embedded and a leading shim is a no-op" {
     provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
         let dir = "/path/with space/it's here"
-        std.sys.Env.Test.set("MISE_SHIMS_DIR", dir)
+        std.sys.Env.Test.set("MISEBLOOD_SHIMS_DIR", dir)
         std.sys.Env.Test.set("PATH", "/private/original:/usr/bin")
         for shell in ["bash", "zsh"] {
             assert run(["activate", "--shims", shell.clone()])? == 0

@@ -7,11 +7,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from bench.workloads import Fixture
+from bench.workloads import Fixture, paired_env
 from scripts import verify_python_builds as builds
 
 ROOT = Path(__file__).resolve().parents[1]
-BINARY = Path(os.getenv("MISE_BLOOD_BIN", ROOT / "build/mise-blood")).resolve()
+BINARY = Path(os.getenv("MISEBLOOD_BIN", ROOT / "build/miseblood")).resolve()
 
 
 class PythonBuilds(unittest.TestCase):
@@ -63,7 +63,7 @@ class PythonBuilds(unittest.TestCase):
                 proc = subprocess.run(
                     [BINARY, *args],
                     cwd=f.project,
-                    env=f.env,
+                    env=paired_env(f.env),
                     capture_output=True,
                     text=True,
                     timeout=5,

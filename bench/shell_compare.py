@@ -59,12 +59,24 @@ builtin eval "$start" || exit 4
 registered=${PROMPT_COMMAND[0]}
 case "$registered" in
     _mise_hook_prompt_command) client=mise ;;
-    __mise_blood_hook) client=mise-blood ;;
+    __miseblood_hook) client=miseblood ;;
     *) exit 5 ;;
 esac
+if [[ "$client" == miseblood ]]; then
+    selector=MISEBLOOD_TOOL_NODE
+    untouched=MISE_NODE_VERSION
+else
+    selector=MISE_NODE_VERSION
+    untouched=MISEBLOOD_TOOL_NODE
+fi
 builtin declare -F "$registered" >/dev/null || exit 6
 # Drain the initial prompt, which Rust can skip after activation.
 "$registered" || exit 7
+[[ ! -v "$selector" && ! -v "$untouched" ]] || exit 17
+# The first untimed select/clear pair must preserve the other client's
+# inherited override. The second probe and all measurements start clean.
+probe="$4"
+if [[ "$probe" == select ]]; then builtin export "$untouched=system"; fi
 show
 while IFS= read -r action; do
     case "$action" in
@@ -78,12 +90,18 @@ while IFS= read -r action; do
     "$registered" || exit 10
     builtin printf 'done\n'
     IFS= read -r reply && [[ "$reply" == check ]] || exit 11
+    if [[ "$probe" == select ]]; then
+        [[ -v "$untouched" && "${!untouched@a}:${!untouched}" == x:system ]] || exit 18
+        if [[ "$action" == clear ]]; then builtin unset "$untouched"; probe=''; fi
+    else
+        [[ ! -v "$untouched" ]] || exit 18
+    fi
     case "$action" in
         select)
-            [[ "${MISE_NODE_VERSION@a}:${MISE_NODE_VERSION-}" == x:24.9.0 ]] || exit 14
+            [[ -v "$selector" && "${!selector@a}:${!selector}" == x:24.9.0 ]] || exit 14
             expected_node="$MISE_DATA_DIR/installs/node/24.9.0/bin/node"
             [[ $(command -v node) == "$expected_node" ]] || exit 15 ;;
-        clear) [[ ! -v MISE_NODE_VERSION ]] || exit 16 ;;
+        *) [[ ! -v "$selector" ]] || exit 16 ;;
     esac
     show
 done
@@ -198,12 +216,13 @@ def exchange(proc, request=b""):
 @contextlib.contextmanager
 def live(f):
     command = [BASH, *FLAGS, SESSION, "session", f.binary, f.project, f.other]
+    command.append("select" if "select" in f.expected else "prompt")
     with (
         tempfile.TemporaryFile(dir=f.root) as errors,
         subprocess.Popen(
             command,
             cwd=f.project,
-            env=f.env,
+            env=compare.benchmark_env(f),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=errors,

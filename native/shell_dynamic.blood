@@ -37,7 +37,7 @@ priv fn shell_choice(cli: Cli) -> str needs { std.sys.Env } fails { Problem } {
 priv fn shell_key(key: str) -> bool {
     if !variable_name(key) || key.starts_with("_") || key.len() > 128 { return false }
     let upper = std.text.ascii_upper_str(key)
-    for prefix in ["MISE_", "BASH", "ZSH", "PROMPT", "HIST", "LD_", "DYLD_", "XDG_", "COMP_"] {
+    for prefix in ["MISE_", "MISEBLOOD_", "BASH", "ZSH", "PROMPT", "HIST", "LD_", "DYLD_", "XDG_", "COMP_"] {
         if upper.starts_with(prefix) { return false }
     }
     match upper {
@@ -110,7 +110,7 @@ priv fn shell_delta(cli: Cli, inherited: str, project: Project, expected: Map<st
 priv fn shell_path() -> str needs { std.sys.Env } fails { Problem } {
     check_policy(Project { cwd: "", config_dir: "" })?
     for (key, _) in std.sys.Env.vars() {
-        if key.starts_with("__MBL_") || key.starts_with("BASH_FUNC___mise_blood_") {
+        if key.starts_with("__MBL_") || key.starts_with("BASH_FUNC___miseblood_") {
             fail invalid("exported shell state cannot be used for activation")
         }
     }

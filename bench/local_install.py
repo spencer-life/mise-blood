@@ -42,7 +42,7 @@ checksum = "sha256:{DIGEST}"
 
 
 def argv(family):
-    return CASE.args + (("--archive", FILE) if family == "mise-blood" else ())
+    return CASE.args + (("--archive", FILE) if family == "miseblood" else ())
 
 
 @cache
@@ -116,7 +116,7 @@ def check(binary, args, fixture, run, *, corrupt=False, rss=False):
         expect(stat.S_ISDIR(path.lstat().st_mode), True)
     expect(program.lstat().st_mode, stat.S_IFREG | 0o755)
     expect(program.read_bytes(), PROGRAM)
-    receipt_name = ".mise-blood.toml" if native else ".mise-install-options.toml"
+    receipt_name = ".miseblood.toml" if native else ".mise-install-options.toml"
     files = sorted(
         p.relative_to(slot).as_posix()
         for p in slot.rglob("*")
@@ -131,7 +131,7 @@ def check(binary, args, fixture, run, *, corrupt=False, rss=False):
     for link in shims:
         expect(link.is_symlink() and link.samefile(binary), True)
     if native:
-        receipt = tomllib.loads((slot / ".mise-blood.toml").read_text())
+        receipt = tomllib.loads((slot / ".miseblood.toml").read_text())
         expect(
             receipt, {"short": TOOL, "full": TOOL, "version": VERSION, "sha256": DIGEST}
         )

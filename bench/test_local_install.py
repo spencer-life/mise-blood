@@ -40,7 +40,7 @@ class LocalInstall(unittest.TestCase):
         f = Fixture(self.root / "bad", "empty")
 
         def corrupted(_, args, fixture, **kwargs):
-            self.assertEqual(args, install.argv("mise-blood"))
+            self.assertEqual(args, install.argv("miseblood"))
             slot = fixture.root / "data/installs/github-example-benchtool/1.2.3/bin"
             slot.mkdir(parents=True)
             (slot / "benchtool").write_bytes(b"wrong")
@@ -48,7 +48,7 @@ class LocalInstall(unittest.TestCase):
             return "", "", {}
 
         with self.assertRaises(ValueError):
-            install.check("cli", install.argv("mise-blood"), f, corrupted)
+            install.check("cli", install.argv("miseblood"), f, corrupted)
 
     def test_a_cache_miss_is_not_a_checksum_check(self):
         f = Fixture(self.root / "miss", "empty")

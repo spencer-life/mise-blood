@@ -11,16 +11,18 @@ test "shell accepts local selection flags and rejects ambiguous operations" {
 test "shell unset-all uses only valid variable names and preserves hook state" {
     provide { std.sys.Env.Test } {
         for name in ["MISE_TOOL_VERSION", "MISE_INSTALL_VERSION", "MISE_VERSION", "MISE__VERSION",
-            "MISE_BAD[0]_VERSION", "MISE_FLAKE", "MISE_MY_TOOL_VERSION", "OTHER"] {
+            "MISE_BAD[0]_VERSION", "MISE_FLAKE", "MISE_NODE_VERSION", "MISE_MY_TOOL_VERSION", "OTHER",
+            "MISEBLOOD_TOOL_NODE_", "MISEBLOOD_TOOL__VERSION", "MISEBLOOD_TOOL_BAD[0]",
+            "MISEBLOOD_TOOL_MY_TOOL", "MISEBLOOD_TOOL_", "MISEBLOOD_TOOL_BAD__KEY"] {
             std.sys.Env.Test.set(name, "private")
         }
-        std.sys.Env.Test.set_bytes("MISE_NODE_VERSION", [255u8])?
+        std.sys.Env.Test.set_bytes("MISEBLOOD_TOOL_NODE", [255u8])?
         let text = unset_shell_tools(shell_request(["--unset", "--all"])?)?
         assert text.lines().len() == 2
-        assert text.contains("unset MISE_NODE_VERSION\n") && text.contains("unset MISE_MY_TOOL_VERSION\n")
+        assert text.contains("unset MISEBLOOD_TOOL_NODE\n") && text.contains("unset MISEBLOOD_TOOL_MY_TOOL\n")
         assert !text.contains("private")
         assert unset_shell_tools(shell_request(["-u", "nodejs", "core:go"])?)? ==
-            "unset MISE_NODE_VERSION\nunset MISE_GO_VERSION\n"
+            "unset MISEBLOOD_TOOL_NODE\nunset MISEBLOOD_TOOL_GO\n"
     }
 }
 
@@ -32,5 +34,6 @@ test "activation never evals assignment output or substitutes a user argument in
         assert !code.contains("eval \"$$__mb_lines\"")
         assert code.contains("builtin export \"$$__mb_key=")
         assert !code.contains("@OLD_KEYS@") && !code.contains("@SCALAR@")
+        assert !code.contains("@TOOL_KEY@") && code.contains("MISEBLOOD_TOOL_")
     }
 }

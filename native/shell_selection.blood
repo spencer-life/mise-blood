@@ -28,15 +28,14 @@ priv fn shell_request(args: Vec<str>) -> ShellRequest fails { Problem } {
     req
 }
 
-// Like mise, --all clears manual overrides too. Inspect names alone, even
-// when the value is not UTF-8. Never remove the two installation hook keys.
+// Clear only Blood selectors, including manual ones with non-UTF-8 values.
+// Ignore the enclosing shell's mise selectors and installation hook keys.
 priv fn unset_shell_tools(req: ShellRequest) -> str needs { std.sys.Env } fails { Problem } {
     let text = ""
     if req.all {
         for entry in std.sys.Env.vars_bytes() {
             let key = entry.key.to_str() ?? continue
-            if key.len() <= 13 || !key.starts_with("MISE_") || !key.ends_with("_VERSION") ||
-                key == "MISE_TOOL_VERSION" || key == "MISE_INSTALL_VERSION" || !variable_name(key) { continue }
+            if mbl.tools.override_tool(key).is_none() { continue }
             text.push("unset $key\n")
         }
     } else {
@@ -86,13 +85,13 @@ priv fn select_shell_tools(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.
     fails { Problem, std.sys.IoError } {
     let req = shell_request(cli.rest) catch {
         Problem { message } => {
-            std.sys.Stdio.eprintln("mise-blood: $message")
+            std.sys.Stdio.eprintln("miseblood: $message")
             return 2
         }
     }
-    let shell = std.sys.Env.var("__MISE_BLOOD_SHELL") ?? ""
+    let shell = std.sys.Env.var("__MISEBLOOD_SHELL") ?? ""
     if shell != "bash" && shell != "zsh" {
-        fail invalid("mise-blood is not activated. Run 'mise-blood activate bash' or 'mise-blood activate zsh' and load its output first")
+        fail invalid("miseblood is not activated. Run 'miseblood activate bash' or 'miseblood activate zsh' and load its output first")
     }
     if cli.dir != "." || cli.global_only || cli.local_only || cli.no_config || cli.no_env {
         fail invalid("shell requires the active directory and ordinary discovery")

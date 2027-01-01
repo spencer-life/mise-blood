@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from bench.workloads import Fixture
+from bench.workloads import Fixture, paired_env
 
 ROOT = Path(__file__).resolve().parents[1]
 PROBE = """[tasks]
@@ -21,9 +21,7 @@ second = 'echo second >> marker'
 class NativeTasks(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.blood = Path(
-            os.getenv("MISE_BLOOD_BIN", ROOT / "build/mise-blood")
-        ).resolve()
+        cls.blood = Path(os.getenv("MISEBLOOD_BIN", ROOT / "build/miseblood")).resolve()
         cls.rust = Path(shutil.which(os.getenv("MISE_ORIGINAL_BIN", "mise"))).resolve()
         if cls.blood.samefile(cls.rust):
             raise ValueError("Two distinct executables are required")
@@ -41,7 +39,9 @@ class NativeTasks(unittest.TestCase):
     def call(self, *args, binary=None, status=0, **env):
         result = subprocess.run(
             [binary or self.blood, *args],
-            env={k: v for k, v in (self.env | env).items() if v is not None},
+            env=paired_env(
+                {k: v for k, v in (self.env | env).items() if v is not None}
+            ),
             cwd=self.p,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -123,7 +123,7 @@ class NativeTasks(unittest.TestCase):
         quoted = json.dumps(name)
         self.config.write_text(f"[tasks.{quoted}]\ndepends=[{quoted}]\n")
         result = self.call("tasks", "validate", status=1)
-        self.assertEqual(result.stderr, f"mise-blood: dependency cycle at {visible}\n")
+        self.assertEqual(result.stderr, f"miseblood: dependency cycle at {visible}\n")
 
     def test_history_escapes_control_characters_in_table_output(self):
         self.call("run", "-q", "probe", binary=self.rust)
@@ -211,7 +211,7 @@ class NativeTasks(unittest.TestCase):
         ):
             self.assertEqual(self.compare(*args), "ran\n")
         for arg in ("-V", "-v", "--version"):
-            self.assertIn("mise-blood ", self.call(arg).stdout)
+            self.assertIn("miseblood ", self.call(arg).stdout)
         self.call("run", "-V", "probe", status=None)
 
     def test_topic_help_precedes_project_loading_without_stealing_child_flags(self):
@@ -227,7 +227,7 @@ class NativeTasks(unittest.TestCase):
             ("env", "--dotenv"),
         ]:
             help_text = self.call("help", name).stdout
-            self.assertIn(f"Usage: mise-blood {name}", help_text)
+            self.assertIn(f"Usage: miseblood {name}", help_text)
             self.assertIn(flag, help_text)
             for option in ["--help", "-h"]:
                 self.assertEqual(self.call(name, option).stdout, help_text)
@@ -324,7 +324,7 @@ default = "echo default-task"
         sub.mkdir()
         with subprocess.Popen(
             [self.blood, "-C", "sub", "exec", "--", "sh", "-c", 'echo "$$"; pwd'],
-            env=self.env,
+            env=paired_env(self.env),
             cwd=self.p,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -879,7 +879,7 @@ run = "echo work"
                 [binary, "run", "-q", "work"],
                 input="unexpected\n",
                 cwd=self.p,
-                env=self.env,
+                env=paired_env(self.env),
                 text=True,
                 capture_output=True,
                 check=True,
@@ -908,7 +908,7 @@ run = "echo work"
                 self.assertEqual(text, expected)
 
     def test_restricted_modes_and_explicit_fallback(self):
-        self.env["MISE_BLOOD_FALLBACK"] = "/bin/echo"
+        self.env["MISEBLOOD_FALLBACK"] = "/bin/echo"
         for key, value in {
             "MISE_SAFE": "1",
             "MISE_PARANOID": "true",
@@ -947,7 +947,7 @@ run = "echo work"
             "run",
             "probe",
             MISE_AUTO_ENV="1",
-            MISE_BLOOD_FALLBACK="/bin/echo",
+            MISEBLOOD_FALLBACK="/bin/echo",
             status=None,
         )
         self.assertFalse(self.marker.exists())
@@ -963,7 +963,7 @@ run = "echo work"
         (self.root / "outside/bin").mkdir(parents=True)
         self.config.write_text('[tools]\nnode="path:../outside"\n[hooks]\n' + PROBE)
         for args in (("run", "--dry-run", "probe"), ("exec", "-c", "echo example")):
-            result = self.call(*args, status=None, MISE_BLOOD_FALLBACK="/bin/echo")
+            result = self.call(*args, status=None, MISEBLOOD_FALLBACK="/bin/echo")
             self.assertEqual(result.stdout, "")
         self.assertFalse(self.marker.exists())
 
@@ -973,7 +973,7 @@ run = "echo work"
             source.write_text("[settings.sandbox]\ndeny_env=true\n")
             for args in (("--local", "run"), ("run", "--no-global")):
                 result = self.call(
-                    *args, "probe", status=None, MISE_BLOOD_FALLBACK="/bin/echo"
+                    *args, "probe", status=None, MISEBLOOD_FALLBACK="/bin/echo"
                 )
                 self.assertEqual(result.stdout, "")
             source.unlink()
@@ -1188,7 +1188,7 @@ check = {depends=["first"], run="echo main"}
         script.write_text('#!/bin/sh\n#MISE sources=[{file="x"}]\necho other\n')
         script.chmod(0o700)
         result = self.call(
-            "run", "--dry-run", "probe", MISE_BLOOD_FALLBACK="/bin/echo", status=None
+            "run", "--dry-run", "probe", MISEBLOOD_FALLBACK="/bin/echo", status=None
         )
         self.assertEqual(result.stdout, "")
         self.assertFalse(self.marker.exists())
@@ -1196,7 +1196,7 @@ check = {depends=["first"], run="echo main"}
     def test_untrusted_include_cannot_select_fallback(self):
         self.config.write_text('[task_config]\nincludes = ["../offsite.toml"]\n')
         (self.root / "offsite.toml").write_text('[tasks.x]\nrun=[{task="probe"}]\n')
-        result = self.call("run", "x", status=None, MISE_BLOOD_FALLBACK="/bin/echo")
+        result = self.call("run", "x", status=None, MISEBLOOD_FALLBACK="/bin/echo")
         self.assertEqual(result.stdout, "")
 
     def test_silent_settings_hide_both_streams(self):
@@ -1259,12 +1259,12 @@ DEFAULT = "${NOT_SET:-${NAME}}"
         self.compare("env", "--json", MISE_ENV_SHELL_EXPAND="0")
 
     def test_link_does_not_fall_through_to_an_untrusted_target(self):
-        self.env["MISE_BLOOD_FALLBACK"] = "/bin/echo"
+        self.env["MISEBLOOD_FALLBACK"] = "/bin/echo"
         for args in (("--force", "node@26.0.0", ".."), ("node@26", "..")):
             r = self.call("link", *args, status=None)
             self.assertEqual(r.stdout, "")
         (self.p / "mise.local.toml").write_text('[hooks]\npostinstall="touch marker"\n')
-        self.env.pop("MISE_BLOOD_FALLBACK")
+        self.env.pop("MISEBLOOD_FALLBACK")
         self.call("install", "--dry-run", status=None)
         self.assertFalse(self.marker.exists())
 
@@ -1320,7 +1320,7 @@ env.B = "child"
         self.call("-C", "sub", "tasks", "validate", status=None)
 
     def test_upstream_execution_requires_an_explicit_flag_and_absolute_path(self):
-        self.env["MISE_BLOOD_FALLBACK"] = "/bin/echo"
+        self.env["MISEBLOOD_FALLBACK"] = "/bin/echo"
         self.config.write_text(
             PROBE
             + """[tasks.unsupported]
@@ -1338,12 +1338,12 @@ run = "echo once >> marker; exit 8"
         self.assertFalse(self.marker.exists())
         self.assertEqual(self.call("run", "fail", status=8).stdout, "")
         self.assertEqual(self.marker.read_text(), "once\n")
-        self.call("--upstream", "test", MISE_BLOOD_FALLBACK="echo", status=2)
-        self.call("--upstream", "test", MISE_BLOOD_FALLBACK=str(self.blood), status=2)
+        self.call("--upstream", "test", MISEBLOOD_FALLBACK="echo", status=2)
+        self.call("--upstream", "test", MISEBLOOD_FALLBACK=str(self.blood), status=2)
         self.assertEqual(self.call("--upstream", "a b", "c").stdout, "a b c\n")
 
     def test_unsupported_features_never_redirect_unresolved_paths(self):
-        self.env["MISE_BLOOD_FALLBACK"] = "/bin/echo"
+        self.env["MISEBLOOD_FALLBACK"] = "/bin/echo"
         outside = self.root / "outside"
         outside.mkdir()
         (outside / "script").write_text("#!/bin/sh\necho other\n")
@@ -1378,7 +1378,7 @@ run = "echo once >> marker; exit 8"
             "run",
             "probe",
             MISE_TRUSTED_CONFIG_PATHS="",
-            MISE_BLOOD_FALLBACK="/bin/echo",
+            MISEBLOOD_FALLBACK="/bin/echo",
             status=None,
         )
         self.assertFalse(self.marker.exists())

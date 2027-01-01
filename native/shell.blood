@@ -13,7 +13,7 @@ pub fn safe_path(value: str) -> bool {
 
 priv fn user_shims() -> Option<str> needs { std.sys.Env } {
     for key in ["MISE_SHIMS_DIR", "MISE_DATA_DIR", "XDG_DATA_HOME", "HOME"] {
-        let .Some(bytes) = std.sys.Env.var_bytes(key) else { continue }
+        let .Some(bytes) = std.sys.Env.var_bytes(mbl.layout.key(key)) else { continue }
         let base = bytes.into_str() ?? return .None
         if !safe_path(base) || base == "/" || !std.path.is_normalized(base) || base.starts_with("/nix/") {
             return .None
@@ -21,8 +21,8 @@ priv fn user_shims() -> Option<str> needs { std.sys.Env } {
         return .Some(match key {
             "MISE_SHIMS_DIR" => base,
             "MISE_DATA_DIR" => std.path.join(base, "shims"),
-            "XDG_DATA_HOME" => std.path.join(base, "mise/shims"),
-            _ => std.path.join(base, ".local/share/mise/shims"),
+            "XDG_DATA_HOME" => std.path.join(base, "${mbl.layout.namespace_dir()}/shims"),
+            _ => std.path.join(base, ".local/share/${mbl.layout.namespace_dir()}/shims"),
         })
     }
     .None
@@ -32,39 +32,39 @@ priv fn user_shims() -> Option<str> needs { std.sys.Env } {
 // never interpolate its contents or export private state. A repeated eval
 // leaves the first snapshot intact, including Zsh's unique-path behavior.
 priv const ACTIVATE: str = r#"if [[ -n "${PATH-}" ]] && builtin test "${PATH%%:*}" != @SHIMS@; then
-    if [[ -n "${__MISE_BLOOD_SHIMS_BEFORE+x}${__MISE_BLOOD_SHIMS_AFTER+x}${__MBL_ACTIVE+x}${__MBL_FRAME+x}" ]]; then
-        builtin printf '%s\n' 'mise-blood: shim activation state already exists' >&2
+    if [[ -n "${__MISEBLOOD_SHIMS_BEFORE+x}${__MISEBLOOD_SHIMS_AFTER+x}${__MBL_ACTIVE+x}${__MBL_FRAME+x}" ]]; then
+        builtin printf '%s\n' 'miseblood: shim activation state already exists' >&2
         builtin false
     else
-        __MISE_BLOOD_SHIMS_BEFORE="$PATH"
+        __MISEBLOOD_SHIMS_BEFORE="$PATH"
         builtin export PATH=@SHIMS@:"$PATH"
-        __MISE_BLOOD_SHIMS_AFTER="$PATH"
-        builtin typeset -g +x __MISE_BLOOD_SHIMS_BEFORE __MISE_BLOOD_SHIMS_AFTER
+        __MISEBLOOD_SHIMS_AFTER="$PATH"
+        builtin typeset -g +x __MISEBLOOD_SHIMS_BEFORE __MISEBLOOD_SHIMS_AFTER
     fi
 fi
 "#
 
 // Never revert an intervening edit to PATH or touch Rust mise's hook state.
 priv const DEACTIVATE: str = r#"if [[ "${__MBL_ACTIVE-}" == v1-bash || "${__MBL_ACTIVE-}" == v1-zsh ]] &&
-   builtin typeset -f __mise_blood_remove >/dev/null 2>&1; then
-    \__mise_blood_remove
+   builtin typeset -f __miseblood_remove >/dev/null 2>&1; then
+    \__miseblood_remove
 elif [[ "${__MBL_FRAME-}" == v1-bash || "${__MBL_FRAME-}" == v1-zsh ]] &&
-     builtin typeset -f __mise_blood_restore >/dev/null 2>&1; then
-    \__mise_blood_restore
-elif [[ -n "${__MISE_BLOOD_SHIMS_BEFORE+x}${__MISE_BLOOD_SHIMS_AFTER+x}" ]]; then
-    if [[ -n "${__MISE_BLOOD_SHIMS_BEFORE-}" && -n "${__MISE_BLOOD_SHIMS_AFTER-}" ]] && builtin test "${PATH-}" = "${__MISE_BLOOD_SHIMS_AFTER-}"; then
-        builtin export PATH="$__MISE_BLOOD_SHIMS_BEFORE"
-        builtin unset __MISE_BLOOD_SHIMS_BEFORE __MISE_BLOOD_SHIMS_AFTER
+     builtin typeset -f __miseblood_restore >/dev/null 2>&1; then
+    \__miseblood_restore
+elif [[ -n "${__MISEBLOOD_SHIMS_BEFORE+x}${__MISEBLOOD_SHIMS_AFTER+x}" ]]; then
+    if [[ -n "${__MISEBLOOD_SHIMS_BEFORE-}" && -n "${__MISEBLOOD_SHIMS_AFTER-}" ]] && builtin test "${PATH-}" = "${__MISEBLOOD_SHIMS_AFTER-}"; then
+        builtin export PATH="$__MISEBLOOD_SHIMS_BEFORE"
+        builtin unset __MISEBLOOD_SHIMS_BEFORE __MISEBLOOD_SHIMS_AFTER
     else
-        builtin printf '%s\n' 'mise-blood: PATH changed since activation, leaving it untouched' >&2
+        builtin printf '%s\n' 'miseblood: PATH changed since activation, leaving it untouched' >&2
         builtin false
     fi
 fi
 "#
 
 priv fn supported_environment() -> bool needs { std.sys.Env } {
-    for key in ["MISE_SYSTEM_SHIMS_DIR", "MISE_CONFIG_FILE", "MISE_OVERRIDE_CONFIG_FILENAMES",
-        "MISE_SHIMS_EXCLUDE", "MISE_DISABLE_TOOLS", "__MISE_BLOOD_SHIMS_BEFORE", "__MISE_BLOOD_SHIMS_AFTER"] {
+    for key in [mbl.layout.key("MISE_SYSTEM_SHIMS_DIR"), mbl.layout.key("MISE_CONFIG_FILE"), "MISE_OVERRIDE_CONFIG_FILENAMES",
+        "MISE_SHIMS_EXCLUDE", "MISE_DISABLE_TOOLS", "__MISEBLOOD_SHIMS_BEFORE", "__MISEBLOOD_SHIMS_AFTER"] {
         if std.sys.Env.var_bytes(key).is_some() { return false }
     }
     for key in ["MISE_SAFE", "MISE_PARANOID"] {
@@ -93,21 +93,21 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio } fails { st
         ((shells.contains(args[1]) && args[2] == "--shims") || (args[1] == "--shims" && shells.contains(args[2])))
     let deactivate = args.len() == 2 && args[0] == "deactivate" && shells.contains(args[1])
     if !activate && !deactivate {
-        std.sys.Stdio.eprintln("mise-blood: expected activate bash|zsh --shims or deactivate bash|zsh")
+        std.sys.Stdio.eprintln("miseblood: expected activate bash|zsh --shims or deactivate bash|zsh")
         return 2
     }
     if deactivate { return deactivation()? }
     if !supported_environment() {
-        std.sys.Stdio.eprintln("mise-blood: unsupported shim settings or shell state")
+        std.sys.Stdio.eprintln("miseblood: unsupported shim settings or shell state")
         return 1
     }
     let path = std.sys.Env.var("PATH") ?? ""
     if path.is_empty() || (path.split(":").any { part => !safe_path(part) }) {
-        std.sys.Stdio.eprintln("mise-blood: expected absolute, nonempty PATH entries without control characters")
+        std.sys.Stdio.eprintln("miseblood: expected absolute, nonempty PATH entries without control characters")
         return 1
     }
     let .Some(dir) = user_shims() else {
-        std.sys.Stdio.eprintln("mise-blood: expected one safe absolute user shims directory")
+        std.sys.Stdio.eprintln("miseblood: expected one safe absolute user shims directory")
         return 1
     }
     if path != dir && !path.starts_with("$dir:") {

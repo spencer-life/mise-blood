@@ -110,7 +110,7 @@ priv fn completed(active: Vec<Active>, fd: i32) -> Result<Completion, u8> needs 
     let blocked = child_mask()
     let saved = blocked
     if std.sys.ProcSys.sigmask(std.sys.SIG_BLOCK, mut blocked, mut saved) != 0 {
-        std.sys.Stdio.eprintln("mise-blood could not block SIGCHLD")
+        std.sys.Stdio.eprintln("miseblood could not block SIGCHLD")
         return .Err(1)
     }
     defer restore(saved)
@@ -216,7 +216,7 @@ priv fn execute(
             let interrupted = std.sys.Signals.try_recv(watch) catch { e => { return failure("signals", e) } }
             if interrupted is .Some(sig) { return 128 + sig.number().to_u8() }
             if limit != std.u64.MAX && std.sys.Clock.now() >= limit {
-                std.sys.Stdio.eprintln("mise-blood: run timed out")
+                std.sys.Stdio.eprintln("miseblood: run timed out")
                 return 1
             }
             let id = slot.value
@@ -248,7 +248,7 @@ priv fn execute(
             let budget = jobs[id].commands[step].timeout_ns
             let now = if budget == 0 && limit == std.u64.MAX { 0 } else { std.sys.Clock.now() }
             if now >= limit {
-                std.sys.Stdio.eprintln("mise-blood: run timed out")
+                std.sys.Stdio.eprintln("miseblood: run timed out")
                 return 1
             }
             let deadline = if budget == 0 { limit } else {
@@ -273,7 +273,7 @@ priv fn execute(
         }
         if done.expired && active[done.index].deadline == limit {
             // The owner of active will cancel and reap every process group.
-            std.sys.Stdio.eprintln("mise-blood: run timed out")
+            std.sys.Stdio.eprintln("miseblood: run timed out")
             return 1
         }
         let result = active.swap_remove(done.index) catch { NotFound {} => { return 1 } }
@@ -337,11 +337,11 @@ priv fn run_graph(jobs: Vec<Job>, opts: Options, mut records: Vec<Observation>) 
     std.os.EpollSys, std.os.Libc, std.sys.Clock,
 } {
     if opts.jobs == 0 {
-        std.sys.Stdio.eprintln("mise-blood requires at least one job")
+        std.sys.Stdio.eprintln("miseblood requires at least one job")
         return 2
     }
     let .Some(plan) = schedule(jobs) else {
-        std.sys.Stdio.eprintln("mise-blood received an invalid task dependency order")
+        std.sys.Stdio.eprintln("miseblood received an invalid task dependency order")
         return 1
     }
     let signals: Vec<std.sys.Signal> = [.Int, .Term, .Quit, .Hup]

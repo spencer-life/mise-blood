@@ -65,11 +65,11 @@ class UpdateCompatibility(unittest.TestCase):
         self.c.compare("upgrade", "-n")
         self.c.compare("upgrade", "--dry-run", "--exclude", "go")
         self.c.compare("up", "--dry-run", "node@29.2.0")
-        self.c.env["MISE_NODE_VERSION"] = "28.5.1"
+        self.c.env["MISEBLOOD_TOOL_NODE"] = "28.5.1"
         self.c.compare("outdated", "--json")
         self.c.compare("outdated", "--no-global", "--json")
         self.c.config.unlink()
-        del self.c.env["MISE_NODE_VERSION"]
+        del self.c.env["MISEBLOOD_TOOL_NODE"]
         (self.c.project / ".tool-versions").write_text("nodejs 27.1.0\n")
         self.c.compare("outdated", "--json")
 
@@ -78,7 +78,7 @@ class UpdateCompatibility(unittest.TestCase):
         self.c.env["MISE_TRUSTED_CONFIG_PATHS"] += ":" + folder
         (Path(folder) / "config.toml").write_text('[tools]\nnode="27.2.1"\n')
         self.c.config.write_text('[tools]\nnode="28.3.2"\n')
-        self.c.env["MISE_NODE_VERSION"] = "29.1.2"
+        self.c.env["MISEBLOOD_TOOL_NODE"] = "29.1.2"
         for scope in ("--global", "--no-global"):
             self.c.compare("outdated", scope, "--json")
 

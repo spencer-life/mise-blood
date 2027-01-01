@@ -13,7 +13,7 @@ import time
 import unittest
 from pathlib import Path
 
-from bench.workloads import Fixture
+from bench.workloads import Fixture, paired_env
 
 ROOT = Path(__file__).resolve().parents[1]
 SHELLS = {"bash": ["/bin/bash", "--noprofile", "--norc"], "zsh": ["/bin/zsh", "-df"]}
@@ -49,7 +49,7 @@ class ShellCompletion(unittest.TestCase):
         self.project = fixture.project
         self.config = self.project / "mise.toml"
         self.blood = Path(
-            os.getenv("MISE_BLOOD_BIN", ROOT / "build/mise-blood")
+            os.getenv("MISEBLOOD_BIN", ROOT / "build/miseblood")
         ).resolve()
         self.install_tasks()
 
@@ -82,7 +82,9 @@ class ShellCompletion(unittest.TestCase):
         result = subprocess.run(
             [binary or self.blood, *args],
             cwd=self.project,
-            env={k: v for k, v in (self.env | env).items() if v is not None},
+            env=paired_env(
+                {k: v for k, v in (self.env | env).items() if v is not None}
+            ),
             input=line,
             text=True,
             capture_output=True,
@@ -99,20 +101,20 @@ class ShellCompletion(unittest.TestCase):
 
     def matches(self, line, *flags, **env):
         result = self.call(
-            "--complete-line", "bash", *flags, line="mise-blood " + line, **env
+            "--complete-line", "bash", *flags, line="miseblood " + line, **env
         )
         self.assertEqual(result.splitlines(), sorted(set(result.splitlines())))
         return result.splitlines()
 
     def interactive(self, shell):
         # Use the system shell's real line editor. A harmless function named
-        # mise-blood prints the accepted argv instead of dispatching a task.
-        binary = self.root / "tool's $(touch crossed) @MODE@ [*]" / "mise-blood"
+        # miseblood prints the accepted argv instead of dispatching a task.
+        binary = self.root / "tool's $(touch crossed) @MODE@ [*]" / "miseblood"
         binary.parent.mkdir()
         shutil.copy(self.blood, binary)
         fake = self.root / "fake"
         fake.mkdir()
-        for name in ("mise", "mise-blood", "usage", "curl"):
+        for name in ("mise", "miseblood", "usage", "curl"):
             program = fake / name
             program.write_text("#!/bin/sh\ntouch shadowed\n")
             program.chmod(0o755)
@@ -125,14 +127,14 @@ class ShellCompletion(unittest.TestCase):
             "PROMPT": PROMPT,
             "TERM": "xterm",
             "BINARY": str(binary),
-            "MISE_BLOOD_FALLBACK": str(fake / "mise"),
+            "MISEBLOOD_FALLBACK": str(fake / "mise"),
         }
         shell_argv = [*SHELLS[shell], "-i"]
         pid, fd = pty.fork()
         if pid == 0:
             try:
                 os.chdir(self.project)
-                os.execve(shell_argv[0], shell_argv, env)
+                os.execve(shell_argv[0], shell_argv, paired_env(env))
             finally:
                 os._exit(127)
         try:
@@ -142,7 +144,7 @@ class ShellCompletion(unittest.TestCase):
                 os.write(fd, b"autoload -Uz compinit; compinit -D -i; unsetopt beep\n")
                 read_prompt(fd)
             setup = (
-                r"""mise-blood() { builtin printf 'ARG'; """
+                r"""miseblood() { builtin printf 'ARG'; """
                 r"""builtin printf '<%s>' "$@"; builtin printf '\n'; }; """
                 r"""export BASH_ENV="$HOME/startup"; """
                 f"""eval "$("$BINARY" completion {shell})"\n"""
@@ -165,7 +167,7 @@ class ShellCompletion(unittest.TestCase):
                 ("run evil", "<run><evil>"),
             ):
                 with self.subTest(shell=shell, typed=typed):
-                    os.write(fd, f"mise-blood {typed}\t\n".encode())
+                    os.write(fd, f"miseblood {typed}\t\n".encode())
                     self.assertIn(("ARG" + expected + "\r").encode(), read_prompt(fd))
             os.write(fd, b"exit\n")
             _, result = os.waitpid(pid, 0)
@@ -216,20 +218,20 @@ class ShellCompletion(unittest.TestCase):
         builtin complete -F existing mise
         old=$(complete -p mise)
         eval "$("$1" completion bash)"
-        COMP_LINE='mise-blood run al'
-        __mise_blood_complete
+        COMP_LINE='miseblood run al'
+        __miseblood_complete
         [[ "${COMPREPLY[*]}" == alpha ]]
         eval "$("$1" --no-config completions bash)"
-        __mise_blood_complete
+        __miseblood_complete
         [[ "${#COMPREPLY[@]}" == 0 ]]
-        COMP_LINE='mise-blood tas'
-        __mise_blood_complete
+        COMP_LINE='miseblood tas'
+        __miseblood_complete
         [[ "${COMPREPLY[*]}" == 'task tasks' ]]
         [[ "$(complete -p mise)" == "$old" ]]
         """
         result = subprocess.run(
             [*SHELLS["bash"], "-c", script, "fixture", self.blood],
-            env=self.env,
+            env=paired_env(self.env),
             cwd=self.project,
             capture_output=True,
             text=True,
@@ -243,7 +245,7 @@ class ShellCompletion(unittest.TestCase):
     def test_zsh_does_not_initialize_completion_on_its_own(self):
         script = r"""
         if eval "$("$1" completion zsh)"; then exit 3; fi
-        if (( $+functions[__mise_blood_complete] )); then exit 4; fi
+        if (( $+functions[__miseblood_complete] )); then exit 4; fi
         mkdir -m 777 "$HOME/unsafe" || exit 6
         fpath+=("$HOME/unsafe")
         autoload -Uz compinit
@@ -253,11 +255,11 @@ class ShellCompletion(unittest.TestCase):
         compdef existing mise
         eval "$("$1" completions zsh)"
         [[ "$_comps[mise]" == existing ]] || exit 5
-        [[ "$_comps[mise-blood]" == __mise_blood_complete ]]
+        [[ "$_comps[miseblood]" == __miseblood_complete ]]
         """
         result = subprocess.run(
             [*SHELLS["zsh"], "-c", script, "fixture", self.blood],
-            env=self.env,
+            env=paired_env(self.env),
             cwd=self.project,
             capture_output=True,
             text=True,
@@ -409,7 +411,7 @@ usage = 'complete "value" run="touch expanded"'
             with self.subTest(typed=typed):
                 self.assertEqual(
                     self.matches(
-                        typed, MISE_BLOOD_FALLBACK=str(trap), MISE_AUTO_INSTALL="1"
+                        typed, MISEBLOOD_FALLBACK=str(trap), MISE_AUTO_INSTALL="1"
                     ),
                     expected,
                 )

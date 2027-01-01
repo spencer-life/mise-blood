@@ -13,15 +13,12 @@ pub struct Pin {
 
 priv fn roots() -> Roots needs { std.sys.Env } {
     let home = std.sys.home_dir() ?? ""
-    let base = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "$home/.local/share"
-    let data = std.sys.Env.var_non_empty("MISE_DATA_DIR") ?? "$base/mise"
-    let state = std.sys.state_dir() ?? "$home/.local/state"
-    let cache = std.sys.cache_dir() ?? "$home/.cache"
+    let data = mbl.layout.data_dir()
     Roots {
         tilde_home: std.sys.Env.var_non_empty("MISE_TILDE_HOME") ?? home.clone(),
-        installs: std.sys.Env.var_non_empty("MISE_INSTALLS_DIR") ?? "$data/installs",
-        state: std.sys.Env.var_non_empty("MISE_STATE_DIR") ?? "$state/mise",
-        cache: std.sys.Env.var_non_empty("MISE_CACHE_DIR") ?? "$cache/mise",
+        installs: mbl.layout.value("MISE_INSTALLS_DIR") ?? "$data/installs",
+        state: mbl.layout.state_dir(),
+        cache: mbl.layout.cache_dir(),
     }
 }
 
@@ -329,7 +326,7 @@ priv fn bin_dirs(path: str, backend: str, managed: bool = false) -> Vec<str> nee
     if managed && standalone_aqua(backend) {
         // Rust uses the slot root for these standalone programs. A native
         // receipt (validated in resolve) identifies our extracted bin tree.
-        if !absent("$path/.mise-blood.toml") { return ["$path/bin"] }
+        if !absent("$path/.miseblood.toml") { return ["$path/bin"] }
         return [path.clone()]
     }
     if backend.starts_with("github:") || backend.starts_with("gitlab:") || backend.starts_with("forgejo:") {
@@ -454,10 +451,8 @@ priv fn effective_requests(c: Catalog) -> Map<str, Request> needs { std.sys.Env 
         if req.cli { out.insert(name.clone(), req) }
     }
     for (key, value) in std.sys.Env.vars() {
-        if !key.starts_with("MISE_") || !key.ends_with("_VERSION") || key.len() <= 13 { continue }
-        if key == "MISE_INSTALL_VERSION" || key == "MISE_TOOL_VERSION" { continue }
-        let name = unalias(folder(key[5..key.len() - 8]))
-        if !valid_name(name) || out.contains(name) { continue }
+        let .Some(name) = override_tool(key) else { continue }
+        if out.contains(name) { continue }
         let versions = std.text.split_whitespace(value)
         if !versions.is_empty() { out.insert(name, Request { source: key.clone(), root: c.cwd.clone(), versions }) }
     }
@@ -536,7 +531,7 @@ pub fn resolve(c: Catalog, use_environment: bool = true) -> Resolved needs { std
             // A command-line override inherits the configured tool's lock owner.
             // Check its original specifier, even when the exact release exists.
             // Environment-only selections, system and path requests are unbound.
-            if strict && pinned.is_none() && !req.source.starts_with("MISE_") &&
+            if strict && pinned.is_none() && !req.source.starts_with("MISEBLOOD_TOOL_") &&
                 spec != "system" && !spec.starts_with("path:") {
                 fail std.sys.io(.Denied, "$key request is not in the lockfile (${lock_path(source)})")
             }
@@ -546,14 +541,14 @@ pub fn resolve(c: Catalog, use_environment: bool = true) -> Resolved needs { std
                 r.unsupported.push("unsupported version request for $key")
                 continue
             }
-            if req.source.starts_with("MISE_") && req.versions.len() > 1 {
+            if req.source.starts_with("MISEBLOOD_TOOL_") && req.versions.len() > 1 {
                 v.original = std.sys.Env.var(req.source) ?? spec.clone()
             }
             if idiomatic {
                 v.idiomatic = true
                 v.requested = spec.clone()
             }
-            v.may_fetch = c.installing && !locked && !strict && table.is_empty() && !req.source.starts_with("MISE_")
+            v.may_fetch = c.installing && !locked && !strict && table.is_empty() && !req.source.starts_with("MISEBLOOD_TOOL_")
             if pinned is .Some(pin) {
                 let release = pin.release.clone()
                 if !valid_name(pin.backend) || pin.backend != v.backend || !pin.versioned ||

@@ -26,7 +26,7 @@ test "task history settings default to twenty and environment overrides typed co
 
 test "task history never writes through a virtual filesystem" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc, std.sys.Clock.Fixed } {
-        std.sys.Env.Test.set("MISE_STATE_DIR", "/fixture/state")
+        std.sys.Env.Test.set("MISEBLOOD_STATE_DIR", "/fixture/state")
         let jobs: Vec<mbl.runner.Job> = [mbl.runner.Job { name: "demo" }]
         let event = mbl.runner.Observation { status: .Ok, exit_code: .Some(0) }
         assert (try write_history("/work", jobs, [event], 20)).is_err()
@@ -40,7 +40,7 @@ test "task history orders late completions by start and bounds each task indepen
         defer std.r#test.TempDir.close_quiet(move temp)
         let base = temp.path()
         provide { std.sys.Env.Test } {
-            std.sys.Env.Test.set("MISE_STATE_DIR", "$base/state")
+            std.sys.Env.Test.set("MISEBLOOD_STATE_DIR", "$base/state")
             let job = mbl.runner.Job { name: "work", display: ["private"] }
             let ignored = mbl.runner.Observation {}
             assert write_history(base, [job.clone()], [ignored], 3)?
@@ -63,7 +63,7 @@ test "task history orders late completions by start and bounds each task indepen
             assert summary.runs == 3 && summary.failures == 1 && summary.median_ms == .Some(30)
             assert summary.last_status == "ok" && summary.last_started_at == "1970-01-01T00:00:04Z"
             assert history_index(base, [], "upstream").is_empty()
-            let file = "$base/state/mise-blood/task-history/${record_id(base)}/${record_id("work")}.json"
+            let file = "$base/state/miseblood/task-history/${record_id(base)}/${record_id("work")}.json"
             let raw = std.sys.Fs.read_text(file)?
             assert !raw.contains("private")
             let data: SavedFile = std.json.decode(raw)?

@@ -7,7 +7,7 @@ later, inotify and an executable `/tmp`. From the repository root, run the
 
 ```sh
 before="$(/usr/bin/python3 -c 'import shutil; print(shutil.which("mise"))')"
-after="$PWD/build/mise-blood"
+after="$PWD/build/miseblood"
 /usr/bin/python3 bench/shell_compare.py --before "$before" --after "$after" --check-only
 /usr/bin/python3 bench/shell_compare.py --before "$before" --after "$after" \
   --warmup 8 --runs 60 --out build/bash-results

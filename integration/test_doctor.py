@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from bench.workloads import Fixture, script
+from bench.workloads import Fixture, paired_env, script
 
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = "fixture_private_marker"
@@ -16,7 +16,7 @@ PRIVATE = "fixture_private_marker"
 class DoctorTests(unittest.TestCase):
     def setUp(self):
         self.blood = Path(
-            os.getenv("MISE_BLOOD_BIN", ROOT / "build/mise-blood")
+            os.getenv("MISEBLOOD_BIN", ROOT / "build/miseblood")
         ).resolve()
         tmp = tempfile.TemporaryDirectory(prefix=PRIVATE)
         self.addCleanup(tmp.cleanup)
@@ -25,7 +25,7 @@ class DoctorTests(unittest.TestCase):
         self.node = self.f.install / "bin/node"
         self.env = self.f.env
         self.env["MISE_PRIVATE_VALUE"] = PRIVATE
-        self.env["MISE_BLOOD_FALLBACK"] = str(self.node)
+        self.env["MISEBLOOD_FALLBACK"] = str(self.node)
         script(self.node, "#!/bin/sh\necho unexpected > executed\n")
 
     def snapshot(self):
@@ -41,7 +41,7 @@ class DoctorTests(unittest.TestCase):
         result = subprocess.run(
             [self.blood, *args],
             cwd=self.f.project,
-            env=self.env,
+            env=paired_env(self.env),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -73,8 +73,8 @@ class DoctorTests(unittest.TestCase):
         self.env["__MISE_DIFF"] = PRIVATE
         data = self.report()
         self.assertEqual(self.invoke("doctor", "-J"), self.invoke("dr", "--json"))
-        self.assertEqual(data["warnings"], [])
-        self.assertTrue(data["activated"])
+        self.assertIn("No activation marker", str(data["warnings"]))
+        self.assertFalse(data["activated"])
         self.assertFalse(data["shims_on_path"])
         self.assertEqual(data["config"], "trusted")
         self.assertEqual(data["environment"], "ok")
@@ -114,12 +114,12 @@ class DoctorTests(unittest.TestCase):
 eval "$("$1" activate "$2")" || exit 1
 "$1" doctor --json || exit 2
 eval "$("$1" deactivate)" || exit 3
-test -z "${__MISE_BLOOD_SHELL+x}" || exit 4
+test -z "${__MISEBLOOD_SHELL+x}" || exit 4
 """
                 result = subprocess.run(
                     [f"/bin/{shell}", *flags, "-c", cmd, "test", self.blood, shell],
                     cwd=self.f.project,
-                    env=self.env | {"SHELL": f"/bin/{shell}"},
+                    env=paired_env(self.env | {"SHELL": f"/bin/{shell}"}),
                     text=True,
                     capture_output=True,
                     timeout=5,

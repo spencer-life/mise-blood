@@ -106,9 +106,9 @@ test "writes require a trusted path component and never target global locations"
         let args: Vec<str> = ["set", "FOO=secret"]
         assert run(cwd, args, [])? == 1
         assert run(cwd, args, [dir.join("proj")?])? == 1
-        std.sys.Env.Test.set("MISE_CONFIG_DIR", cwd)
+        std.sys.Env.Test.set("MISEBLOOD_CONFIG_DIR", cwd)
         assert run(cwd, args, [dir.path().clone()])? == 1
-        std.sys.Env.Test.set("MISE_CONFIG_DIR", "")
+        std.sys.Env.Test.set("MISEBLOOD_CONFIG_DIR", "")
         std.sys.Env.Test.set("MISE_GLOBAL_CONFIG_FILE", path)
         assert run(cwd, args, [dir.path().clone()])? == 1
         assert !std.sys.Fs.exists(path)?

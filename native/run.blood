@@ -176,7 +176,7 @@ priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
         if !req.help { continue }
         let .Some(t) = b.tasks.get_view(canonical_name(b, req.name)) else { fail invalid("unknown task: ${req.name}") }
         if t.spec.get_bool("raw_args") ?? false { continue }
-        output("Usage: mise-blood run ${std.text.escape_term_hazards(task_label(t))} [-- ARGS]\n")?
+        output("Usage: miseblood run ${std.text.escape_term_hazards(task_label(t))} [-- ARGS]\n")?
         if !t.description.is_empty() { output("${terminal_block(t.description)}\n")? }
         if !t.usage.is_empty() { output("${terminal_block(t.usage)}\n")? }
         return 0
@@ -231,7 +231,7 @@ priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
     // History is best effort and runs only after all children are reaped.
     let recorded = write_history(root, jobs, events, cfg.history_limit.to_u64()) ?? false
     if !recorded && cli.verbose && !cli.silent {
-        std.sys.Stdio.eprintln("mise-blood: could not record all task history")
+        std.sys.Stdio.eprintln("miseblood: could not record all task history")
     }
     rc
 }

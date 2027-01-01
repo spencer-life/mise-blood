@@ -263,16 +263,16 @@ priv fn local_link(c: Catalog, args: Vec<str>, cwd: str, trusted: Vec<str>) -> O
     if c.disabled.contains(tool) || std.sys.Env.var_non_empty("MISE_DISABLE_TOOLS").is_some() {
         return .None
     }
-    let data = std.sys.Env.var_non_empty("MISE_DATA_DIR") ?? ""
+    let data = mbl.layout.value("MISE_DATA_DIR") ?? ""
     let dirs = roots()
     dirs.trusted = trusted.clone()
     dirs.other_grants = c.other_grants.clone()
-    if !canonical(data) { return .Some(reject("link requires an explicit existing canonical MISE_DATA_DIR")) }
+    if !canonical(data) { return .Some(reject("link requires an explicit existing canonical MISEBLOOD_DATA_DIR")) }
     if dirs.installs != "$data/installs" { return .None }
     if !core_slot(dirs.installs, tool) { return .Some(reject("unsafe install path or incompatible backend")) }
     if !absent("${dirs.installs}/.mise") { return .None }
-    if std.sys.Env.var_non_empty("MISE_CACHE_DIR").is_none() || !canonical(dirs.cache) {
-        return .Some(reject("link requires an explicit existing canonical MISE_CACHE_DIR"))
+    if mbl.layout.value("MISE_CACHE_DIR").is_none() || !canonical(dirs.cache) {
+        return .Some(reject("link requires an explicit existing canonical MISEBLOOD_CACHE_DIR"))
     }
     let raw = std.path.join(cwd, args[2])
     let source = std.path.normalize(raw)

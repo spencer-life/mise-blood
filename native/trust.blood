@@ -75,7 +75,7 @@ priv fn read_grants(dir: std.os.DirFd) -> Grants
 
 priv fn stored_grants() -> Grants
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
-    let dir = state_dir(["mise-blood"], true, false) catch {
+    let dir = state_dir(["miseblood"], true, false) catch {
         std.os.Errno { code } if code == std.os.ENOENT => return Grants { version: 1, roots: [] },
         e => fail e,
     }
@@ -99,14 +99,14 @@ priv fn apply_grants(mut p: Project, grants: Grants)
 priv fn trust_roots(mut p: Project, home: str)
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     // Explicit environment isolation also disables persisted approvals.
-    if std.sys.Env.var_bytes("MISE_TRUSTED_CONFIG_PATHS").is_none() {
+    if std.sys.Env.var_bytes("MISEBLOOD_TRUSTED_CONFIG_PATHS").is_none() {
         let root = state_root() ?? return
-        if !(std.sys.Fs.exists("$root/mise-blood/$TRUST_FILE") ?? false) { return }
+        if !(std.sys.Fs.exists("$root/miseblood/$TRUST_FILE") ?? false) { return }
         let grants = stored_grants() ?? return
         apply_grants(mut p, grants)
         return
     }
-    let trusted = std.sys.Env.var_non_empty("MISE_TRUSTED_CONFIG_PATHS") ?? ""
+    let trusted = std.sys.Env.var_non_empty("MISEBLOOD_TRUSTED_CONFIG_PATHS") ?? ""
     for value in trusted.split(":") {
         if value.is_empty() { continue }
         if value.starts_with("~/") && !std.path.is_abs(home) {
@@ -120,7 +120,7 @@ priv fn trust_roots(mut p: Project, home: str)
 
 priv fn change_grant(path: str, remove: bool) -> bool
     needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
-    let dir = state_dir(["mise-blood"], true, !remove) catch {
+    let dir = state_dir(["miseblood"], true, !remove) catch {
         std.os.Errno { code } if remove && code == std.os.ENOENT => return false,
         e => fail e,
     }
@@ -161,7 +161,7 @@ priv fn grant_command(cli: Cli) -> u8
     if path == "/" || std.text.escape_term_hazards(path) != path || (!remove && std.path.resolve(target)? != path) {
         fail invalid("use a real, non-root project directory without symbolic links")
     }
-    let isolated = std.sys.Env.var_bytes("MISE_TRUSTED_CONFIG_PATHS").is_some()
+    let isolated = std.sys.Env.var_bytes("MISEBLOOD_TRUSTED_CONFIG_PATHS").is_some()
     if show {
         if !(std.sys.Fs.stat(path)?.kind is .Dir) { fail invalid("expected a project directory") }
         let p = Project { cwd: path.clone(), config_dir: "" }
@@ -171,14 +171,14 @@ priv fn grant_command(cli: Cli) -> u8
             let grants = stored_grants() ?? fail invalid("cannot read the private trust file")
             apply_grants(mut p, grants)
         }
-        let source = if isolated { "MISE_TRUSTED_CONFIG_PATHS" } else { "mise-blood" }
+        let source = if isolated { "MISEBLOOD_TRUSTED_CONFIG_PATHS" } else { "miseblood" }
         let visible = if authorized(p, path)? { "trusted" } else { "untrusted" }
         output("$visible: $path ($source)\n")?
         return 0
     }
     if !remove {
         check_policy(Project { cwd: path.clone(), config_dir: "" })?
-        if isolated { fail invalid("unset MISE_TRUSTED_CONFIG_PATHS to save a directory approval") }
+        if isolated { fail invalid("unset MISEBLOOD_TRUSTED_CONFIG_PATHS to save a directory approval") }
         let _ = grant_identity(path) ?? fail invalid("expected an owned project directory with birth time, private write access and no symlinks, outside the home root")
     }
     let changed = change_grant(path, remove) ?? fail invalid("cannot update the private trust file. Inspect the state directory and permissions")
@@ -186,7 +186,7 @@ priv fn grant_command(cli: Cli) -> u8
         let label = if !remove { "trusted directory and descendants" }
             else if changed { "removed exact approval" } else { "no exact approval" }
         output("$label: $path\n")?
-        if remove { output("Ancestor approvals and MISE_TRUSTED_CONFIG_PATHS still apply. Check with trust --show.\n")? }
+        if remove { output("Ancestor approvals and MISEBLOOD_TRUSTED_CONFIG_PATHS still apply. Check with trust --show.\n")? }
     }
     0
 }

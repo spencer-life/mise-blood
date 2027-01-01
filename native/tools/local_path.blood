@@ -22,7 +22,7 @@ priv fn tool_path(raw: str, origin: PathOrigin, home: str) -> str
     let base = if std.path.is_abs(raw) { "/" }
         else if raw == "~" || raw.starts_with("~/") { home.clone() }
         // Environment selections see -C, explicit CLI selectors retain the original cwd.
-        else if origin.source.starts_with("MISE_") && !origin.root.is_empty() { origin.root.clone() }
+        else if origin.source.starts_with("MISEBLOOD_TOOL_") && !origin.root.is_empty() { origin.root.clone() }
         else if !std.path.is_abs(origin.source) { std.path.resolve(".")? }
         else if fragment || origin.root.is_empty() { parent }
         else { origin.root.clone() }

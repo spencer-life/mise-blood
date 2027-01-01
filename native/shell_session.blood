@@ -1,11 +1,16 @@
 namespace mbl
 
+// Validate both command output and remembered keys. A stale frame must
+// never restore or clear a Rust mise selector.
+priv const SESSION_TOOL_KEY: str = r#"[[ "$__mb_key" == MISEBLOOD_TOOL_[A-Z0-9]* &&
+                   "$__mb_key" != *[!A-Z0-9_]* && "$__mb_key" != *__* && "$__mb_key" != *_ ]]"#
+
 // Only the pinned binary supplies commands. Read its export/unset lines as
 // data, preflight every destination and never evaluate selector output.
 // Ordinary commands keep the user's argv, including --upstream and help.
-priv const SESSION_REGISTER: str = r#"    if ! builtin alias mise-blood >/dev/null 2>&1 && ! builtin typeset -f mise-blood >/dev/null 2>&1; then
+priv const SESSION_REGISTER: str = r#"    if ! builtin alias miseblood >/dev/null 2>&1 && ! builtin typeset -f miseblood >/dev/null 2>&1; then
         builtin typeset -gA __MBL_TOOL_OLD __MBL_TOOL_LAST
-        function mise-blood {
+        function miseblood {
             @LOCAL@
             local -a __mb_binding
             __mb_binding=(@EXE@)
@@ -34,13 +39,13 @@ priv const SESSION_REGISTER: str = r#"    if ! builtin alias mise-blood >/dev/nu
             if [[ -n "$__mb_scope" ]]; then
                 case "$__mb_verb" in
                     shell|sh|deactivate)
-                        builtin printf '%s\n' 'mise-blood: use the active directory and profile for shell changes' >&2
+                        builtin printf '%s\n' 'miseblood: use the active directory and profile for shell changes' >&2
                         return 1 ;;
                 esac
             fi
             if builtin test "$__mb_verb" = deactivate && (( @DEPTH@ == 0 )) &&
                { (( __mb_tail == 0 )) || { (( __mb_tail == 1 )) && builtin test "$__mb_last" = @SHELL@; }; }; then
-                \__mise_blood_remove
+                \__miseblood_remove
                 return $?
             fi
             if ! builtin test "$__mb_verb" = shell && ! builtin test "$__mb_verb" = sh; then
@@ -48,7 +53,7 @@ priv const SESSION_REGISTER: str = r#"    if ! builtin alias mise-blood >/dev/nu
                 # argv. A per-command -E still takes precedence.
                 if (( ${#__mb_binding[@]} == 3 )) && ! builtin test "$__mb_verb" = --upstream; then
                     if builtin typeset -p -- MISE_ENV >/dev/null 2>&1 && ! @ENV_SCALAR@; then
-                        builtin printf '%s\n' 'mise-blood: protected MISE_ENV prevents profile selection' >&2
+                        builtin printf '%s\n' 'miseblood: protected MISE_ENV prevents profile selection' >&2
                         return 1
                     fi
                     builtin local -x MISE_ENV="@PROFILE@" || return 1
@@ -73,28 +78,28 @@ priv const SESSION_REGISTER: str = r#"    if ! builtin alias mise-blood >/dev/nu
             # Read the unmodified parent environment, not values applied by
             # the current project. This restore is local to the subshell.
             __mb_lines="$(
-                if [[ -n "${__MBL_FRAME-}" ]]; then \__mise_blood_restore || exit 1; fi
+                if [[ -n "${__MBL_FRAME-}" ]]; then \__miseblood_restore || exit 1; fi
                 exec @EXE@ "$@"
             )" || return $?
             [[ -n "$__mb_lines" ]] || return 0
             while IFS= builtin read -r __mb_line; do
                 case "$__mb_line" in
-                    'export MISE_'*'_VERSION='*)
+                    'export MISEBLOOD_TOOL_'*'='*)
                         __mb_key="${__mb_line#export }"
                         __mb_key="${__mb_key%%=*}"
                         __mb_value="${__mb_line#*=}"
                         [[ -n "$__mb_value" && "$__mb_value" != *[!a-zA-Z0-9._+-]* ]] || return 1
                         ;;
-                    'unset MISE_'*'_VERSION')
+                    'unset MISEBLOOD_TOOL_'*)
                         __mb_key="${__mb_line#unset }"
                         __mb_value=''
                         __mb_unset=yes
                         ;;
                     *) return 1 ;;
                 esac
-                [[ "$__mb_key" == MISE_?*_VERSION && "$__mb_key" != *[!a-zA-Z0-9_]* ]] || return 1
+                @TOOL_KEY@ || return 1
                 if builtin typeset -p -- "$__mb_key" >/dev/null 2>&1 && ! @SCALAR@; then
-                    builtin printf '%s\n' 'mise-blood: protected shell tool variable' >&2
+                    builtin printf '%s\n' 'miseblood: protected shell tool variable' >&2
                     return 1
                 fi
                 __mb_next[$__mb_key]="$__mb_value"
@@ -103,15 +108,15 @@ priv const SESSION_REGISTER: str = r#"    if ! builtin alias mise-blood >/dev/nu
                 # Compute a normal hook frame with the proposed overrides.
                 # The current frame remains intact on any resolution error.
                 __mb_frame="$(
-                    if [[ -n "${__MBL_FRAME-}" ]]; then \__mise_blood_restore || exit 1; fi
+                    if [[ -n "${__MBL_FRAME-}" ]]; then \__miseblood_restore || exit 1; fi
                     for __mb_key in "@NEW_KEYS@"; do
                         builtin export "$__mb_key=${__mb_next[$__mb_key]}" || exit 1
                     done
                     exec @EXE@ hook-env -s @SHELL@
                 )" || return $?
-                if [[ -n "${__MBL_FRAME-}" ]]; then \__mise_blood_restore || return 1; fi
+                if [[ -n "${__MBL_FRAME-}" ]]; then \__miseblood_restore || return 1; fi
                 if ! builtin eval "$__mb_frame"; then
-                    \__mise_blood_hook || :
+                    \__miseblood_hook || :
                     return 1
                 fi
             fi
@@ -130,11 +135,11 @@ priv const SESSION_REGISTER: str = r#"    if ! builtin alias mise-blood >/dev/nu
                     builtin export "$__mb_key=${__mb_next[$__mb_key]}" || return 1
                 fi
             done
-            if [[ "$__mb_unset" == yes ]]; then \__mise_blood_hook || :; fi
+            if [[ "$__mb_unset" == yes ]]; then \__miseblood_hook || :; fi
             return 0
         }
         builtin typeset -g __MBL_WRAPPER
-        __MBL_WRAPPER="$(builtin typeset -f mise-blood)"
+        __MBL_WRAPPER="$(builtin typeset -f miseblood)"
     fi
 "#
 
@@ -143,6 +148,7 @@ priv const SESSION_REGISTER: str = r#"    if ! builtin alias mise-blood >/dev/nu
 priv const SESSION_REMOVE: str = r#"        if [[ -n "${__MBL_WRAPPER-}" ]]; then
             local __mb_key
             for __mb_key in "@OLD_KEYS@"; do
+                @TOOL_KEY@ || continue
                 if [[ -n "${__MBL_TOOL_LAST[$__mb_key]}" ]] && @SCALAR@ &&
                    builtin test "@VALUE@" = "${__MBL_TOOL_LAST[$__mb_key]}"; then
                     if [[ -n "${__MBL_TOOL_OLD[$__mb_key]}" ]]; then
@@ -152,8 +158,8 @@ priv const SESSION_REMOVE: str = r#"        if [[ -n "${__MBL_WRAPPER-}" ]]; the
                     fi
                 fi
             done
-            if builtin test "$(builtin typeset -f mise-blood 2>/dev/null || :)" = "$__MBL_WRAPPER"; then
-                builtin unset -f mise-blood
+            if builtin test "$(builtin typeset -f miseblood 2>/dev/null || :)" = "$__MBL_WRAPPER"; then
+                builtin unset -f miseblood
             fi
             builtin unset -v __MBL_TOOL_OLD __MBL_TOOL_LAST __MBL_WRAPPER
         fi
@@ -161,6 +167,7 @@ priv const SESSION_REMOVE: str = r#"        if [[ -n "${__MBL_WRAPPER-}" ]]; the
 
 priv fn session_script(text: str, bash: bool) -> str {
     text.replace("@BINARY@", if bash { r"${__mb_binding[0]}" } else { r"${__mb_binding[1]}" })
+        .replace("@TOOL_KEY@", SESSION_TOOL_KEY)
         .replace("@ENV_SCALAR@", shell_scalar(if bash { "bash" } else { "zsh" }, "MISE_ENV"))
         .replace("@PROFILE@", if bash { r"${__mb_binding[2]}" } else { r"${__mb_binding[3]}" })
         .replace("@DEPTH@", if bash { "BASH_SUBSHELL" } else { "ZSH_SUBSHELL" })

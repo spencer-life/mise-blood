@@ -108,7 +108,7 @@ priv fn write_marker(tree: str, pending: Pending)
     needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
     let root = pinned_root(tree)?
     defer std.os.DirFd.close_quiet(move root)
-    let marker = new_member(root, ".mise-blood.toml", false)?
+    let marker = new_member(root, ".miseblood.toml", false)?
     defer std.os.close_quiet(move marker)
     let v = pending.version
     let text = "short = \"${v.name}\"\nfull = \"${v.backend}\"\nversion = \"${v.version}\"\nsha256 = \"${pending.asset.checksum}\"\n"

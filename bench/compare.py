@@ -30,6 +30,7 @@ from workloads import (
     Fixture,
     check_edit,
     expect,
+    paired_env,
     validate,
 )
 
@@ -50,6 +51,15 @@ def timeout(_signum, _frame):
     raise TimeoutError("command exceeded 30 seconds")
 
 
+def benchmark_env(fixture):
+    """Point both clients at this fixture, including late repository overrides."""
+    env = fixture.env.copy()
+    if "MISEBLOOD_USE_MISE_DIRS" in env:
+        raise ValueError("benchmarks require explicit fixture directories")
+    env.setdefault("MISE_SHIMS_DIR", str(Path(env["MISE_DATA_DIR"]) / "shims"))
+    return paired_env(env)
+
+
 def run(binary, args, fixture, *, rss=False, expected_status=0):
     """Use files so wait4 can collect CPU time without pipe stalls."""
     command = [str(binary), *args]
@@ -66,9 +76,10 @@ def run(binary, args, fixture, *, rss=False, expected_status=0):
             (os.POSIX_SPAWN_DUP2, out.fileno(), 1),
             (os.POSIX_SPAWN_DUP2, err.fileno(), 2),
         ]
+        env = benchmark_env(fixture)
         start = time.perf_counter_ns()
         pid = os.posix_spawn(
-            command[0], command, fixture.env, file_actions=actions, setpgroup=0
+            command[0], command, env, file_actions=actions, setpgroup=0
         )
         try:
             signal.alarm(30)
@@ -132,7 +143,7 @@ def wrote_history(fixture):
     state = Path(fixture.env["MISE_STATE_DIR"])
     return any(
         any((folder / "task-history").rglob("*.json"))
-        for folder in (state, state / "mise-blood")
+        for folder in (state, state / "miseblood")
     )
 
 
@@ -220,7 +231,7 @@ def describe(binary, fixture, *, python=False):
             raise ValueError("expected system Python for the JSON workload")
         family = "Python"
     else:
-        family = "mise-blood" if version.startswith("mise-blood ") else "mise"
+        family = "miseblood" if version.startswith("miseblood ") else "mise"
     release = re.search(r"\d+(?:\.\d+){1,3}", version).group()
     with binary.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
@@ -443,7 +454,7 @@ def report(data):
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--before", type=Path, help="absolute path to upstream mise")
-    parser.add_argument("--after", type=Path, help="absolute path to built mise-blood")
+    parser.add_argument("--after", type=Path, help="absolute path to built miseblood")
     parser.add_argument(
         "--out", type=Path, help="destination for raw.json and summary.md"
     )

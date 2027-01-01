@@ -1,4 +1,4 @@
-# Working on mise-blood
+# Working on miseblood
 
 This is a native Blood CLI for Linux. Preserve the installed Rust mise, shell
 startup files, and unrelated work. Read the relevant README sections and confirm

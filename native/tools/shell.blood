@@ -1,18 +1,34 @@
 namespace mbl.tools
 
+priv const TOOL_OVERRIDE_PREFIX: str = "MISEBLOOD_TOOL_"
+
+priv fn override_key(short: str) -> str {
+    let suffix = std.text.ascii_upper_str(short).replace("-", "_")
+    "$TOOL_OVERRIDE_PREFIX$suffix"
+}
+
+// Only canonical Blood keys can select tools or be removed by the shell.
+pub fn override_tool(key: str) -> Option<str> {
+    if !key.starts_with(TOOL_OVERRIDE_PREFIX) ||
+        key.len() > TOOL_OVERRIDE_PREFIX.len() + 160 { return .None }
+    let short = folder(key[TOOL_OVERRIDE_PREFIX.len()..])
+    if short.is_empty() || short == "tool" || short == "install" || key != override_key(short) { return .None }
+    .Some(unalias(short))
+}
+
 // The environment stores a short name, never a backend ID or a path.
 // Reject selectors that would decode as a different tool on the next prompt.
 pub fn shell_selector(spec: str, unset: bool) -> Option<(str, str)> {
     let (name, version) = split_spec(spec)
     if !valid_name(name) || spec.ends_with("@") || name.len() > 160 { return .None }
     let short = folder(name)
-    if short.is_empty() || short == "install" || short == "tool" { return .None }
     if !unset && short != name { return .None }
     if (!unset || !version.is_empty()) && !asset_label(std.text.strip_prefix(version, "prefix:") ?? version.clone()) {
         return .None
     }
-    let key = std.text.ascii_upper_str(short).replace("-", "_")
-    .Some((name, "MISE_${key}_VERSION"))
+    let key = override_key(short)
+    if override_tool(key).is_none() { return .None }
+    .Some((name, key))
 }
 
 // No install, proxy creation or tool subprocess. An empty version directory
@@ -30,14 +46,25 @@ pub fn shell_ready(tool: Version) -> bool needs { std.sys.Fs, std.sys.Env } {
 }
 
 test "shell selections round trip through kebab case names and protect hook state" {
-    assert shell_selector("nodejs@24", false) == .Some(("node", "MISE_NODE_VERSION"))
-    assert shell_selector("core:go@prefix:1.26", false) == .Some(("go", "MISE_GO_VERSION"))
-    assert shell_selector("my-tool@system", false) == .Some(("my-tool", "MISE_MY_TOOL_VERSION"))
-    assert shell_selector("aqua:foo/bar", true) == .Some(("aqua:foo/bar", "MISE_AQUA_FOO_BAR_VERSION"))
+    assert shell_selector("nodejs@24", false) == .Some(("node", "MISEBLOOD_TOOL_NODE"))
+    assert shell_selector("core:go@prefix:1.26", false) == .Some(("go", "MISEBLOOD_TOOL_GO"))
+    assert shell_selector("my-tool@system", false) == .Some(("my-tool", "MISEBLOOD_TOOL_MY_TOOL"))
+    assert shell_selector("aqua:foo/bar", true) == .Some(("aqua:foo/bar", "MISEBLOOD_TOOL_AQUA_FOO_BAR"))
     for bad in ["node", "node@", "node@path:bin", "my_tool@1", "aqua:a/b@1", "node@1;who", "node@1 2", "node@.."] {
         assert shell_selector(bad, false).is_none()
     }
     for bad in ["tool", "install", "a[0]", "x/../y", "a b", "x\nfoo"] {
         assert shell_selector(bad, true).is_none()
+    }
+    assert shell_selector("node-version@system", false) == .Some(("node-version", "MISEBLOOD_TOOL_NODE_VERSION"))
+}
+
+test "tool overrides recognize only Blood keys outside the Rust selector namespace" {
+    assert override_tool("MISEBLOOD_TOOL_NODEJS") == .Some("node")
+    assert override_tool("MISEBLOOD_TOOL_MY_TOOL2") == .Some("my-tool2")
+    for key in ["MISE_NODE_VERSION", "MISEBLOOD_TOOL_INVALID_",
+        "MISEBLOOD_TOOL_", "MISEBLOOD_TOOL__NODE", "MISEBLOOD_TOOL_NODE_", "MISEBLOOD_TOOL_go",
+        "MISEBLOOD_TOOL_MY__TOOL", "MISEBLOOD_TOOL_A[0]", "MISEBLOOD_TOOL_NODE\n", "MISEBLOOD_TOOL_INSTALL"] {
+        assert override_tool(key).is_none()
     }
 }

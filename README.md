@@ -1,13 +1,13 @@
-# mise-blood
+# miseblood
 
-**mise-blood is a standalone rewrite of [mise](https://github.com/jdx/mise) in
+**miseblood is a standalone rewrite of [mise](https://github.com/jdx/mise) in
 [Blood](https://github.com/anomalyco/blood).** It reads existing mise projects,
 selects and installs tools, sets up shell environments and runs tasks. It is
 designed for fast startup and low overhead on everyday commands.
 
-The executable is called `mise-blood`. It runs alongside regular mise and
-needs no Rust mise installation for native commands. The compatibility target
-is [mise 2026.12.19](https://github.com/jdx/mise/tree/v2026.12.19). This is an
+Use `miseblood` on the same `mise.toml` and `mise.lock` files you already
+have. The CLI has its own tool store, global configuration and shell hooks.
+Native commands run without Rust mise. The compatibility target is [mise 2026.12.19](https://github.com/jdx/mise/tree/v2026.12.19). This is an
 experimental Linux x86-64 port. See [coverage and limits](docs/port.md) before
 using it in a project that depends on plugins, hooks or sandboxing.
 
@@ -15,13 +15,14 @@ using it in a project that depends on plugins, hooks or sandboxing.
 
 ## Performance against regular mise
 
-On one Linux x86-64 WSL2 machine, **mise-blood 0.1.0 had a lower median
+In a [benchmark build](https://github.com/spencer-life/mise-blood/commit/6515ac67b63bbcd78742be21e6f5d62afbc315c0)
+from before the command rename, **miseblood 0.1.0 had a lower median
 runtime than Rust mise 2026.12.19 in all 64 CLI cases**. For 63 cases the
 95% speedup interval was entirely above 1×. Each row shows the median
 elapsed time over 60 pairs of fresh processes. Speedup divides the two
 unrounded medians.
 
-| Operation | mise | mise-blood | Speedup |
+| Operation | mise | miseblood | Speedup |
 | --- | ---: | ---: | ---: |
 | Start the CLI (`--version`) | 3.73 ms | 0.75 ms | 5.01× |
 | List 1,106 registry entries offline | 7.59 ms | 1.54 ms | 4.93× |
@@ -51,7 +52,7 @@ unrounded medians.
   or 184.19 MiB [after stripping symbols](bench/results/linux-x86_64-wsl2/stripped/summary.md).
   The two CLIs have different feature sets.
 - **Local installs.** Verifying and installing a cached 10 KiB test archive
-  took 36.31 ms with mise and 4.93 ms with mise-blood. Rust also created
+  took 36.31 ms with mise and 4.93 ms with miseblood. Rust also created
   aliases and a shim. Blood read the archive directly and recorded its
   digest. This test excludes downloads.
 - **Work done by other programs.** Python alone took about 31 ms for the
@@ -76,11 +77,11 @@ tools and output stay in this checkout.
 
 ```sh
 python3 scripts/blood_cli.py build
-./build/mise-blood --version
-./build/mise-blood --help
+./build/miseblood --version
+./build/miseblood --help
 ```
 
-To use `mise-blood` from other directories in this shell, run
+To use `miseblood` from other directories in this shell, run
 `export PATH="$PWD/build:$PATH"`. This leaves `mise` in place.
 
 For a standalone archive with a [quickstart](docs/binary.md), example project
@@ -89,7 +90,7 @@ a compatible Linux system with glibc. It runs without the compiler or Rust mise.
 
 ```sh
 python3 scripts/blood_cli.py package
-(cd build && sha256sum -c mise-blood-0.1.0-linux-x86_64.tar.gz.sha256)
+(cd build && sha256sum -c miseblood-0.1.0-linux-x86_64.tar.gz.sha256)
 ```
 
 ## Try an existing mise project
@@ -100,11 +101,11 @@ example and keeps its state under `build/hello`.
 
 ```sh
 (
-  export MISE_CONFIG_DIR="$PWD/build/hello/config" MISE_STATE_DIR="$PWD/build/hello/state"
-  export MISE_DATA_DIR="$PWD/build/hello/data" MISE_CACHE_DIR="$PWD/build/hello/cache"
-  export MISE_CEILING_PATHS="$PWD/examples"
-  export MISE_TRUSTED_CONFIG_PATHS="$PWD/examples/hello"
-  mb() { ./build/mise-blood --local -C examples/hello "$@"; }
+  export MISEBLOOD_CONFIG_DIR="$PWD/build/hello/config" MISEBLOOD_STATE_DIR="$PWD/build/hello/state"
+  export MISEBLOOD_DATA_DIR="$PWD/build/hello/data" MISEBLOOD_CACHE_DIR="$PWD/build/hello/cache"
+  export MISEBLOOD_CEILING_PATHS="$PWD/examples"
+  export MISEBLOOD_TRUSTED_CONFIG_PATHS="$PWD/examples/hello"
+  mb() { ./build/miseblood --local -C examples/hello "$@"; }
   mb config get env.GREETING
   mb env --json
   mb exec -- sh -c 'echo "$GREETING"'
@@ -117,21 +118,34 @@ The last command runs the prerequisite first, printing `Ready` and then
 `Hello, Blood CLI`. Only trust directories you have reviewed. Programs in
 a project run with your account's permissions.
 
-## Install a tool in a separate store
+## Use miseblood alongside mise
+
+Run `miseblood dirs --json` to check where the CLI will read and write.
+By default it uses `~/.config/miseblood`, `~/.local/share/miseblood`,
+`~/.local/state/miseblood` and `~/.cache/miseblood`, respecting XDG settings.
+It leaves the `mise` executable and its global configuration alone.
+
+Project files are shared. For example, `miseblood run build` runs the existing
+`build` task. A script that calls `mise` still calls that command, and changes
+to `mise.toml` made with `miseblood use` are visible to both tools.
+See [storage and overrides](docs/port.md#storage-and-overrides) before sharing
+an existing tool installation. Use one prompt integration at a time.
+
+## Try a tool install
 
 This example downloads Node.js and verifies its signed checksum list.
 It requires `/usr/bin/curl`, `/usr/bin/gpgv` and `/usr/bin/sha256sum`.
-Run it from this checkout. The subshell keeps the tool store, cache and
-state separate from regular mise, and leaves the new files under `build/`.
+Run it from this checkout. The subshell keeps the sample install, cache and
+state under `build/`, separate from your usual tools.
 
 ```sh
 (
-  mb="$PWD/build/mise-blood"
+  mb="$PWD/build/miseblood"
   mkdir -p build/playground
   cd build/playground || exit
-  export MISE_DATA_DIR="$PWD/data" MISE_CACHE_DIR="$PWD/cache"
-  export MISE_STATE_DIR="$PWD/state" MISE_CONFIG_DIR="$PWD/config"
-  export MISE_CEILING_PATHS="$(dirname "$PWD")" MISE_TRUSTED_CONFIG_PATHS="$PWD"
+  export MISEBLOOD_DATA_DIR="$PWD/data" MISEBLOOD_CACHE_DIR="$PWD/cache"
+  export MISEBLOOD_STATE_DIR="$PWD/state" MISEBLOOD_CONFIG_DIR="$PWD/config"
+  export MISEBLOOD_CEILING_PATHS="$(dirname "$PWD")" MISEBLOOD_TRUSTED_CONFIG_PATHS="$PWD"
   "$mb" install node@26
   "$mb" exec node@26 -- node --version
 )
@@ -150,32 +164,31 @@ state separate from regular mise, and leaves the new files under `build/`.
 | Select installed tools | `current`, `ls --current --json`, `tool node --json`, `which python`, `bin-paths` |
 | Update a project | `use node@26`, `use --pin node@26`, `unuse --no-prune node`, `config set env.MODE dev` |
 | Review project trust | `trust --show`, `trust DIR`, `untrust DIR` |
-| Diagnose a project | `doctor`, `doctor --json` |
+| Diagnose a project | `dirs --json`, `doctor`, `doctor --json` |
 | Edit [local settings](docs/settings.md) | `settings get jobs`, `settings set --local pin true`, `settings unset --local pin` |
 | Inspect configuration | `config ls --json`, `vars --json`, `settings ls --local --json`, `fmt --check` |
 | Run in a project environment | `-E test env --dotenv`, `exec -- python -V`, `exec node@26 -- node -v` |
 | Inspect and run tasks | `tasks deps build --dot`, `tasks info build --json`, `run -j 4 --timings build` |
 
-Use `mise-blood` as the command name in front of each example. The
+Use `miseblood` as the command name in front of each example. The
 [tool registry](docs/tool-discovery.md) lists 1,106 Linux entries, including
 aliases, without a network request. A listing identifies a tool and its
 known backends. The installer supports a smaller set of release formats.
 
-mise-blood keeps its own trust approvals and stores
+miseblood keeps its own trust approvals and stores
 [task timings and exit status](docs/port.md#tasks) without saving command
 arguments. You can inspect the registry offline and test a locked release
 from a local archive with `--archive`.
 
-For a project you have reviewed, `mise-blood trust DIR` saves approval for
+For a project you have reviewed, `miseblood trust DIR` saves approval for
 that directory and its descendants, including future changes. See
 [how to limit or revoke trust](docs/port.md#trust-and-delegation).
 
 The CLI leaves shell startup files and your existing `mise` command alone. See the
 [shell instructions](docs/port.md#interactive-shells) before evaluating
-shell output. Both `install` and `use` can install Node, Go, Bun, Deno and selected Python versions
-in the regular mise store. Preview a selection with `use -n node@26`.
-See [installation and isolation](docs/port.md#installing-releases)
-for supported releases and how to choose a separate store.
+shell output. Preview a selection with `use -n node@26`.
+See [installation](docs/port.md#installing-releases) for supported releases
+and verification requirements.
 
 For operations outside the [supported set](docs/port.md), use upstream mise
 directly. Blood never retries failed work through Rust.

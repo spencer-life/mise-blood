@@ -11,7 +11,7 @@ from pathlib import Path
 
 from scripts.blood_cli import EXE, package
 
-BINARY = Path(os.getenv("MISE_BLOOD_BIN", EXE)).resolve()
+BINARY = Path(os.getenv("MISEBLOOD_BIN", EXE)).resolve()
 
 
 class StandalonePackage(unittest.TestCase):
@@ -43,12 +43,12 @@ class StandalonePackage(unittest.TestCase):
                     self.assertNotIn("..", Path(item.name).parts)
                     self.assertEqual((item.uid, item.gid, item.mtime), (0, 0, 0))
                     self.assertEqual(
-                        item.mode, 0o755 if item.name == f"{stem}/mise-blood" else 0o644
+                        item.mode, 0o755 if item.name == f"{stem}/miseblood" else 0o644
                     )
                 packed.extractall(root, filter="data")
 
             folder = root / stem
-            self.assertEqual((folder / "mise-blood").read_bytes(), BINARY.read_bytes())
+            self.assertEqual((folder / "miseblood").read_bytes(), BINARY.read_bytes())
             self.assertTrue((folder / "LICENSE").is_file())
             self.assertTrue((folder / "licenses/aqua-registry-LICENSE").is_file())
             self.assertEqual(

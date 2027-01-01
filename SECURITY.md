@@ -15,7 +15,7 @@ data. Keep sensitive details out of issues and pull requests.
 
 Treat project TOML, task files, environment files, tool directories and shell
 output as code. Review everything under a directory before using
-`mise-blood trust DIR` or adding it to `MISE_TRUSTED_CONFIG_PATHS`. Both
+`miseblood trust DIR` or adding it to `MISE_TRUSTED_CONFIG_PATHS`. Both
 authorize the entire tree and future edits. See [trust and revocation](docs/port.md#trust-and-delegation).
 The port does not sandbox child processes.
 Use an isolated temporary project for testing. Using `--upstream` explicitly

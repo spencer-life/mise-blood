@@ -6,7 +6,7 @@ standalone executables and run from the repository root.
 
 ```sh
 before="$(/usr/bin/python3 -c 'import shutil; print(shutil.which("mise"))')"
-after="$PWD/build/mise-blood"
+after="$PWD/build/miseblood"
 /usr/bin/python3 bench/bbench_compare.py --before "$before" --after "$after" --check-only
 /usr/bin/python3 bench/bbench_compare.py --before "$before" --after "$after" \
   --runs 60 --warmup 8 --out build/bbench-results

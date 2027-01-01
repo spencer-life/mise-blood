@@ -4,7 +4,7 @@ namespace mbl
 // versions, command execution, environment expansion or argument completers.
 priv const COMPLETE_COMMANDS: str = """
 activate backends backend backend-list b bin-paths completion completions config cfg toml
-current deactivate doctor dr env e exec x fmt help hook-env install i latest link ln
+current deactivate dirs doctor dr env e exec x fmt help hook-env install i latest link ln
 list ls list-all list-remote ls-remote outdated registry run r search set settings shell sh tasks task
 tool trust untrust upgrade up unuse unset use vars version where which
 """
@@ -60,6 +60,7 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         "outdated" => "--json -J --bump -b --installed --offline --global -g --no-global --local"
         "upgrade" | "up" => "--dry-run -n --dry-run-code --bump --pin --prune --no-prune --exclude -x --installed --global --local --no-global --offline"
         "fmt" => "--check -c --stdin -s"
+        "dirs" => "--json"
         "doctor" | "dr" => "--json -J"
         _ => ""
     }
@@ -86,7 +87,7 @@ priv struct Suggestions {
 // The sentinel is appended only after splitting the line. The ordinary CLI
 // parser consumes completed global/run flags, their values and scope options.
 // No dispatch path is available to the input line.
-priv const COMPLETION_CURSOR: str = "__mise_blood_completion_cursor"
+priv const COMPLETION_CURSOR: str = "__miseblood_completion_cursor"
 
 priv fn completion_context(mut cli: Cli, prefix: str) -> Suggestions {
     let flag = prefix.starts_with("-")
@@ -142,7 +143,7 @@ priv fn candidates(line: str, disabled: bool, colon: bool) -> Vec<str>
     let prefix = cursor[0..cursor.len() - 1].clone()
     let offset: u64 = if words[0] == "command" { 1 } else { 0 }
     let name = words.get_cloned(offset) ?? return []
-    if (std.path.file_name(name) ?? "") != "mise-blood" { return [] }
+    if (std.path.file_name(name) ?? "") != "miseblood" { return [] }
     let input = words.slice(offset + 1, words.len())
     input.push(COMPLETION_CURSOR.clone())
     let cli = options(input) ?? return []

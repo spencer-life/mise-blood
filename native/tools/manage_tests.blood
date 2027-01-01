@@ -2,7 +2,7 @@ namespace mbl.tools
 
 test "install checks all configured requests or only the named subset" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
-        std.sys.Env.Test.set("MISE_DATA_DIR", "/data")
+        std.sys.Env.Test.set("MISEBLOOD_DATA_DIR", "/data")
         std.sys.Fs.make_dir_all("/data/installs/node/26.15.0/bin")?
         let c = Catalog {}
         asdf(mut c, "nodejs 26\npython 3.13.9", "/project/.tool-versions")
@@ -20,7 +20,7 @@ test "install checks all configured requests or only the named subset" {
 
 test "force, aliases, plugins and postinstall work remain upstream operations" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
-        std.sys.Env.Test.set("MISE_DATA_DIR", "/data")
+        std.sys.Env.Test.set("MISEBLOOD_DATA_DIR", "/data")
         std.sys.Fs.make_dir_all("/data")?
         let c = Catalog {}
         assert manage(c, ["link", "node@26.0.0", "/project", "--force"], "/project", []).is_none()
@@ -77,17 +77,17 @@ test "a trusted native link is idempotent and cannot replace a version" {
         std.sys.Fs.make_dir_all("$root/data")?
         std.sys.Fs.make_dir_all("$root/cache")?
         provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
-            std.sys.Env.Test.set("MISE_DATA_DIR", "$root/data")
+            std.sys.Env.Test.set("MISEBLOOD_DATA_DIR", "$root/data")
             std.sys.Env.Test.set("XDG_CACHE_HOME", "$root/default-cache")
             std.sys.Fs.make_dir_all("$root/default-cache/mise")?
-            std.sys.Env.Test.set("MISE_STATE_DIR", "$root/state")
+            std.sys.Env.Test.set("MISEBLOOD_STATE_DIR", "$root/state")
             let c = Catalog {}
             let link: Vec<str> = ["link", "node@26.15.0", "./vendor"]
             let trusted: Vec<str> = [project.clone()]
             assert manage(c, link, project, trusted) == .Some(1)
-            assert std.sys.Stdio.Capture.stderr_text()?.contains("MISE_CACHE_DIR")
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("MISEBLOOD_CACHE_DIR")
             assert std.sys.Fs.list("$root/default-cache/mise")?.is_empty()
-            std.sys.Env.Test.set("MISE_CACHE_DIR", "$root/cache")
+            std.sys.Env.Test.set("MISEBLOOD_CACHE_DIR", "$root/cache")
             assert manage(c, link, project, []) == .Some(1)
             assert !std.sys.Fs.exists("$root/data/installs")?
             assert manage(c, link, project, trusted) == .Some(0)
@@ -107,7 +107,7 @@ test "a trusted native link is idempotent and cannot replace a version" {
 
 test "link checks both executable directories and requires current trust on selection" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
-        std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
+        std.sys.Env.Test.set("MISEBLOOD_INSTALLS_DIR", "/tools")
         std.sys.Fs.make_dir_all("/tools/node")?
         std.sys.Fs.make_dir_all("/project/vendor/bin")?
         std.sys.Fs.make_dir_all("/project/vendor/.mise-bins")?
@@ -134,7 +134,7 @@ test "link checks both executable directories and requires current trust on sele
 
 test "ordinary installs and backend-managed version links retain their own layout" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.os.Libc } {
-        std.sys.Env.Test.set("MISE_INSTALLS_DIR", "/tools")
+        std.sys.Env.Test.set("MISEBLOOD_INSTALLS_DIR", "/tools")
         std.sys.Fs.make_dir_all("/tools/node/26.15.0/bin")?
         std.sys.Fs.make_dir_all("/tools/dotnet")?
         std.sys.Fs.make_dir_all("/runtime/bin")?

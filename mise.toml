@@ -59,7 +59,7 @@ description = "Fetch the pinned project-local compiler and locked Blood dependen
 run = "python scripts/blood_cli.py setup"
 
 [tasks."blood:build"]
-description = "Compile the release CLI to build/mise-blood"
+description = "Compile the release CLI to build/miseblood"
 run = "python scripts/blood_cli.py build"
 
 [tasks."blood:package"]
@@ -73,7 +73,7 @@ run = "python scripts/blood_cli.py ci"
 [tasks.benchmark]
 description = "Measure Rust and Blood with isolated, output-checked fixtures"
 depends = ["blood:build"]
-run = 'python bench/compare.py --repository --local-install --before "$(command -v mise)" --after "$PWD/build/mise-blood" --out "build/bench-$(date -u +%Y%m%dT%H%M%SZ)"'
+run = 'python bench/compare.py --repository --local-install --before "$(command -v mise)" --after "$PWD/build/miseblood" --out "build/bench-$(date -u +%Y%m%dT%H%M%SZ)"'
 
 [tasks.checkpoint]
 description = "Scan and push reviewed commits to the current private task branch"
