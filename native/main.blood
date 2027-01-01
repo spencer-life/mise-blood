@@ -182,6 +182,7 @@ priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 nee
         "install-into" => return install_into(p, cli)?
         "installs" => return installs(p, cli)?
         "tool-alias" | "alias" | "aliases" => return mbl.tools.query_aliases(tool_catalog(p)?.aliases, cli.rest)?
+        "sync" => return sync_command(p, cli)?
         "reshim" => return reshim(p, cli)?
         "tool-stub" => return tool_stub(p, cli, inherited)?
         "test-tool" => return test_tools(p, cli)?

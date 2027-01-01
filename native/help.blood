@@ -12,6 +12,7 @@ Tools
   install, link                   Install releases or link an existing tool
   install-into                    Install a verified release in a separate directory
   installs                        Inspect, select or migrate installation variants
+  sync                            Link installations from other version managers
   lock                            Pin releases or check the project lockfile
   sbom                            Export CycloneDX JSON for project tools
   packages, pkg                   List or explain native library requirements
@@ -172,6 +173,16 @@ Examples:
   miseblood install node@26
   miseblood install --locked
   miseblood --offline install --locked --archive FILE node
+"""
+        "sync" => """
+sync node [--brew] [--nvm] [--nodenv]
+sync python [--pyenv]
+sync ruby --brew
+
+Preview changes with --dry-run --json. Use --dry-run-code for exit code 1
+when changes are pending. Trust the provider directory and its resolved
+targets first. HOMEBREW_PREFIX selects a nonstandard Homebrew installation.
+Managed versions, runtime aliases and unselected providers are preserved.
 """
         "installs" => """
 installs [ls [--json|-J] [--no-header] [TOOL...]]
