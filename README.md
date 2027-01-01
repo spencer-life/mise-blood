@@ -56,6 +56,7 @@ a project run with your account's permissions.
 | Activate a shell | `activate bash`, `activate zsh`, `hook-env -s bash`, `deactivate` |
 | Select installed tools | `current`, `ls --current --json`, `where node`, `which python`, `bin-paths` |
 | Update a project | `use --pin node@26.15.0`, `unuse --no-prune node`, `config set env.MODE dev` |
+| Diagnose a project | `doctor`, `doctor --json` |
 | Inspect configuration | `config ls --json`, `vars --json`, `settings ls --local --json`, `fmt --check` |
 | Run in a project environment | `-E test env --dotenv`, `exec -- python -V`, `exec node@26 -- node -v` |
 | Inspect and run tasks | `tasks deps build --dot`, `tasks info build --json`, `run -j 4 --timings build` |

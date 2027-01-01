@@ -80,7 +80,7 @@ else
 function __mise_blood_init {
     @LOCAL@
     local __mb_key
-    for __mb_key in __MBL_ACTIVE __MBL_PROMPT_KIND __MBL_PRECMD __MBL_CHPWD; do
+    for __mb_key in __MBL_ACTIVE __MBL_MARKER_OWNED __MBL_PROMPT_KIND __MBL_PRECMD __MBL_CHPWD; do
         if builtin typeset -p -- "$__mb_key" >/dev/null 2>&1; then
             builtin printf '%s\n' 'mise-blood: private shell state already exists' >&2
             return 1
@@ -88,6 +88,10 @@ function __mise_blood_init {
     done
 @REGISTER@
     builtin typeset -g __MBL_ACTIVE=v1-@SHELL@
+    if ! builtin typeset -p -- __MISE_BLOOD_SHELL >/dev/null 2>&1; then
+        builtin typeset -gx __MISE_BLOOD_SHELL=@SHELL@
+        builtin typeset -g __MBL_MARKER_OWNED=1
+    fi
     function __mise_blood_hook {
         local __mb_previous=$?
         @LOCAL@
@@ -108,6 +112,10 @@ function __mise_blood_init {
             \__mise_blood_restore || return 1
         fi
 @REMOVE@
+        if [[ "${__MBL_MARKER_OWNED-}" == 1 ]]; then
+            if builtin test "${__MISE_BLOOD_SHELL-}" = @SHELL@; then builtin unset -v __MISE_BLOOD_SHELL; fi
+            builtin unset -v __MBL_MARKER_OWNED
+        fi
         builtin unset -v __MBL_ACTIVE
         builtin unset -f __mise_blood_hook __mise_blood_remove
     }

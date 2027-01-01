@@ -31,6 +31,7 @@ Usage: mise-blood [-C DIR] [-E ENV] [--no-config] <command> [arguments]
   config get | set | unset                Read or edit local mise.toml
   set KEY=VALUE | unset KEY               Update a local environment variable
   fmt [--check | --stdin]                 Format local TOML
+  doctor [--json]                         Diagnose shell, trust and tool issues
 
 Use MISE_TRUSTED_CONFIG_PATHS to authorize reviewed project directories.
 """

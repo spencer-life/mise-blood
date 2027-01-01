@@ -111,6 +111,15 @@ arbitrary Tera, shell evaluation, redaction and hooks. The port rejects
 recognized restrictions that it cannot enforce. It cannot guarantee that
 every new upstream setting will be recognized.
 
+### Project diagnostics
+
+`doctor` (alias `dr`) checks the shell, trusted configuration, environment,
+local tool resolution and selected core executables. It runs no tools and
+makes no network calls. The text and `--json` reports omit local paths,
+tool names and environment values. Both formats return 0 for warnings alone,
+1 for problems and 2 for invalid arguments. Skipped checks are listed in
+the report. Its JSON schema is specific to mise-blood.
+
 ## Interactive shells
 
 In a fresh interactive Bash 5.1+ session on Linux, set `mb` to the absolute
