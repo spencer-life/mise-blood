@@ -90,6 +90,14 @@ priv fn task_spec(name: str, raw: toml.Value, root: str, source: str, global: bo
                 }
                 "alias" | "tags" | "depends" | "depends_post" | "wait_for" | "sources" | "outputs" | "run" => {}
                 "cache" => t.cache = cache_info(e.value)?
+                "watch" => {
+                    let .Table(options) = e.value else { fail invalid("expected task watch settings") }
+                    for field in options {
+                        if field.key != "no_vcs_ignore" || !(field.value is .Bool(_)) {
+                            fail invalid("expected watch.no_vcs_ignore to be a boolean")
+                        }
+                    }
+                }
                 "run_windows" if e.value is .Array(a) && a.is_empty() => {}
                 _ => t.blocked = "task $name uses ${e.key}"
             }

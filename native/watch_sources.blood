@@ -1,0 +1,113 @@
+namespace mbl
+
+priv struct WatchSource {
+    path: str,
+    negative: bool,
+}
+
+priv fn watch_common(parent: str, child: str) -> str {
+    let root = parent.clone()
+    while !below(child, root) && root != "/" { root = std.path.parent(root) ?? "/" }
+    root
+}
+
+priv fn watch_prefix(path: str) -> str {
+    let prefix = "/"
+    for part in path.split("/") {
+        if part.is_empty() { continue }
+        if part.contains("*") || part.contains("?") || part.contains("[") || part.contains("{") {
+            return prefix
+        }
+        prefix = std.path.join(prefix, part)
+    }
+    std.path.parent(prefix) ?? "/"
+}
+
+priv fn watch_filter(source: WatchSource, origin: str) -> Option<str> fails { Problem } {
+    if below(source.path, origin) {
+        let path = std.path.relative(origin, source.path)
+        return .Some(if path == "." || path.is_empty() { "**" } else { path })
+    }
+    if !source.negative { fail invalid("--project-origin must contain every watched source") }
+    let prefix = watch_prefix(source.path)
+    if !below(origin, prefix) { return .None }
+    let tail = std.path.relative(prefix, source.path)
+    if tail == "**" || tail.starts_with("**/") { return .Some(tail) }
+    .None
+}
+
+// watchexec filters are relative to one origin, even when individual tasks
+// run in different directories or a source reaches a sibling via "../".
+priv fn watch_sources(p: Project, b: Book, prepared: PreparedTasks, opts: WatchOptions, mut args: Vec<str>)
+    fails { Problem } {
+    let recursive: Vec<str> = []
+    let sources: Vec<WatchSource> = []
+    let origin = if opts.origin.is_empty() { "" } else { std.path.normalize(std.path.join(p.cwd, opts.origin)) }
+    let anchor = task_author_root(p)
+    let skip_vcs_ignore = false
+    for i in 0..prepared.plan.calls.len() {
+        let job = prepared.jobs[prepared.positions[i]]
+        if job.skip { continue }
+        let .Some(t) = b.tasks.get_view(prepared.plan.calls[i].name) else { fail invalid("missing watched task") }
+        if t.spec.get_table("watch") is .Some(options) && (options.get_bool("no_vcs_ignore") ?? false) {
+            skip_vcs_ignore = true
+        }
+        if !opts.globs.is_empty() { continue }
+        let cwd = std.path.normalize(job.cwd)
+        if !recursive.contains(cwd) { recursive.push(cwd.clone()) }
+        anchor = watch_common(anchor, cwd)
+        for source in job.sources {
+            if source == "!@gitignore" { continue }
+            let negative = source.starts_with("!")
+            let part = if negative || source.starts_with("\\!") { source[1..].clone() } else { source.clone() }
+            if part.is_empty() { fail invalid("empty watch source") }
+            let path = std.path.normalize(std.path.join(cwd, part))
+            anchor = watch_common(anchor, path)
+            sources.push(WatchSource { path, negative })
+        }
+    }
+    if skip_vcs_ignore && !args.contains("--no-vcs-ignore") { args.push("--no-vcs-ignore") }
+    let filters = opts.globs.clone()
+    let ignore: Vec<str> = []
+    if !sources.is_empty() {
+        if origin.is_empty() { origin = anchor }
+        for source in sources {
+            let .Some(filter) = watch_filter(source, origin)? else { continue }
+            if source.negative {
+                if !ignore.contains(filter) { ignore.push(filter) }
+                continue
+            }
+            if !filters.contains(filter) { filters.push(filter) }
+            let dir = watch_prefix(source.path)
+            if !(recursive.any { root => below(dir, root) }) { recursive.push(dir) }
+        }
+    }
+    if !origin.is_empty() { args.push("--project-origin"); args.push(origin) }
+    if !sources.is_empty() {
+        for dir in recursive {
+            let already = for i in 1..args.len() {
+                if args[i - 1] == "--watch" && args[i] == dir { break true }
+            } else { false }
+            if !already { args.push("--watch"); args.push(dir.clone()) }
+        }
+    }
+    // Never let a path from a task definition turn into a watcher option.
+    for value in filters {
+        if value.starts_with("-") { args.push("--filter=$value") }
+        else { args.push("-f"); args.push(value.clone()) }
+    }
+    for value in ignore {
+        if filters.contains(value) { continue }
+        if value.starts_with("-") { args.push("--ignore=$value") }
+        else { args.push("--ignore"); args.push(value.clone()) }
+    }
+}
+
+test "watch paths keep sibling prefixes and rebase recursive exclusions" {
+    assert watch_common("/repo/pkg", "/repo/pkg2/data") == "/repo"
+    assert watch_prefix("/repo/pkg/**/*.rs") == "/repo/pkg"
+    let drop = WatchSource { path: "/repo/tmp/*", negative: true }
+    assert watch_filter(drop, "/repo/pkg")?.is_none()
+    let exclusion = WatchSource { path: "/repo/**/*.tmp", negative: true }
+    assert watch_filter(exclusion, "/repo/pkg")? == .Some("**/*.tmp")
+}

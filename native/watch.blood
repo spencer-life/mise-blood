@@ -1,0 +1,107 @@
+namespace mbl
+
+priv fn watch_invocation(cli: Cli, opts: WatchOptions, plan: Plan) -> Vec<str>
+    needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    let exe = std.sys.Fs.read_link("/proc/self/exe")?
+    if !std.path.is_abs(exe) || exe.ends_with(" (deleted)") { fail invalid("cannot locate miseblood for watch") }
+    let argv = [exe]
+    if cli.jobs_set { argv.push("--jobs"); argv.push("${cli.jobs}") }
+    if cli.yes { argv.push("--yes") }
+    if cli.global_only { argv.push("--global") }
+    if cli.local_only { argv.push("--local") }
+    if cli.quiet { argv.push("--quiet") }
+    if cli.silent { argv.push("--silent") }
+    if cli.no_env { argv.push("--no-env") }
+    argv.push("run")
+    if opts.skip_deps { argv.push("--skip-deps") }
+    for i in 0..plan.roots.len() {
+        if i > 0 { argv.push(":::") }
+        let call = plan.calls[plan.roots[i]]
+        if call.name.starts_with("-") || call.name == ":::" { fail invalid("unsafe task name for watch") }
+        argv.push(call.name.clone())
+        if opts.literal { argv.push("--") }
+        for arg in call.args { argv.push(arg.clone()) }
+    }
+    argv
+}
+
+// The event source writes a single JSON line per debounced change. Treat
+// all event data as opaque. Aborting the event source reaps its process
+// group before exec, including when the user interrupts this command.
+priv fn wait_for_change(command: std.sys.Command) -> u8
+    needs { std.sys.Signals, std.sys.Process } fails { std.sys.IoError, Problem } {
+    let watch = std.sys.Signals.open([.Int, .Term, .Quit, .Hup])?
+    defer { let _ = try std.sys.Signals.close(move watch) }
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true,
+    })?
+    defer std.sys.IoChild.abort(move child)
+    let chunk = std.bytes.Bytes.new()
+    let partial = false
+    loop {
+        if std.sys.Signals.try_recv(watch)? is .Some(sig) { return 128 + sig.number().to_u8() }
+        chunk.clear()
+        let n = child.read_stdout_within(mut chunk, 50000000) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue,
+            e => fail e,
+        }
+        if n == 0 {
+            if partial { return 0 }
+            let outcome = child.wait_within(50000000)?
+            if outcome is .Some(.Code(130)) || outcome is .Some(.Signal(2)) { return 130 }
+            fail invalid("watchexec stopped before any watched file changed")
+        }
+        for i in 0..n { if chunk.byte(i) == '\n' { return 0 } }
+        partial = true
+    }
+}
+
+priv fn watch_tasks(p: Project, cli: Cli) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc, std.sys.Stdio, std.sys.Process,
+    std.sys.ProcSys, std.sys.Signals, ExecDir
+} fails { Problem, std.sys.IoError } {
+    let opts = watch_options(cli.rest)?
+    let scope = active_scope(p, cli)?
+    let env = scope.base.clone()
+    activate(mut env, scope.resolved, p)?
+    child_profiles(mut env, cli)?
+    let program = executable("watchexec", env, p.cwd) ??
+        fail invalid("watch requires watchexec on PATH or in the project's installed tools")
+    if opts.manual { return run_external([program, "--manual"], env, p.cwd, .None)? }
+    let b = task_book(p, cli)?
+    let run = cli.clone()
+    run.verb = "run"
+    run.skip_deps = opts.skip_deps
+    run.dry = true
+    let requested = task_requests(b, run, opts.tasks)?
+    let prepared = prepare_tasks(p, run, b, requested)?
+    let args = opts.arguments.clone()
+    watch_sources(p, b, prepared, opts, mut args)?
+    let argv = watch_invocation(cli, opts, prepared.plan)?
+    if opts.once {
+        args.push("--only-emit-events")
+        args.push("--emit-events-to")
+        args.push("json-stdio")
+        let command = std.sys.command(program)
+        command.args = args
+        command.cwd = p.cwd.clone()
+        command.env = .Some(child_env(env))
+        let rc = wait_for_change(command)?
+        if rc != 0 { return rc }
+        for item in opts.env {
+            let pair = std.text.splitn(item, "=", 2)
+            assign(mut env, pair[0], pair.get_cloned(1) ?? "")?
+        }
+        return run_external(argv, env, p.cwd, .None)?
+    }
+    for value in opts.env { args.push("--env"); args.push(value.clone()) }
+    if !opts.events {
+        // watchexec's default shell concatenates arguments. Disable it so
+        // spaces, quotes and shell metacharacters stay in their own argv.
+        args.push("-n")
+        args.push("--")
+        for word in argv { args.push(word.clone()) }
+    }
+    args.insert(0, program) ?? fail invalid("cannot build watcher command")
+    run_external(args, env, p.cwd, .None)?
+}

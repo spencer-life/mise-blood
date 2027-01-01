@@ -122,6 +122,7 @@ priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 nee
         return 0
     }
     task_settings(mut cli, p)?
+    if cli.verb == "watch" { return watch_tasks(p, cli)? }
     if reading_values {
         read_values(p, cli)?
         return 0

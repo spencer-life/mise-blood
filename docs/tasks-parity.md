@@ -147,6 +147,33 @@ parents that started. A cleanup task still needs successful prerequisites. The f
 failure sets the exit code. A run-wide timeout or an interrupt stops the entire run.
 See the [cleanup tests](../integration/test_task_cleanup.py) for examples.
 
+## Watch task sources
+
+```sh
+miseblood watch test
+miseblood watch --once --skip-deps test
+miseblood watch --glob 'src/**/*.ts' --restart test
+miseblood watch --only-emit-events test
+```
+
+`watch` uses `watchexec` from the active tool environment and starts this miseblood
+executable for each run. It keeps task arguments separate, even with spaces or shell
+metacharacters. Place watcher options before task arguments. `:::` selects additional
+tasks. The default task name is `default`.
+
+The watcher includes the sources of prerequisites and follow-ups unless you use
+`--skip-deps`. Filters resolve relative to each task's working directory and share a
+common project origin. `--glob` replaces source filters. `!pattern` excludes a match
+unless another task explicitly includes the same pattern. Use `watch.no_vcs_ignore = true`
+in a task to include files ignored by version control.
+
+By default, tasks run immediately. `--postpone` waits for the first change. `--once`
+waits for a change, stops the watcher, reruns discovery and exits with the task's status.
+It returns 1 if the watcher closes without a change or 130 if interrupted. `--once`
+rejects process controls such as `--restart` and `--clear`. Alternate watcher shells
+are unsupported. Choose task interpreters in the task definitions. See the
+[watch tests](../integration/test_task_watch.py) for signal and argument handling.
+
 ## Cache local task artifacts
 
 ```toml
