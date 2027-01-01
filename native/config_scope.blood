@@ -2,7 +2,7 @@ namespace mbl
 
 // A user's preferences never inherit policy, commands or path selectors
 // from the project in which the command happens to run.
-priv fn edit_user_config(cli: Cli) -> u8
+priv fn edit_user_config(cli: Cli, target: str = "") -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Problem, std.sys.IoError } {
     if cli.no_config || cli.local_only || cli.global_only || !cli.profile.is_empty() ||
         flag_env("MISE_AUTO_ENV")? || flag_env("MISE_ENV_CONF_D")? {
@@ -16,7 +16,7 @@ priv fn edit_user_config(cli: Cli) -> u8
         }
     }
     check_policy(Project { cwd: "", config_dir: "" })?
-    mbl.editor.edit_user(args_for(cli))?
+    mbl.editor.edit_user(args_for(cli), target)?
 }
 
 priv fn editing_settings(cli: Cli) -> bool {
@@ -28,4 +28,116 @@ priv fn editing_settings(cli: Cli) -> bool {
         "set" | "create" | "add" | "unset" | "remove" | "rm" | "del" | "delete" => true
         _ => !first.starts_with("-") && (first.contains("=") || (args.len() == 2 && !args[1].starts_with("-")))
     }
+}
+
+priv struct FileOptions {
+    scope: str = "",
+    path: str = "",
+    args: Vec<str> = [],
+    prompt: bool = false,
+    stdin: bool = false,
+    complete: bool = false,
+    remove: Vec<str> = [],
+}
+
+priv fn config_file_options(args: Vec<str>, verb: str) -> FileOptions fails { Problem } {
+    let opts = FileOptions {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        let scope = ""
+        match arg {
+            "-g" | "--global" => scope = "global"
+            "--override" => scope = "override"
+            "--system" if verb == "config" => scope = "system"
+            "--file" | "--path" | "-f" => {
+                scope = "file"
+                opts.path = option_value(args, mut i)?
+            }
+            _ if arg.starts_with("--file=") || arg.starts_with("--path=") => {
+                scope = "file"
+                opts.path = arg[7..].clone()
+            }
+            "--env" | "-E" if verb == "set" => {
+                scope = "profile"
+                opts.path = option_value(args, mut i)?
+            }
+            _ if verb == "set" && (arg.starts_with("--env=") || arg.starts_with("-E")) => {
+                scope = "profile"
+                opts.path = if arg.starts_with("--env=") { arg[6..].clone() }
+                    else if arg.starts_with("-E=") { arg[3..].clone() } else { arg[2..].clone() }
+            }
+            "--stdin" if verb == "set" && !opts.stdin => opts.stdin = true
+            "--prompt" if verb == "set" && !opts.prompt => opts.prompt = true
+            "--no-redact" if verb == "set" => {}
+            "--complete" if verb == "set" => opts.complete = true
+            "--remove" | "--rm" | "--unset" if verb == "set" => opts.remove.push(option_value(args, mut i)?)
+            _ if verb == "set" && (arg.starts_with("--remove=") || arg.starts_with("--rm=") || arg.starts_with("--unset=")) => {
+                let pair = std.text.split_once(arg, "=") ?? fail invalid("expected a variable name to remove")
+                opts.remove.push(pair.after)
+            }
+            _ if arg.starts_with("-") && verb != "config" => fail invalid("unsupported environment edit option")
+            _ => opts.args.push(arg.clone())
+        }
+        if !scope.is_empty() {
+            if !opts.scope.is_empty() { fail invalid("select one configuration file") }
+            opts.scope = scope
+        }
+        i += 1
+    }
+    if opts.prompt && opts.stdin { fail invalid("select only one input source") }
+    if opts.scope == "file" && opts.path.is_empty() { fail invalid("missing configuration filename") }
+    if opts.scope == "profile" {
+        let name = opts.path
+        if name.is_empty() || name.starts_with(".") || name.contains("..") { fail invalid("invalid profile name") }
+        for j in 0..name.len() {
+            let b = name.byte(j)
+            if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' { fail invalid("invalid profile name") }
+        }
+        opts.path = "mise.$name.toml"
+    }
+    opts
+}
+
+priv fn writable_scope(cli: Cli) needs { std.sys.Env } fails { Problem } {
+    if cli.no_config || cli.global_only || cli.local_only || !cli.profile.is_empty() ||
+        mbl.layout.value("MISE_CONFIG_FILE").is_some() || std.sys.Env.var_non_empty("MISE_OVERRIDE_CONFIG_FILENAMES").is_some() ||
+        std.sys.Env.var_non_empty("MISE_DEFAULT_CONFIG_FILENAME").is_some() ||
+        std.sys.Env.var_non_empty("MISE_WRITE_TARGETS_ENV").is_some() ||
+        std.sys.Env.var_non_empty("MISE_WRITE_TARGETS_TOOLS").is_some() ||
+        std.sys.Env.var_non_empty("MISEBLOOD_WRITE_TARGETS_ENV").is_some() ||
+        std.sys.Env.var_non_empty("MISEBLOOD_WRITE_TARGETS_TOOLS").is_some() {
+        fail invalid("configuration edits require an unambiguous scope without inherited profile or path overrides")
+    }
+}
+
+priv fn user_file(opts: FileOptions) -> str {
+    if opts.scope == "override" { "config.override.toml" } else { "config.toml" }
+}
+
+priv fn selected_local_file(p: Project, opts: FileOptions) -> Option<str> fails { Problem } {
+    if opts.path.is_empty() {
+        let primary = std.path.join(p.cwd, "mise.toml")
+        for layer in p.files {
+            if !layer.global && layer.root == p.cwd && layer.source != primary &&
+                layer.asdf.is_empty() && layer.version_file.is_none() {
+                fail invalid("multiple or alternate local configurations. Select a file with --file")
+            }
+        }
+        return .Some("mise.toml")
+    }
+    if opts.path.split("/").contains("..") { return .None }
+    let path = std.path.normalize(std.path.join(p.cwd, opts.path))
+    if path == p.cwd {
+        let current = local_settings_source(p)
+        if (std.path.parent(current) ?? "") == p.cwd { return .Some(std.path.file_name(current) ?? fail invalid("invalid local configuration")) }
+        return .Some("mise.toml")
+    }
+    if !path.ends_with(".toml") || (std.path.parent(path) ?? "") != p.cwd { return .None }
+    .Some(std.path.file_name(path) ?? fail invalid("invalid configuration filename"))
+}
+
+priv fn outside_project() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("miseblood: choose a TOML file in the working directory or use -C to select its directory")
+    2
 }

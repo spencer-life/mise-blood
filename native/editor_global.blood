@@ -11,10 +11,10 @@ pub fn select_global(args: Vec<str>, pin: Option<bool>) -> u8
 // Settings and explicit user configuration edits share the selection
 // editor's ownership, directory identity and atomic replacement checks.
 // Parsing still has to choose the same scope before any file is opened.
-pub fn edit_user(args: Vec<str>) -> u8
+pub fn edit_user(args: Vec<str>, target: str = "") -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let plan = Selection { global: true, installed_only: true, offline: true }
-    run_with_plan(mbl.layout.config_dir(), args, [], mut plan)?
+    run_with_plan(mbl.layout.config_dir(), args, [], mut plan, target)?
 }
 
 // Defaults influence neither the local selection nor installation policy.

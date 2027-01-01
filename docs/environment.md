@@ -68,6 +68,29 @@ local `mise.toml` or `.mise.toml`, `miseblood set LABEL` prints the assignment
 as written, including any template. Protected assignments and encrypted
 values remain unsupported and stop environment loading.
 
+## Edit environment values
+
+`set` writes strings. Quote an assignment in the calling shell to preserve
+spaces or dollar signs. Pass `--stdin` with one name for multiline input.
+The editor removes one final newline, including a CRLF pair. `--prompt`
+reads visible terminal input. Both options store plain text.
+
+```sh
+miseblood set MODE=dev
+miseblood set -E test MODE=test
+miseblood set --file mise.test.toml MODE
+miseblood set --remove MODE REGION=west
+miseblood unset --file mise.test.toml MODE
+```
+
+With no selector, edits target the trusted `mise.toml` in this directory.
+`set -E test` targets `mise.test.toml`. Use `--file` to select a TOML file
+in this directory, or `-C DIR` before the command to change directories.
+Explicit selection permits editing one file when several exist.
+The same [user configuration safeguards](settings.md#write-scope) apply
+to `set --global` and `unset --global` for `config.toml` and `--override`
+for `config.override.toml`.
+
 ## Save machine-specific variables
 
 Declare a question with either a default or a requirement.

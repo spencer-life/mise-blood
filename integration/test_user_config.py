@@ -143,3 +143,13 @@ class UserConfig(unittest.TestCase):
         self.addCleanup(os.close, directory)
         fcntl.flock(directory, fcntl.LOCK_EX)
         self.invoke(*args, expect_ok=False)
+
+    def test_global_environment_and_override_edits(self):
+        self.compare_edits(
+            (
+                ("set", "--global", "MODE=user", "KEY=value"),
+                ("set", "--override", "MODE=override", "NAME=test"),
+                ("unset", "--override", "NAME"),
+                ("unset", "-g", "KEY"),
+            )
+        )

@@ -90,14 +90,14 @@ priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 nee
     if cli.verb == "shell-alias" { return shell_alias_command(cli)? }
     if cli.verb == "shell" || cli.verb == "sh" { return select_shell_tools(cli)? }
     if updating_vars(cli) { return update_vars(cli)? }
+    if cli.verb == "set" || cli.verb == "unset" { return environment_command(cli)? }
     let sub = cli.rest.get_cloned(0) ?? ""
     if cli.verb == "tasks" && (sub == "add" || sub == "set" || sub == "rm" || sub == "remove") {
         return author_tasks(cli)?
     }
     let selecting = cli.verb == "use" || cli.verb == "unuse"
-    let reading_values = cli.verb == "vars" || (cli.verb == "set" && !(cli.rest.any { s => s.contains("=") }))
     let setting_edit = editing_settings(cli)
-    let editing = selecting || setting_edit || (cli.verb == "set" && !reading_values) || cli.verb == "unset" || cli.verb == "fmt" ||
+    let editing = selecting || setting_edit || cli.verb == "fmt" ||
         (cli.verb == "config" && (sub == "get" || sub == "set" || sub == "unset"))
     if editing && cli.verb == "fmt" && (cli.rest.contains("-s") || cli.rest.contains("--stdin")) {
         return mbl.editor.run("", args_for(cli), [])?
@@ -123,7 +123,7 @@ priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 nee
     }
     task_settings(mut cli, p)?
     if cli.verb == "watch" { return watch_tasks(p, cli)? }
-    if reading_values {
+    if cli.verb == "vars" {
         read_values(p, cli)?
         return 0
     }

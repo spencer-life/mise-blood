@@ -26,7 +26,7 @@ Projects and shells
   trust, untrust                  Review or change directory approvals
   config, settings, fmt           Read or edit project configuration
   en, env, exec                   Build an environment or run a program in it
-  vars, set, unset                Read variables and edit the local environment
+  vars, set, unset                Read or edit variables and environment values
   activate, hook-env, deactivate  Refresh a Bash, Fish or Zsh environment
   shell, sh                      Select installed tools for this session
   shell-alias                    Inspect aliases and edit user defaults
@@ -422,8 +422,16 @@ vars unset NAME...
 Save machine-specific answers privately. Project assignments override
 saved answers, which override defaults. Only vars prompt asks for input.
 """
-        "set" | "ev" | "env-vars" => "set [NAME ...]\nset NAME=VALUE ...\nList resolved environment entries, read local assignments or write to mise.toml.\n"
-        "unset" => "unset NAME ...\nRemove environment entries from the local mise.toml.\n"
+        "set" | "unset" | "ev" | "env-vars" => """
+set [NAME ...]
+set [--file FILE | -E PROFILE | --global | --override] NAME=VALUE ...
+set [--stdin | --prompt] NAME
+unset [--file FILE | --global | --override] NAME ...
+
+With no arguments, list resolved environment entries. Read one assignment
+or save literal strings in a trusted project or approved user file.
+--stdin accepts multiline input. --prompt reads visible terminal input.
+"""
         "fmt" => "fmt [--check | --stdin]\nFormat local TOML. --check tests formatting without writing.\n"
         "capabilities" => """
 capabilities [COMMAND] [--json]

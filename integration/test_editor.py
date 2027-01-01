@@ -467,6 +467,66 @@ class EditorCompatibility(unittest.TestCase):
         self.invoke(self.blood, "unset", "A", "B", status=2)
         self.assertEqual(self.config.read_text(), structured)
 
+    def test_stdin_input_preserves_multiline_literals_and_strips_one_newline(self):
+        for text in ("", "x\n", "x\r\n", "a\nb\n\n", "a\n[env]\nOTHER='v'\n"):
+            expected = []
+            for binary in (self.rust, self.blood):
+                self.config.write_text(SOURCE)
+                self.invoke(binary, "set", "--stdin", "MESSAGE", stdin=text)
+                expected.append(tomllib.loads(self.config.read_text()))
+            self.assertEqual(*expected)
+        before = self.config.read_bytes()
+        for args in (
+            ("--stdin", "A", "B"),
+            ("--stdin", "A=bad"),
+            ("--prompt", "A"),
+            ("--age-encrypt", "A=bad"),
+        ):
+            self.invoke(self.blood, "set", *args, stdin="private", status=1)
+            self.assertEqual(self.config.read_bytes(), before)
+
+    def test_explicit_local_files_profiles_and_removals(self):
+        self.config.write_text(SOURCE)
+        profile = self.project / "mise.dev.toml"
+        for binary in (self.rust, self.blood):
+            profile.write_text('[env]\nX="original"\n')
+            self.invoke(binary, "set", "-E", "dev", "Y=profile")
+            self.assertEqual(
+                self.invoke(binary, "set", "--env=dev", "Y").stdout, "profile\n"
+            )
+            self.assertEqual(
+                self.invoke(binary, "set", "--file", profile.name, "X").stdout,
+                "original\n",
+            )
+            self.invoke(
+                binary, "set", "--file", profile.name, "--remove", "X", "ADDED=one"
+            )
+            self.invoke(binary, "unset", "-f", profile.name, "Y")
+            self.assertEqual(
+                tomllib.loads(profile.read_text())["env"], {"ADDED": "one"}
+            )
+            self.assertEqual(self.config.read_text(), SOURCE)
+        self.compare("set", "--file", profile.name)
+        self.compare("set", "--complete")
+
+    def test_explicit_environment_paths_cannot_override_file_checks(self):
+        self.config.write_text(SOURCE)
+        outside = self.root / "outside.toml"
+        outside.write_text(SOURCE)
+        linked = self.project / "redirect.toml"
+        linked.symlink_to(outside)
+        self.env["MISE_TRUSTED_CONFIG_PATHS"] = str(self.root)
+        for verb, argument in (("set", "A=wrong"), ("unset", "A")):
+            self.invoke(self.blood, verb, "--file", str(outside), argument, status=2)
+            self.invoke(
+                self.blood, verb, "--file", "../outside.toml", argument, status=2
+            )
+            self.invoke(self.blood, verb, "--file", linked.name, argument, status=1)
+        self.invoke(self.blood, "set", "-E", "../outside", "A=wrong", status=1)
+        self.assertEqual(self.config.read_text(), SOURCE)
+        self.assertEqual(outside.read_text(), SOURCE)
+        self.assertTrue(linked.is_symlink())
+
 
 if __name__ == "__main__":
     unittest.main()

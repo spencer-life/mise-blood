@@ -22,6 +22,7 @@ priv struct Change {
     key: str,
     value: str = "",
     resolved: str = "",
+    erase: bool = false,
 }
 
 priv struct Request {
@@ -115,6 +116,12 @@ priv fn request(args: Vec<str>) -> Request fails { Issue } {
     if (verb != "set" && verb != "unset") || args.len() < 2 { fail usage() }
     let changes: Vec<Change> = []
     for i in 1..args.len() {
+        if verb == "set" && args[i].starts_with("--remove=") {
+            let name = args[i][9..].clone()
+            if !simple_name(name, false) { fail usage() }
+            changes.push(Change { section: "env", key: name, erase: true })
+            continue
+        }
         let pair = if verb == "set" {
             std.text.split_once(args[i], "=") catch { NotFound { .. } => fail usage() }
         } else { std.text.Pair { before: args[i].clone(), after: "" } }
@@ -253,8 +260,8 @@ priv fn edited(text: str, r: Request) -> str fails { Issue } {
                 }
             }
         }
-        if r.mode == .Unset || r.mode == .ConfigUnset {
-            ops.push(.Del { path, if_exists: r.mode == .Unset })
+        if change.erase || r.mode == .Unset || r.mode == .ConfigUnset {
+            ops.push(.Del { path, if_exists: change.erase || r.mode == .Unset })
         } else {
             // mise set always writes a string. config set infers true/false.
             let as_string = r.mode == .Set || !(change.value == "true" || change.value == "false")
@@ -296,8 +303,8 @@ priv fn global_target(cwd: str, path: str) -> bool needs { std.sys.Env, std.sys.
     false
 }
 
-priv fn authorize(cwd: str, trusted: Vec<str>) needs { std.sys.Env, std.sys.Fs } fails { Issue, std.sys.IoError } {
-    let path = std.path.join(cwd, "mise.toml")
+priv fn authorize(cwd: str, trusted: Vec<str>, file: str) needs { std.sys.Env, std.sys.Fs } fails { Issue, std.sys.IoError } {
+    let path = std.path.join(cwd, file)
     for root in trusted {
         if root.starts_with("/") && (path == root || std.path.is_under_in(.Posix, path, root)) && root == std.path.resolve(root)? {
             if global_target(cwd, path)? { fail Issue { message: "refusing to modify a global configuration" } }
@@ -332,7 +339,7 @@ priv fn utf8(move bytes: std.bytes.Bytes) -> str fails { Issue } {
     bytes.into_str() catch { std.Malformed { .. } => fail Issue { message: "invalid UTF-8 in TOML input" } }
 }
 
-priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Issue, std.sys.IoError } {
+priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection, target: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Issue, std.sys.IoError } {
     let alias_edit = plan.global && (args.get_cloned(0) ?? "") == "shell-alias"
     let r = if alias_edit { shell_alias_request(args)? } else { request(args)? }
     if r.mode == .Stdin {
@@ -352,12 +359,23 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection
             }
         }
     }
+    if !target.is_empty() {
+        if r.mode != .Set && r.mode != .Unset && r.mode != .Get && r.mode != .ConfigSet && r.mode != .ConfigUnset {
+            fail usage()
+        }
+        if !target.ends_with(".toml") || target.contains("/") || target == ".toml" ||
+            target.starts_with(".miserc") || target == "miserc.toml" || target == "vars.toml" ||
+            target.contains("\n") || target.contains("\r") || std.text.escape_term_hazards(target) != target { fail usage() }
+        if plan.global && target != "config.toml" && target != "config.override.toml" { fail usage() }
+        r.user = plan.global
+    }
     if (!selecting && !alias_edit && r.user != plan.global) || (r.override_file && !r.user) { fail usage() }
-    let file = if r.override_file { "config.override.toml" } else if plan.global { "config.toml" } else { "mise.toml" }
+    let file = if !target.is_empty() { target.clone() } else if r.override_file { "config.override.toml" }
+        else if plan.global { "config.toml" } else { "mise.toml" }
     if plan.global {
         if plan.prepare { fail usage() }
         global_location(cwd, file)?
-    } else if writing { authorize(cwd, trusted)? }
+    } else if writing { authorize(cwd, trusted, file)? }
 
     // Pin the Linux configuration directory even across renames. A lock on its
     // descriptor serializes cooperating editors across atomic replacements.
@@ -387,8 +405,8 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection
         text = utf8(std.sys.Fs.read_regular_bounded_nofollow(path, LIMIT)?)?
     } else if r.mode == .Unset {
         return
-    } else if r.mode != .Set && !selecting && !(r.mode == .Settings && r.setting.is_some()) {
-        fail Issue { message: "no mise.toml in current directory" }
+    } else if r.mode != .Set && !selecting && !(r.mode == .Settings && r.setting.is_some()) && !(plan.global && r.mode == .ConfigSet) {
+        fail Issue { message: "no $file in current directory" }
     }
     if r.mode == .Get {
         std.sys.Stdio.write_out(show_value(parse(text)?, r)?)?
@@ -440,8 +458,14 @@ pub fn run(cwd: str, args: Vec<str>, trusted: Vec<str>) -> u8 needs { std.sys.En
     run_with_plan(cwd, args, trusted, mut plan)?
 }
 
-pub fn run_with_plan(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
-    execute(cwd, args, trusted, mut plan) catch {
+pub fn run_file(cwd: str, args: Vec<str>, trusted: Vec<str>, target: str) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let plan = Selection {}
+    run_with_plan(cwd, args, trusted, mut plan, target)?
+}
+
+pub fn run_with_plan(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection, target: str = "") -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    execute(cwd, args, trusted, mut plan, target) catch {
         Issue { message, status } => {
             plan.pending.clear()
             std.sys.Stdio.write_err_bytes("miseblood: $message\n")?
