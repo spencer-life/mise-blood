@@ -35,6 +35,8 @@ def environment(root: Path, inherited: dict[str, str]) -> dict[str, str]:
         "MISE_CONFIG_FILE",
         "MISE_ENV",
         "MISE_GLOBAL_CONFIG_ROOT",
+        "MISE_INSTALL_STORE_DIR",
+        "MISE_PLUGINS_DIR",
         "MISE_OVERRIDE_CONFIG_FILENAMES",
         "MISE_OVERRIDE_TOOL_VERSIONS_FILENAMES",
     ):
@@ -45,6 +47,9 @@ def environment(root: Path, inherited: dict[str, str]) -> dict[str, str]:
         "MISE_SYSTEM_CONFIG_FILE": temporary,
         "MISE_CEILING_PATHS": root.parent,
         "MISE_DATA_DIR": state / "data",
+        "MISE_INSTALLS_DIR": state / "data/installs",
+        "MISE_SHIMS_DIR": state / "data/shims",
+        "MISE_DOWNLOADS_DIR": state / "data/downloads",
         "MISE_CACHE_DIR": state / "cache",
         "MISE_STATE_DIR": state / "state",
         "UV_CACHE_DIR": state / "uv-cache",

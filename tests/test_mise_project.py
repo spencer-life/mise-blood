@@ -18,6 +18,11 @@ class MiseProjectTests(unittest.TestCase):
             file.write_text('[tools]\nnode = "latest"\n')
             inherited = {
                 "MISE_CONFIG_DIR": str(original),
+                "MISE_INSTALL_STORE_DIR": str(original / "store"),
+                "MISE_PLUGINS_DIR": str(original / "plugins"),
+                "MISE_INSTALLS_DIR": str(original / "installs"),
+                "MISE_SHIMS_DIR": str(original / "shims"),
+                "MISE_DOWNLOADS_DIR": str(original / "downloads"),
                 "HTTPS_PROXY": "proxy",
                 "MISE_GITHUB_TOKEN": "test-placeholder",
                 "PATH": "/bin",
@@ -29,12 +34,20 @@ class MiseProjectTests(unittest.TestCase):
             self.assertEqual(file.read_text(), '[tools]\nnode = "latest"\n')
             self.assertNotEqual(env["MISE_CONFIG_DIR"], str(original))
             self.assertTrue(Path(env["UV_CACHE_DIR"]).is_relative_to(root))
+            for directory in ("installs", "shims", "downloads"):
+                key = f"MISE_{directory.upper()}_DIR"
+                self.assertEqual(
+                    Path(env[key]), root / ".repo-state/mise/data" / directory
+                )
+                self.assertEqual(Path(inherited[key]), original / directory)
             config = tomllib.loads(Path(env["MISE_GLOBAL_CONFIG_FILE"]).read_text())
             self.assertNotIn("tools", config)
             for key in (
                 "MISE_CONFIG_FILE",
                 "MISE_ENV",
                 "MISE_OVERRIDE_CONFIG_FILENAMES",
+                "MISE_INSTALL_STORE_DIR",
+                "MISE_PLUGINS_DIR",
             ):
                 self.assertNotIn(key, env)
             self.assertEqual(

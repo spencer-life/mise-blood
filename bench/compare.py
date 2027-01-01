@@ -334,16 +334,16 @@ def arguments():
         "--case", action="append", choices=[c.label for c in [*CASES, REPOSITORY]]
     )
     parser.add_argument(
-        "--runs", type=int, default=40, help="measured pairs (default 40)"
+        "--runs", type=int, default=60, help="measured pairs (default 60)"
     )
     parser.add_argument(
-        "--warmup", type=int, default=5, help="warmup pairs (default 5)"
+        "--warmup", type=int, default=8, help="warmup pairs (default 8)"
     )
     parser.add_argument(
         "--rss-runs",
         type=int,
-        default=3 if GNU_TIME.exists() else 0,
-        help="separate pairs with GNU time (default 3 when available)",
+        default=5 if GNU_TIME.exists() else 0,
+        help="separate pairs with GNU time (default 5 when available)",
     )
     parser.add_argument(
         "--without-history",

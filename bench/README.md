@@ -3,7 +3,7 @@
 Run from the repository root on Linux or WSL with Python 3.11 or newer. Build the Blood executable in release mode first. Pass absolute paths to both binaries and a new results directory. The runner uses the Python standard library, ordinary Unix utilities and, if available, GNU time.
 
 ```sh
-before="$(command -v mise)"
+before="$(python3 -c 'import shutil; print(shutil.which("mise"))')"
 after="$PWD/build/mise-blood"
 /usr/bin/python3 bench/compare.py --list
 /usr/bin/python3 bench/compare.py --before "$before" --after "$after" --check-only
