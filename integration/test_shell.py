@@ -377,6 +377,25 @@ _.path="bin"
         self.assertEqual(result.stdout.splitlines(), ["prior", "prior", "replacement"])
         self.assertEqual(result.stderr, "")
 
+    def test_activation_restores_parent_shell_marker(self):
+        (self.project / "mise.toml").write_text('[env]\nLABEL="current"\n')
+        for shell in self.dynamic_shells():
+            with self.subTest(shell=shell):
+                result = self.session(
+                    shell,
+                    self.env | {"__MISEBLOOD_SHELL": "fish"},
+                    r"""
+                    eval "$("$1" activate "$2" --no-hook-env)"
+                    eval "$(miseblood hook-env)"
+                    printf '%s %s\n' "$__MISEBLOOD_SHELL" "$LABEL"
+                    miseblood deactivate
+                    printf '%s %s\n' "$__MISEBLOOD_SHELL" "${LABEL-removed}"
+                    """,
+                    self.blood,
+                    shell,
+                )
+                self.assertEqual(result.stdout, f"{shell} current\nfish removed\n")
+
     def test_clean_interactive_prompts_refresh_after_cd_and_keep_exit_status(self):
         first = self.project / "first"
         second = self.project / "second"

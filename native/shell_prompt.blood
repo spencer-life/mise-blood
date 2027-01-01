@@ -114,16 +114,23 @@ else
 function __miseblood_init {
     @LOCAL@
     local __mb_key
-    for __mb_key in __MBL_ACTIVE __MBL_BINDING __MBL_CD __MBL_PUSHD __MBL_POPD __MBL_MARKER_OWNED __MBL_PROMPT_KIND __MBL_PRECMD __MBL_CHPWD __MBL_WRAPPER __MBL_TOOL_OLD __MBL_TOOL_LAST; do
+    for __mb_key in __MBL_ACTIVE __MBL_BINDING __MBL_CD __MBL_PUSHD __MBL_POPD __MBL_MARKER_OWNED __MBL_MARKER_BEFORE __MBL_PROMPT_KIND __MBL_PRECMD __MBL_CHPWD __MBL_WRAPPER __MBL_TOOL_OLD __MBL_TOOL_LAST; do
         if builtin typeset -p -- "$__mb_key" >/dev/null 2>&1; then
             builtin printf '%s\n' 'miseblood: private shell state already exists' >&2
             return 1
         fi
     done
+    if builtin typeset -p -- __MISEBLOOD_SHELL >/dev/null 2>&1 && ! @MARKER@; then
+        builtin printf '%s\n' 'miseblood: protected shell marker' >&2
+        return 1
+    fi
 @REGISTER@
     builtin typeset -g __MBL_ACTIVE=v1-@SHELL@ __MBL_BINDING
     __MBL_BINDING="$(builtin printf '%q ' @EXE@)@MODE@"
-    if ! builtin typeset -p -- __MISEBLOOD_SHELL >/dev/null 2>&1; then
+    if builtin typeset -p -- __MISEBLOOD_SHELL >/dev/null 2>&1; then
+        builtin typeset -g __MBL_MARKER_BEFORE="$__MISEBLOOD_SHELL"
+    fi
+    if ! builtin test "${__MISEBLOOD_SHELL-}" = @SHELL@; then
         builtin typeset -gx __MISEBLOOD_SHELL=@SHELL@
         builtin typeset -g __MBL_MARKER_OWNED=1
     fi
@@ -161,9 +168,16 @@ function __miseblood_init {
 @UNDO_DIRECTORIES@
 @REMOVE@
         if [[ "${__MBL_MARKER_OWNED-}" == 1 ]]; then
-            if builtin test "${__MISEBLOOD_SHELL-}" = @SHELL@; then builtin unset -v __MISEBLOOD_SHELL; fi
+            if @MARKER@ && builtin test "$__MISEBLOOD_SHELL" = @SHELL@; then
+                if [[ -n "${__MBL_MARKER_BEFORE+x}" ]]; then
+                    builtin export __MISEBLOOD_SHELL="$__MBL_MARKER_BEFORE"
+                else
+                    builtin unset -v __MISEBLOOD_SHELL
+                fi
+            fi
             builtin unset -v __MBL_MARKER_OWNED
         fi
+        builtin unset -v __MBL_MARKER_BEFORE
         builtin unset -v __MBL_ACTIVE __MBL_BINDING
         builtin unset -f __miseblood_hook __miseblood_remove
     }
@@ -187,6 +201,7 @@ priv fn prompt_script(shell: str, executable: str, manual: bool = false, quiet: 
     PROMPT.replace("@SESSION@", session_script(SESSION_REGISTER, bash))
         .replace("@SESSION_REMOVE@", session_script(SESSION_REMOVE, bash))
         .replace("@GUARD@", shell_guard(shell)).replace("@SHELL@", shell)
+        .replace("@MARKER@", shell_scalar(shell, "__MISEBLOOD_SHELL"))
         .replace("@RESTORE@", if bash { "builtin declare -F __miseblood_restore >/dev/null" }
             else { r"(( $+functions[__miseblood_restore] ))" })
         .replace("@DIRECTORIES@", if bash && !manual { bash_directories(BASH_DIRECTORY) } else { "" })

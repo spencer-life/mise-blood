@@ -260,7 +260,7 @@ shell TOOL@VERSION [TOOL@VERSION ...]
 shell --unset TOOL [TOOL ...]
 shell --unset --all
 
-In an activated Bash or Zsh session, run 'miseblood shell node@24' to
+In an activated Bash, Fish or Zsh session, run 'miseblood shell node@24' to
 select an installed version until deactivation. Use 'miseblood sh -u node'
 to follow project configuration again. --unset --all clears Blood selectors
 such as MISEBLOOD_TOOL_NODE and leaves MISE_NODE_VERSION untouched.

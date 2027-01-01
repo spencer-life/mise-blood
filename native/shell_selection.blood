@@ -30,18 +30,18 @@ priv fn shell_request(args: Vec<str>) -> ShellRequest fails { Problem } {
 
 // Clear only Blood selectors, including manual ones with non-UTF-8 values.
 // Ignore the enclosing shell's mise selectors and installation hook keys.
-priv fn unset_shell_tools(req: ShellRequest) -> str needs { std.sys.Env } fails { Problem } {
+priv fn unset_shell_tools(req: ShellRequest, fish: bool = false) -> str needs { std.sys.Env } fails { Problem } {
     let text = ""
     if req.all {
         for entry in std.sys.Env.vars_bytes() {
             let key = entry.key.to_str() ?? continue
             if mbl.tools.override_tool(key).is_none() { continue }
-            text.push("unset $key\n")
+            text.push(if fish { "set -eg $key\n" } else { "unset $key\n" })
         }
     } else {
         for spec in req.tools {
             let (_, key) = mbl.tools.shell_selector(spec, true) ?? fail invalid("invalid shell tool name")
-            text.push("unset $key\n")
+            text.push(if fish { "set -eg $key\n" } else { "unset $key\n" })
         }
     }
     text
@@ -50,7 +50,7 @@ priv fn unset_shell_tools(req: ShellRequest) -> str needs { std.sys.Env } fails 
 // Resolve the CLI request with its original lock owner. Then run the same
 // read-only activation checks using the *exported* version, which can differ
 // from a prefix or alias. Do not emit a partial batch if any check fails.
-priv fn export_shell_tools(req: ShellRequest, cli: Cli, path: str) -> str
+priv fn export_shell_tools(req: ShellRequest, cli: Cli, path: str, fish: bool) -> str
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let project = shell_project(cli)?
     let catalog = tool_catalog(project)?
@@ -73,7 +73,7 @@ priv fn export_shell_tools(req: ShellRequest, cli: Cli, path: str) -> str
         if version.is_empty() { fail invalid("no usable local installation for $name. Shell selection never installs tools") }
         patch = std.sys.EnvPatch.set(move patch, key, version) ?? fail invalid("invalid shell tool variable")
         expected.insert(key.clone(), version.clone())
-        text.push("export $key=$version\n")
+        text.push(if fish { "set -gx $key $version\n" } else { "export $key=$version\n" })
     }
     provide { std.sys.Env.Overlay(move patch) } {
         let _ = shell_delta(cli, path, project, expected)?
@@ -90,8 +90,8 @@ priv fn select_shell_tools(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.
         }
     }
     let shell = std.sys.Env.var("__MISEBLOOD_SHELL") ?? ""
-    if shell != "bash" && shell != "zsh" {
-        fail invalid("miseblood is not activated. Run 'miseblood activate bash' or 'miseblood activate zsh' and load its output first")
+    if shell != "bash" && shell != "fish" && shell != "zsh" {
+        fail invalid("miseblood is not activated. Run 'miseblood activate bash', 'miseblood activate fish' or 'miseblood activate zsh' and load its output first")
     }
     if cli.dir != "." || cli.global_only || cli.local_only || cli.no_config || cli.no_env {
         fail invalid("shell requires the active directory and ordinary discovery")
@@ -100,10 +100,10 @@ priv fn select_shell_tools(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.
     if req.unset {
         // Unsetting a stale override must also work after leaving the
         // project, revoking trust, or deleting the selected installation.
-        output(unset_shell_tools(req)?)?
+        output(unset_shell_tools(req, shell == "fish")?)?
     } else {
         let path = shell_path()?
-        output(export_shell_tools(req, cli, path)?)?
+        output(export_shell_tools(req, cli, path, shell == "fish")?)?
     }
     0
 }

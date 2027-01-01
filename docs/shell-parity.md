@@ -58,6 +58,11 @@ or private shell variables. A project alias becomes a temporary Fish
 function only when the name is free. Its command must be valid Fish code.
 Completion registration is independent and remains after deactivation.
 
+Use `miseblood shell node@24` to select an installed version for the
+session. Clear it with `miseblood sh --unset node`. All three shells support
+these commands. Explicit activation in a nested shell takes precedence over
+the parent shell marker and restores it on deactivation.
+
 ## Directory changes
 
 In Bash, automatic activation wraps `cd`, `pushd` and `popd` only when the

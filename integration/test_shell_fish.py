@@ -212,6 +212,124 @@ class FishSession(ShellFixture):
         )
         self.assertEqual(result, f":mine:{self.env['PATH']}\n")
 
+    def install_tools(self):
+        self.config.write_text('[tools]\nnode="26.15.0"\n')
+        store = Path(self.env["MISE_DATA_DIR"]) / "installs"
+        for name, versions in {
+            "node": ("24.9.0", "24.15.1", "26.15.0"),
+            "go": ("1.26.1",),
+        }.items():
+            for version in versions:
+                folder = store / name / version / "bin"
+                folder.mkdir(parents=True)
+                (folder / name).symlink_to("/usr/bin/true")
+        return store
+
+    def test_session_selectors_preflight_and_restore(self):
+        store = self.install_tools()
+        result = self.fish(
+            r"""
+            set -gx MISEBLOOD_TOOL_NODE 24.9.0
+            set -gx MISE_NODE_VERSION untouched
+            $BINARY activate fish | source
+            miseblood -v shell node@24
+            echo "selected:$MISEBLOOD_TOOL_NODE"
+            command -s node
+            miseblood shell node@26 go@9
+            echo "failed:$status:$MISEBLOOD_TOOL_NODE"
+            miseblood shell node@26 go@1
+            emit fish_prompt
+            echo "$MISEBLOOD_TOOL_NODE:$MISEBLOOD_TOOL_GO"
+            miseblood current node
+            miseblood --jobs 2 sh --unset go
+            echo "cleared:$MISEBLOOD_TOOL_GO"
+            miseblood exec -- /usr/bin/printf '%s\n' shell deactivate
+            miseblood -q deactivate
+            echo "restored:$MISEBLOOD_TOOL_NODE:$MISE_NODE_VERSION:$PATH"
+            set --names | string match '__MBL_*'
+            true
+            """,
+            error="no usable local installation",
+        )
+        self.assertEqual(
+            result.splitlines(),
+            [
+                "selected:24.15.1",
+                f"{store}/node/24.15.1/bin/node",
+                "failed:1:24.15.1",
+                "26.15.0:1.26.1",
+                "26.15.0",
+                "cleared:",
+                "shell",
+                "deactivate",
+                f"restored:24.9.0:untouched:{self.env['PATH']}",
+            ],
+        )
+
+    def test_nested_session_restores_parent_shell_marker(self):
+        self.config.write_text('[env]\nLABEL="current"\n')
+        result = self.fish(
+            r"""
+            $BINARY activate fish --no-hook-env | source
+            miseblood hook-env | source
+            echo "$__MISEBLOOD_SHELL:$LABEL"
+            miseblood deactivate
+            echo "$__MISEBLOOD_SHELL:$LABEL"
+            """,
+            **{"__MISEBLOOD_SHELL": "bash"},
+        )
+        self.assertEqual(result.splitlines(), ["fish:current", "bash:"])
+
+    def test_bound_profile_and_explicit_unset_all(self):
+        self.install_tools()
+        (self.project / "mise.qa.toml").write_text('[tools]\nnode="24"\n')
+        result = self.fish(
+            r"""
+            $BINARY -E qa activate fish | source
+            miseblood current node
+            miseblood -E main current node
+            miseblood shell node@26 go@1
+            miseblood current node
+            miseblood -E main shell node@24
+            echo "unchanged:$status:$MISEBLOOD_TOOL_NODE"
+            miseblood sh --unset --all
+            echo "unset:$MISEBLOOD_TOOL_NODE:$MISEBLOOD_TOOL_GO"
+            miseblood current node
+            miseblood shell node@26
+            set -gx MISEBLOOD_TOOL_NODE edited
+            miseblood deactivate
+            echo "final:$MISEBLOOD_TOOL_NODE:$MISE_ENV"
+            """,
+            error="use the active directory",
+        )
+        self.assertEqual(
+            result.splitlines(),
+            [
+                "24.15.1",
+                "26.15.0",
+                "26.15.0",
+                "unchanged:1:26.15.0",
+                "unset::",
+                "24.15.1",
+                "final:edited:",
+            ],
+        )
+
+    def test_protected_selector_leaves_entire_batch_untouched(self):
+        self.install_tools()
+        result = self.fish(
+            r"""
+            set -gu MISEBLOOD_TOOL_GO private
+            $BINARY activate fish | source
+            miseblood shell node@24 go@1
+            echo "attempt:$status:$MISEBLOOD_TOOL_NODE:$MISEBLOOD_TOOL_GO"
+            miseblood current node
+            miseblood deactivate
+            """,
+            error="protected shell tool variable",
+        )
+        self.assertEqual(result.splitlines(), ["attempt:1::private", "26.15.0"])
+
     def test_real_prompt_rechecks_files_and_completion(self):
         self.config.write_text('[env]\nLABEL="before"\n')
         pid, fd = pty.fork()
