@@ -23,7 +23,8 @@ both sides, including new cold projects, and rejects history writes to
 either store in execution fixtures.
 
 [Compare Bash hook generation and live prompt refreshes](shell.md) for
-same-project and cross-project sessions.
+same-project and cross-project sessions. The [optional bbench cross-check](bbench.md)
+uses a separate direct-execution timer on eight byte-identical workloads.
 
 ## First use and reused projects
 

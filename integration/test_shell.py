@@ -374,6 +374,82 @@ exit 0
                     ],
                 )
 
+    def test_refresh_rechecks_same_directory_values_without_exporting_state(self):
+        config = self.project / "mise.toml"
+        for shell in self.dynamic_shells():
+            with self.subTest(shell=shell):
+                config.write_text(
+                    '[env]\nLABEL="same"\nEXTRA="${INPUT}-project"\nGONE=false\n_.path="bin"\n'
+                )
+                env = self.env | {
+                    "LABEL": "inherited",
+                    "GONE": "saved",
+                    "INPUT": "first",
+                    "SHELL": SHELLS[shell][0],
+                }
+                result = self.session(
+                    shell,
+                    env,
+                    r"""
+                    set -a
+                    if [[ "$2" == bash ]]; then shopt -s nocasematch; fi
+                    prior="$PATH"
+                    eval "$("$1" activate "$2")"
+                    __mise_blood_hook
+                    [[ "$LABEL" == same && -z "${GONE+x}" ]]
+                    [[ "$EXTRA" == first-project ]]
+                    pattern='^(__MBL_|BASH_FUNC___mise_blood_)'
+                    if /usr/bin/env | /usr/bin/grep -qE "$pattern"; then
+                        exit 9
+                    fi
+                    INPUT=second
+                    __mise_blood_hook
+                    [[ "$EXTRA" == second-project ]]
+                    printf '[env]\nLABEL="SAME"\n_.path="other"\n' > mise.toml
+                    __mise_blood_hook
+                    builtin test "$LABEL" = SAME
+                    [[ -z "${EXTRA+x}" && "$GONE" == saved ]]
+                    [[ "$PATH" == "$PWD/other:$prior" ]]
+                    LABEL=manual
+                    PATH="/new:$PATH"
+                    __mise_blood_hook
+                    builtin test "$LABEL" = SAME
+                    __mise_blood_hook
+                    eval "$("$1" deactivate)"
+                    [[ "$LABEL" == manual && "$PATH" == "/new:$prior" ]]
+                    [[ -z "${__MBL_SNAPSHOT+x}${__MBL_PRIOR_PATH+x}" ]]
+                    [[ -z "${__MBL_CURRENT_PATH+x}" ]]
+                    printf done
+                    """,
+                    self.blood,
+                    shell,
+                )
+                self.assertEqual(result.stdout, "done")
+                self.assertEqual(result.stderr, "")
+
+    def test_invalidated_same_directory_unloads_a_previous_environment(self):
+        for shell in self.dynamic_shells():
+            with self.subTest(shell=shell):
+                (self.project / "mise.toml").write_text('[env]\nLABEL="configured"\n')
+                result = self.session(
+                    shell,
+                    self.env | {"SHELL": SHELLS[shell][0], "LABEL": "prior"},
+                    r"""
+                    eval "$("$1" activate "$2")"
+                    __mise_blood_hook
+                    [[ "$LABEL" == configured ]]
+                    printf '[invalid]\nbad = [\n' > mise.toml
+                    __mise_blood_hook
+                    [[ "$LABEL" == prior && -z "${__MBL_FRAME+x}${__MBL_SNAPSHOT+x}" ]]
+                    eval "$("$1" deactivate)"
+                    printf done
+                    """,
+                    self.blood,
+                    shell,
+                )
+                self.assertEqual(result.stdout, "done")
+                self.assertIn("invalid TOML", result.stderr)
+
     def test_bash_namerefs_are_not_dereferenced_on_apply_or_restore(self):
         (self.project / "mise.toml").write_text('[env]\nTARGET="value"\n')
         result = self.session(

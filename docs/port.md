@@ -150,7 +150,10 @@ eval "$("$mb" deactivate)"
 
 Bash refreshes before a prompt. Zsh also refreshes after `cd`. The hook
 uses the executable's absolute path from `/proc/self/exe` and rechecks the
-configuration on every refresh. An untrusted or unsupported project unloads
+configuration on every refresh. If the active variables and PATH still match,
+the shell compares the newly computed values before applying any edits.
+It keeps that snapshot in the current shell only. A configuration error or
+an untrusted or unsupported project unloads
 the previous project. The hook keeps preexisting PATH entries in place.
 Use `env._.path` to add directories. Direct PATH assignment, protected
 shell variables, typed targets, project lifecycle hooks and automatic

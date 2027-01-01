@@ -16,7 +16,7 @@ priv fn shell_choice(cli: Cli) -> str needs { std.sys.Env } fails { Problem } {
                 if name.is_empty() { fail invalid("empty shell name") }
             } else if flag == "--shell-pid" {
                 if numeric(option_value(cli.rest, mut i)?)? == 0 { fail invalid("invalid shell PID") }
-            } else if flag != "--quiet" && flag != "-q" && flag != "-f" && flag != "--force" {
+            } else if flag != "--_snapshot" && flag != "--quiet" && flag != "-q" && flag != "-f" && flag != "--force" {
                 fail invalid("expected hook-env -s bash|zsh")
             }
             i += 1
@@ -53,6 +53,7 @@ priv fn shell_key(key: str) -> bool {
     }
 }
 
+@derive(std.Json)
 priv struct ShellDelta {
     variables: Map<str, str> = Map.new(),
     keys: Vec<str> = [],
@@ -121,6 +122,10 @@ priv fn dynamic_shell(cli: Cli) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.S
         output(prompt_script(shell, absolute))?
     } else {
         let delta = shell_delta(cli, path)?
+        if cli.rest.contains("--_snapshot") {
+            output(std.json.encode(delta))?
+            return 0
+        }
         if cli.dir != "." {
             absolute.push(" -C ")
             absolute.push(std.os.shell_quote(cli.dir))

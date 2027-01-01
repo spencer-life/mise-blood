@@ -34,7 +34,7 @@ priv const FRAME_START: str = r#"    if builtin typeset -f __mise_blood_restore 
         return 1
     fi
     local __mb_key
-    for __mb_key in __MBL_FRAME __MBL_SET __MBL_SAVED __MBL_LAST __MBL_PATHS; do
+    for __mb_key in __MBL_FRAME __MBL_SET __MBL_SAVED __MBL_LAST __MBL_PATHS __MBL_DIRECTORY __MBL_SNAPSHOT __MBL_PRIOR_PATH __MBL_CURRENT_PATH; do
         if builtin typeset -p -- "$__mb_key" >/dev/null 2>&1; then
             builtin printf '%s\n' 'mise-blood: private shell state already exists' >&2
             return 1
@@ -42,7 +42,8 @@ priv const FRAME_START: str = r#"    if builtin typeset -f __mise_blood_restore 
     done
 "#
 
-priv const FRAME_PATH: str = r#"    local __mb_dir __mb_rest __mb_prefix=''
+priv const FRAME_PATH: str = r#"    builtin typeset -g __MBL_PRIOR_PATH="$PATH"
+    local __mb_dir __mb_rest __mb_prefix=''
     for __mb_dir in @PATHS@; do
         __mb_rest="$PATH:"
         while [[ -n "$__mb_rest" ]]; do
@@ -53,11 +54,14 @@ priv const FRAME_PATH: str = r#"    local __mb_dir __mb_rest __mb_prefix=''
         __mb_prefix+="${__mb_dir}:"
     done
     builtin export PATH="$__mb_prefix$PATH"
+    builtin typeset -g __MBL_CURRENT_PATH="$PATH"
 "#
 
 // Strip one exact occurrence of each entry introduced by this activation.
 // A user's additions, reordered directories and removals survive transitions.
-priv const FRAME_DROP_PATH: str = r#"        if @SCALAR@; then
+priv const FRAME_DROP_PATH: str = r#"        if @SCALAR@ && builtin test "$PATH" = "$__MBL_CURRENT_PATH"; then
+            builtin export PATH="$__MBL_PRIOR_PATH"
+        elif @SCALAR@; then
             local __mb_dir __mb_rest __mb_word __mb_new __mb_sep __mb_found
             for __mb_dir in "${__MBL_PATHS[@]}"; do
                 __mb_rest="$PATH:"; __mb_new=''; __mb_sep=''; __mb_found=''
@@ -89,7 +93,7 @@ priv const FRAME_UNDO: str = r#"        if @MATCH@; then
         fi
 "#
 
-priv const FRAME_FINISH: str = r#"        builtin unset -v __MBL_FRAME __MBL_SET __MBL_SAVED __MBL_LAST __MBL_PATHS
+priv const FRAME_FINISH: str = r#"        builtin unset -v __MBL_FRAME __MBL_SET __MBL_SAVED __MBL_LAST __MBL_PATHS __MBL_DIRECTORY __MBL_SNAPSHOT __MBL_PRIOR_PATH __MBL_CURRENT_PATH
         builtin unset -f __mise_blood_restore
         if [[ "${1-}" == reload ]]; then
             local __mb_fresh
@@ -140,7 +144,18 @@ function __mise_blood_apply {
     }
     code.push("    builtin typeset -ga __MBL_SET __MBL_SAVED __MBL_LAST __MBL_PATHS\n")
     code.push("    builtin typeset -g __MBL_FRAME=v1-$shell\n")
-    let undo = "    function __mise_blood_restore {\n        ${shell_local(shell)}\n"
+    code.push(r#"    builtin typeset -g __MBL_DIRECTORY="$PWD"
+"#)
+    // Keep the comparison data private to this shell. Only the Bash/Zsh
+    // builtin test sees it. It never goes to a child environment or argv.
+    let state = std.os.shell_quote(std.json.encode(delta))
+    code.push("    builtin typeset -g __MBL_SNAPSHOT=$state\n")
+    let unchanged = "    function __mise_blood_restore {\n        ${shell_local(shell)}\n"
+    unchanged.push(r#"        if [[ "${1-}" == unchanged ]]; then
+"#)
+    let refresh = r#"        if [[ "${1-}" == refresh ]]; then
+"#
+    let undo = ""
     for i in 0..delta.keys.len() {
         let key = delta.keys[i]
         let index = i + 1
@@ -155,14 +170,31 @@ function __mise_blood_apply {
             condition.push(r#" && builtin test "${@KEY@-}" = "${__MBL_LAST[@INDEX@]-}""#
                 .replace("@KEY@", key).replace("@INDEX@", "$index"))
         } else { code.push("    builtin unset -v $key\n") }
+        unchanged.push("            $condition || return 1\n")
+        refresh.push(r#"            if [[ "${__MBL_SET[@INDEX@]-}" == x ]]; then
+                builtin export @KEY@="${__MBL_SAVED[@INDEX@]-}"
+            else
+                builtin unset -v @KEY@
+            fi
+"#.replace("@KEY@", key).replace("@INDEX@", "$index"))
         undo.push(FRAME_UNDO.replace("@KEY@", key).replace("@INDEX@", "$index").replace("@MATCH@", condition))
     }
     if !delta.paths.is_empty() {
         let paths: Vec<str> = []
         for path in delta.paths { paths.push(std.os.shell_quote(path)) }
         code.push(FRAME_PATH.replace("@PATHS@", std.text.join(paths, " ")))
+        unchanged.push(r#"            @SCALAR@ && builtin test "$PATH" = "$__MBL_CURRENT_PATH" || return 1
+"#.replace("@SCALAR@", shell_scalar(shell, "PATH")))
+        refresh.push(r#"            builtin export PATH="$__MBL_PRIOR_PATH"
+"#)
         undo.push(FRAME_DROP_PATH.replace("@SCALAR@", shell_scalar(shell, "PATH")))
     }
+    unchanged.push("            return 0\n        fi\n")
+    code.push(unchanged)
+    refresh.push(r#"            return 0
+        fi
+"#)
+    code.push(refresh)
     code.push(undo)
     code.push(FRAME_FINISH)
     code
