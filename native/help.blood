@@ -276,8 +276,14 @@ Preview with --dry-run --json. --dry-run-code exits 1 for pending installs.
 Set --jobs N to limit concurrent public lookups. The maximum is 16.
 """
         "skills" | "skill" => """
-skills [ls] [--json] [--global]\nskills sync [--dir DIR | --global] [--prune] [--agents-md] [--dry-run] [--json]
-Show project and tool skills. The bundled skill is extracted in the private data directory.
+skills [ls] [--json] [--global]
+skills add [--all | --name NAME] [--ref REF] SOURCE [PATH...] [--dry-run]
+skills remove NAME... [--global]
+skills upgrade [NAME...] [--dry-run]
+skills sync [--dir DIR | --global] [--prune] [--agents-md] [--dry-run] [--json]
+View skills supplied by tools and the CLI. Enable settings.experimental for [skills].
+Add from github:OWNER/REPO, a public GitHub tree URL, or git::file:///PATH.
+Use --dry-run to preview updates and --json for machine-readable results.
 """
         "cache" => """
 cache [path|dir] [--json]

@@ -81,7 +81,7 @@ priv fn local_skill_path(p: Project, f: Layer, key: str, source: str, spec: toml
     .Some(path)
 }
 
-priv fn declared_skills(mut result: SkillSet, p: Project, f: Layer, table: toml.Value)
+priv fn declared_skills(mut result: SkillSet, p: Project, f: Layer, table: toml.Value, opts: SkillOptions)
     needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
     let .Table(entries) = table else { fail invalid("expected a skills table") }
     for entry in entries {
@@ -97,13 +97,22 @@ priv fn declared_skills(mut result: SkillSet, p: Project, f: Layer, table: toml.
             }
         }
         let source = spec.get_str("source") ?? fail invalid("missing skill source")
+        let dirs = if spec.get("dirs") is .Some(data) { as_list(data, "skill directories")? } else { [] }
         let .Some(path) = local_skill_path(p, f, key, source, spec)? else {
-            result.missing.push(key.clone())
-            result.targets.insert(key, [])
+            let req = request_from_skill(key, spec)?
+            let data = skill_data(p)?
+            let lock = if opts.lockfile == .Some(false) { "" } else { skill_lock_input(f)? }
+            if skill_chosen(data, req, lock, false)? is .Some(pin) && installed_skill(data, pin)? {
+                let dir = skill_path(data, pin)?
+                let version = if pin.tag.is_empty() { pin.commit[0..12].clone() } else { pin.tag.clone() }
+                remember_skill(mut result, AgentSkill { name: key, tool: source, version, path: dir }, dirs)?
+            } else {
+                result.missing.push(key.clone())
+                result.targets.insert(key, dirs)
+            }
             continue
         }
         if spec.get("ref").is_some() || spec.get("version").is_some() { fail invalid("local skills cannot select a release") }
-        let dirs = if spec.get("dirs") is .Some(data) { as_list(data, "skill directories")? } else { [] }
         remember_skill(mut result, AgentSkill { name: key, tool: source, version: "local", path }, dirs)?
     }
 }

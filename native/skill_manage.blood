@@ -1,0 +1,185 @@
+namespace mbl
+
+@derive(std.Json)
+priv struct SkillAction {
+    action: str,
+    name: str,
+    @std.Json(omit_empty)
+    commit: str = "",
+    @std.Json(omit_empty)
+    checksum: str = "",
+}
+
+priv struct SkillDraft {
+    config: str,
+    lock: str,
+    write_lock: bool,
+    changes: Vec<SkillAction> = [],
+    pending: Vec<SkillPayload> = [],
+    selections: Vec<SkillPin> = [],
+}
+
+priv fn skill_target(p: Project, o: SkillEditOptions) -> mbl.editor.LockPair
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if o.global { return mbl.editor.read_lock_pair(mbl.layout.config_dir(), [], true, "config.toml")? }
+    let path = ""
+    if !o.file.is_empty() {
+        let file = selected_local_file(p, FileOptions { path: o.file.clone() })? ?? fail invalid("expected a local configuration")
+        path = std.path.join(p.cwd, file)
+    } else if !o.profile.is_empty() {
+        if !skill_name(o.profile) { fail invalid("invalid skill profile") }
+        path = "${p.cwd}/mise.${o.profile}.toml"
+    } else {
+        for layer in p.files {
+            if layer.global || layer.version_file.is_some() || !layer.asdf.is_empty() { continue }
+            if layer.source.ends_with("/mise.toml") || layer.source.ends_with("/.mise.toml") {
+                path = layer.source.clone()
+            }
+        }
+        if path.is_empty() { path = "${p.cwd}/mise.toml" }
+    }
+    let dir = std.path.parent(path) ?? fail invalid("missing project directory")
+    let file = std.path.file_name(path) ?? fail invalid("missing configuration file name")
+    require_trust(p, path)?
+    mbl.editor.read_lock_pair(dir, p.trusted, false, file)?
+}
+
+priv fn skill_edit_plan(pair: mbl.editor.LockPair, opts: SkillOptions) -> SkillDraft {
+    SkillDraft { config: pair.config_text.clone(), lock: pair.lock_text.clone(),
+        write_lock: opts.lockfile ?? pair.lock_stat.is_some() }
+}
+
+priv fn apply_skill_plan(data: str, pair: mbl.editor.LockPair, draft: SkillDraft)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    for payload in draft.pending { install_skill_payload(data, payload)? }
+    mbl.editor.write_lock_pair(pair, draft.lock, draft.config)?
+    if !draft.write_lock { for pin in draft.selections { record_skill(data, pin)? } }
+}
+
+priv fn plan_download(mut draft: SkillDraft, bundle: SkillPayload, action: str) fails { Problem } {
+    let pin = bundle.pin
+    let name = pin.request.name
+    if draft.write_lock { draft.lock = edit_skill_lock(draft.lock, pin)? }
+    if action == "add" { draft.config = skill_source_text(draft.config, pin.request)? }
+    draft.changes.push(SkillAction { action: action.clone(), name: name.clone(), commit: pin.commit.clone(),
+        checksum: pin.checksum.clone() })
+    draft.selections.push(pin.clone())
+    draft.pending.push(bundle.clone())
+}
+
+priv fn plan_added_skills(p: Project, cli: Cli, data: str, o: SkillEditOptions, mut draft: SkillDraft)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { Problem, std.sys.IoError } {
+    let input = skill_add_input(o)?
+    let config = parsed(draft.config, "skills")?
+    let origin = skill_origin(input.source, input.reference)?
+    let scratch = std.r#test.TempDir.new_in("/tmp", "miseblood-skill")?
+    defer std.r#test.TempDir.close_quiet(move scratch)
+    let tree = skill_git_tree(p, cli, scratch.path(), data, origin, skill_cutoff(p, cli, o)?)?
+    for req in skill_requests(tree, input, o, config)? {
+        let bundle = collect_skill(tree, req)?
+        plan_download(mut draft, bundle, "add")?
+    }
+}
+
+priv fn plan_removed_skills(o: SkillEditOptions, mut draft: SkillDraft) fails { Problem } {
+    let doc = parsed(draft.config, "skill configuration")?
+    let table = doc.get_table("skills") ?? fail invalid("no declared skills")
+    let ops: Vec<toml.EditOp> = []
+    let names: Set<str> = Set.new()
+    for name in o.args {
+        if !skill_name(name) || table.get(name).is_none() || !names.insert(name.clone()) {
+            fail invalid("expected a unique declared skill")
+        }
+        ops.push(.Del { path: "skills.${lock_key(name)}", if_exists: false })
+        draft.changes.push(SkillAction { name: name.clone(), action: "remove" })
+    }
+    draft.config = lock_edit(draft.config, ops)?
+    let after = parsed(draft.config, "skill configuration")?
+    if after.get_table("skills") is .Some(left) {
+        for name in o.args { if left.get(name).is_some() { fail invalid("skill removal was incomplete") } }
+    }
+}
+
+priv fn plan_known_skills(p: Project, cli: Cli, data: str, o: SkillEditOptions, mut draft: SkillDraft)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { Problem, std.sys.IoError } {
+    let doc = parsed(draft.config, "skill configuration")?
+    let table = doc.get("skills") ?? toml.Value.Table([])
+    let .Table(entries) = table else { fail invalid("expected a skills table") }
+    let installing = o.action == "install"
+    let found: Set<str> = Set.new()
+    for field in entries {
+        let name = field.key
+        if !o.args.is_empty() && !o.args.contains(name) { continue }
+        let _ = found.insert(name.clone())
+        let source = field.value.get_str("source") ?? fail invalid("missing skill source")
+        if source.starts_with("path:") || source.starts_with("node_modules:") { continue }
+        let r = request_from_skill(name, field.value)?
+        let lock = if draft.write_lock { draft.lock.clone() } else { "" }
+        let current = skill_chosen(data, r, lock, o.locked)?
+        let reference = r.reference.clone()
+        if current is .Some(pin) {
+            if installing || git_plugin_commit(r.reference) {
+                if installed_skill(data, pin)? {
+                    if draft.write_lock && !o.locked { draft.lock = edit_skill_lock(draft.lock, pin)? }
+                    continue
+                }
+                reference = pin.commit.clone()
+            }
+        }
+        if !r.version.is_empty() && !git_plugin_commit(reference) { fail unsupported("skill release selectors") }
+        let origin = skill_origin(r.source, reference)?
+        let scratch = std.r#test.TempDir.new_in("/tmp", "miseblood-skill")?
+        defer std.r#test.TempDir.close_quiet(move scratch)
+        let tree = skill_git_tree(p, cli, scratch.path(), data, origin, skill_cutoff(p, cli, o)?)?
+        let next = r.clone()
+        let tag = if current is .Some(before) { before.tag.clone() } else { "" }
+        let bundle = collect_skill(tree, next, tag)?
+        if current is .Some(pin) {
+            if (pin.commit == tree.commit || installing) && pin.checksum != bundle.pin.checksum {
+                fail invalid("skill checksum mismatch for $name")
+            }
+            if pin == bundle.pin && installed_skill(data, pin)? { continue }
+        }
+        if next != r { draft.config = skill_source_text(draft.config, next)? }
+        plan_download(mut draft, bundle, if installing { "install" } else { "upgrade" })?
+    }
+    for name in o.args { if !found.contains(name) { fail invalid("unknown skill name") } }
+}
+
+priv fn edit_skills(p: Project, cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let o = skill_edit_options(cli)?
+    if cli.no_config || cli.local_only || !cli.profile.is_empty() || o.locked || flag_env("MISE_LOCKED")? {
+        fail invalid("editing skills requires an unlocked configuration")
+    }
+    let opts = SkillOptions { global: o.global }
+    skill_preferences(p, cli, mut opts)?
+    if !opts.experimental { fail invalid("enable settings.experimental to edit skills") }
+    let pair = skill_target(p, o)?
+    let data = skill_data(p)?
+    let draft = skill_edit_plan(pair, opts)
+    match o.action {
+        "add" => plan_added_skills(p, cli, data, o, mut draft)?
+        "remove" | "rm" => plan_removed_skills(o, mut draft)?
+        "upgrade" | "up" => plan_known_skills(p, cli, data, o, mut draft)?
+        _ => fail invalid("unexpected skills verb")
+    }
+    if !o.dry { apply_skill_plan(data, pair, draft)? }
+    if o.json { output("${std.json.encode_pretty(draft.changes)}\n")? }
+    else {
+        let prefix = if o.dry { "would " } else { "" }
+        for change in draft.changes {
+            let detail = if change.commit.is_empty() { "" } else { " at ${change.commit[0..12]}" }
+            output("$prefix${change.action} skill ${change.name}$detail\n")?
+        }
+        if !o.dry && !draft.changes.is_empty() {
+            let suffix = if o.action == "remove" || o.action == "rm" { " --prune" } else { "" }
+            output("Run `miseblood skills sync$suffix` to refresh your links.\n")?
+        }
+    }
+    0
+}

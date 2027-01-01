@@ -93,7 +93,13 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         "ls-remote" | "list-remote" | "list-all" => "--json -J --prerelease --offline --minimum-release-age --before --no-versions-host"
         "outdated" => "--json -J --bump -b --installed --inactive --offline --global -g --no-global --local --jobs -j"
         "upgrade" | "up" => "--dry-run -n --dry-run-code --json -J --bump -b --pin --prune --no-prune --exclude -x --installed --inactive --global --local --no-global --offline --minimum-release-age --before --jobs -j"
-        "skills" | "skill" => "--json -J --global -g --dir --prune --agents-md -n --dry-run"
+        "skills" | "skill" => match sub {
+            "add" => "--all --name --ref --path -p --env -e --minimum-release-age --global -g --dry-run -n --json -J"
+            "remove" | "rm" => "--path -p --env -e --global -g --dry-run -n --json -J"
+            "upgrade" | "up" => "--bump -b --minimum-release-age --global -g --dry-run -n --json -J"
+            "sync" => "--json -J --global -g --dir --prune --agents-md -n --dry-run"
+            _ => "--json -J --global -g"
+        }
         "cache" => "--verbose -v --dry-run -n --json -J --outdate"
         "prune" => "--dry-run -n --dry-run-code --json -J --tools --configs --scheduled --quiet -q"
         "fmt" => "--check -c --stdin -s"
@@ -107,7 +113,7 @@ priv fn completion_flags(verb: str, sub: str) -> str {
 priv fn completion_words(verb: str) -> str {
     match verb {
         "help" | "capabilities" => COMPLETE_COMMANDS
-        "skills" | "skill" => "ls list sync"
+        "skills" | "skill" => "ls list sync add remove rm upgrade up"
         "cache" => "path dir clear clean c prune p"
         "generate" | "gen" | "g" => "config task-docs task-stubs tool-stub git-pre-commit github-action devcontainer install-script"
         "shell-alias" => "ls list get set add create unset rm remove del delete"

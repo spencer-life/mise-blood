@@ -145,7 +145,10 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
         }
     }
     let preview = opts.dry || opts.status
-    if catalog.management_unsupported && (preview || opts.locked) {
+    let skills_only = catalog.requests.is_empty() && opts.specs.is_empty() &&
+        (p.files.any { f => f.doc.get("skills").is_some() && f.doc.get("bootstrap").is_none() }) &&
+        !(p.files.any { f => f.doc.get("bootstrap").is_some() })
+    if catalog.management_unsupported && (preview || opts.locked || skills_only) {
         // Do not change the catalog used by link, editing or uninstall.
         // Locked installs consume existing bindings. They never refresh
         // the lock, run bootstrap services or start an automatic update.
@@ -160,7 +163,8 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
         catalog.management_unsupported = false
     }
     let versions = mbl.tools.install_selection(catalog, opts.specs, owner)?
-    if opts.json { return show_install_plan(versions, opts.status)? }
+    let skills = prepare_install_skills(p, cli, opts)?
+    if opts.json { return show_install_plan(versions, opts.status, skills.missing)? }
     let missing: Vec<mbl.tools.Version> = []
     for v in versions {
         let refresh = refresh_plugin_tool(p, cli, opts, v)?
@@ -173,13 +177,17 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
         }
     }
     if missing.is_empty() {
+        if opts.status && !skills.missing.is_empty() { return 1 }
+        if !preview { finish_install_skills(p, cli, skills)? }
         if !opts.quiet && opts.specs.is_empty() { std.sys.Stdio.eprintln("miseblood all tools are installed") }
         return 0
     }
     if opts.status { return 1 }
     if opts.dry { return 0 }
-    if install_cargo_tool(p, catalog, opts, missing)? { return 0 }
-    if install_plugin_tools(p, cli, opts, missing)? { return 0 }
+    if install_cargo_tool(p, catalog, opts, missing)? || install_plugin_tools(p, cli, opts, missing)? {
+        finish_install_skills(p, cli, skills)?
+        return 0
+    }
     if (missing.any { v => v.release is .Some(src) && src.aube.is_some() }) &&
         std.sys.Env.var_non_empty("MISEBLOOD_AUBE_BIN").is_none() && catalog.requests.lookup("aube").is_some() {
         for manager in mbl.tools.install_selection(catalog, ["aube"])? {
@@ -187,6 +195,7 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
         }
     }
     let _ = install_missing(p, opts, missing)?
+    finish_install_skills(p, cli, skills)?
     0
 }
 

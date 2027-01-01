@@ -4,7 +4,7 @@ namespace mbl.tools
 // hooks, plugins, package graphs or additional lockfile writes.
 priv fn local_config(doc: toml.Value, retiring: bool = false, locked: bool = false) -> bool {
     for key in ["plugins", "hooks", "alias", "packages", "skills", "bootstrap", "flake"] {
-        if locked && key == "bootstrap" { continue }
+        if locked && (key == "bootstrap" || key == "skills") { continue }
         if doc.get(key).is_some() { return false }
     }
     if doc.get_table("settings") is .Some(s) {

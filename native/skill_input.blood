@@ -1,0 +1,135 @@
+namespace mbl
+
+priv struct SkillEditOptions {
+    action: str,
+    args: Vec<str> = [],
+    reference: str = "",
+    name: str = "",
+    file: str = "",
+    profile: str = "",
+    age: str = "",
+    all: bool = false,
+    bump: bool = false,
+    dry: bool = false,
+    global: bool = false,
+    json: bool = false,
+    locked: bool = false,
+}
+
+priv fn skill_edit_options(cli: Cli) -> SkillEditOptions fails { Problem } {
+    let action = cli.rest[0].clone()
+    let opt = SkillEditOptions { action: action.clone(), global: cli.global_only, dry: cli.dry, locked: cli.locked }
+    let add = action == "add"
+    let upgrade = action == "upgrade" || action == "up"
+    let i: u64 = 1
+    while i < cli.rest.len() {
+        let arg = cli.rest[i]
+        match arg {
+            "--ref" if add => opt.reference = option_value(cli.rest, mut i)?
+            "--name" if add => opt.name = option_value(cli.rest, mut i)?
+            "--all" if add => opt.all = true
+            "--bump" | "-b" if upgrade => opt.bump = true
+            "--path" | "-p" if !upgrade => opt.file = option_value(cli.rest, mut i)?
+            "--env" | "-e" | "-E" if !upgrade => opt.profile = option_value(cli.rest, mut i)?
+            "--minimum-release-age" | "--before" if add || upgrade => opt.age = option_value(cli.rest, mut i)?
+            "--dry-run" | "-n" => opt.dry = true
+            "--global" | "-g" => opt.global = true
+            "--json" | "-J" => opt.json = true
+            _ if !arg.starts_with("-") && !arg.is_empty() => opt.args.push(arg.clone())
+            _ => fail invalid("unexpected skills option")
+        }
+        i += 1
+    }
+    if (!opt.file.is_empty() && !opt.profile.is_empty()) || (opt.global && (!opt.profile.is_empty() || !opt.file.is_empty())) ||
+        (opt.all && !opt.name.is_empty()) || (!upgrade && opt.args.is_empty()) {
+        fail invalid("missing or conflicting skills arguments")
+    }
+    if !opt.name.is_empty() && !skill_name(opt.name) { fail invalid("invalid skill name") }
+    opt
+}
+
+priv struct SkillAddInput {
+    source: str,
+    reference: str,
+    paths: Vec<str> = [],
+}
+
+priv fn skill_add_input(o: SkillEditOptions) -> SkillAddInput fails { Problem } {
+    let input = o.args.get_cloned(0) ?? fail invalid("expected a GitHub or Git skill source")
+    let source = input.clone()
+    let reference = o.reference.clone()
+    let directory = ""
+    if (try std.text.strip_prefix(input, "https://github.com/")).ok() is .Some(part) {
+        let items = part.split("/")
+        if items.len() < 2 { fail invalid("expected a repository name") }
+        source = "github:${items[0]}/${items[1]}"
+        if items.len() > 2 && !items[2].is_empty() {
+            if items.len() < 4 || (items[2] != "tree" && items[2] != "blob") { fail invalid("expected a GitHub tree URL") }
+            if reference.is_empty() { reference = items[3].clone() }
+            let joined = std.text.join(items.slice(3, items.len()), "/")
+            if joined != reference {
+                directory = std.text.strip_prefix(joined, "$reference/") ?? fail invalid("skill URL does not match --ref")
+            }
+        }
+    } else if input.starts_with("git::") {
+        let query = std.text.splitn(input, "?ref=", 2)
+        if query.len() == 2 {
+            if !reference.is_empty() && query[1] != reference { fail invalid("conflicting skill references") }
+            reference = query[1].clone()
+        }
+        let scheme = std.text.splitn(query[0], "://", 2)
+        if scheme.len() != 2 { fail invalid("expected a Git repository URL") }
+        let pair = std.text.splitn(scheme[1], "//", 2)
+        source = "${scheme[0]}://${pair[0]}"
+        directory = pair.get_cloned(1) ?? ""
+    }
+    let _ = skill_origin(source, reference)?
+    if directory.ends_with("/SKILL.md") { directory = directory[0..directory.len() - 9].clone() }
+    else if directory == "SKILL.md" { directory = "." }
+    if !directory.is_empty() && o.args.len() > 1 { fail invalid("only one source of skill paths is allowed") }
+    let paths = o.args.slice(1, o.args.len())
+    if !directory.is_empty() { paths.push(directory) }
+    if !o.all && paths.is_empty() { paths.push(".") }
+    if !o.name.is_empty() && paths.len() != 1 { fail invalid("--name requires a single skill") }
+    for path in paths {
+        if path != "." && !safe_asset_path(path) { fail invalid("expected a relative skill directory") }
+    }
+    SkillAddInput { source, reference, paths }
+}
+
+priv fn skill_children(tree: SkillTree, dirs: Vec<str>) -> Vec<str> fails { Problem } {
+    let children: Vec<str> = []
+    let fallback: Vec<str> = []
+    for blob in tree.entries {
+        let name = blob.name
+        if name != "SKILL.md" && !name.ends_with("/SKILL.md") { continue }
+        let sub = std.path.parent(name) ?? "."
+        if (sub.split("/").any { part => part.starts_with(".") && part != "." }) { continue }
+        let parent = std.path.parent(sub) ?? "."
+        let base = if parent.is_empty() { "." } else { parent }
+        if dirs.contains(base) || (dirs.is_empty() && base == "skills") { children.push(sub.clone()) }
+        else if dirs.is_empty() { fallback.push(if sub.is_empty() { "." } else { sub.clone() }) }
+    }
+    if children.is_empty() { children = fallback }
+    if children.is_empty() { fail invalid("no skills found in this repository") }
+    children.sort()
+    children
+}
+
+priv fn skill_requests(tree: SkillTree, input: SkillAddInput, o: SkillEditOptions, config: toml.Value)
+    -> Vec<SkillRequest> fails { Problem } {
+    let paths = if o.all { skill_children(tree, input.paths)? } else { input.paths.clone() }
+    let results: Vec<SkillRequest> = []
+    let known: Set<str> = Set.new()
+    for path in paths {
+        let name = o.name.clone()
+        if name.is_empty() && path == "." {
+            name = std.path.file_name(input.source) ?? fail invalid("choose a skill name")
+            if name.ends_with(".git") { name = name[0..name.len() - 4].clone() }
+        } else if name.is_empty() { name = std.path.file_name(path) ?? fail invalid("expected a skill directory") }
+        if !skill_name(name) || !known.insert(name.clone()) { fail invalid("invalid or repeated skill name") }
+        if o.all && config.get_table("skills") is .Some(table) && table.get(name).is_some() { continue }
+        results.push(SkillRequest { name, sub: path.clone(), source: input.source.clone(), reference: input.reference.clone() })
+    }
+    results
+}

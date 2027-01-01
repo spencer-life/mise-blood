@@ -1,0 +1,76 @@
+namespace mbl
+
+priv struct SkillInstall {
+    data: str = "",
+    edits: Vec<(mbl.editor.LockPair,SkillDraft)> = [],
+    missing: Vec<str> = [],
+    sync: bool = false,
+}
+
+// Dry runs inspect only existing receipts, declaration names and skill files.
+// A real install resolves the whole set before any pending tools are published.
+priv fn prepare_install_skills(p: Project, cli: Cli, opts: Installation) -> SkillInstall
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, std.sys.Stdio }
+    fails { Problem, std.sys.IoError } {
+    let result = SkillInstall {}
+    if !opts.specs.is_empty() || !opts.local.is_empty() { return result }
+    let declared = p.files.any { layer => layer.doc.get("skills").is_some() }
+    if !declared && std.sys.Env.var_bytes("MISE_SKILLS_AUTO_SYNC").is_none() &&
+        !(settings_layers(p).any { layer => layer.doc.get_table("settings") is .Some(s) && s.get("skills").is_some() }) {
+        return result
+    }
+    let settings = SkillOptions {}
+    skill_preferences(p, cli, mut settings)?
+    result.sync = settings.auto_sync
+    if !declared || !settings.experimental { return result }
+    let request = cli.clone()
+    request.offline = opts.offline
+    let frozen = opts.locked || (settings_layers(p).any { layer => layer.doc.get_table("settings") is .Some(s) &&
+        (s.get_bool("locked") ?? false) })
+    let preview = opts.dry || opts.status
+    for layer in p.files {
+        let .Some(table) = layer.doc.get("skills") else { continue }
+        let .Table(entries) = table else { fail invalid("expected skills table") }
+        let names: Vec<str> = []
+        for field in entries {
+            let source = field.value.get_str("source") ?? fail invalid("missing declared skill source")
+            if source.starts_with("path:") || source.starts_with("node_modules:") { continue }
+            let r = request_from_skill(field.key, field.value)?
+            if result.data.is_empty() { result.data = skill_data(p)? }
+            names.push(field.key.clone())
+            if preview {
+                let lock = if settings.lockfile == .Some(false) { "" } else { skill_lock_input(layer)? }
+                let current = skill_chosen(result.data, r, lock, frozen)?
+                if current is .Some(pin) && installed_skill(result.data, pin)? { continue }
+                result.missing.push(field.key.clone())
+                if !opts.json && !opts.quiet { std.sys.Stdio.eprintln("miseblood would fetch skill ${field.key}") }
+            }
+        }
+        if preview || names.is_empty() { continue }
+        let dir = std.path.parent(layer.source) ?? fail invalid("missing skill configuration directory")
+        let file = std.path.file_name(layer.source) ?? fail invalid("missing skill configuration name")
+        let pair = mbl.editor.read_lock_pair(dir, p.trusted, layer.global, file)?
+        if toml.encode_json(parsed(pair.config_text, layer.source)?, false) != toml.encode_json(layer.doc, false) {
+            fail invalid("skill configuration changed during installation")
+        }
+        let draft = skill_edit_plan(pair, settings)
+        let o = SkillEditOptions { action: "install", global: layer.global, locked: frozen, args: names }
+        plan_known_skills(p, request, result.data, o, mut draft)?
+        if frozen && draft.lock != pair.lock_text { fail invalid("cannot update a locked skill") }
+        result.edits.push((pair, draft))
+    }
+    result
+}
+
+priv fn finish_install_skills(p: Project, cli: Cli, plan: SkillInstall)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    for (pair, draft) in plan.edits { apply_skill_plan(plan.data, pair, draft)? }
+    if !plan.sync { return }
+    let current = discover(cli)?
+    check_policy(current)?
+    let o = SkillOptions { sync: true, global: cli.global_only }
+    skill_preferences(current, cli, mut o)?
+    let found = active_skills(current, o)?
+    let _ = sync_skills(current, found, o)?
+}

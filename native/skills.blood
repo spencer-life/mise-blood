@@ -9,6 +9,8 @@ priv struct SkillOptions {
     guide: bool = false,
     dir: str = "",
     builtin: bool = true,
+    lockfile: Option<bool> = .None,
+    auto_sync: bool = false,
     experimental: bool = false,
     targets: Vec<str> = [],
 }
@@ -28,6 +30,9 @@ priv fn skill_preferences(p: Project, cli: Cli, mut o: SkillOptions)
     o.builtin = builtin is .Bool(true)
     let enabled = known_setting(table, "experimental", cli, false, catalog)?
     o.experimental = enabled is .Bool(true)
+    let lock_meta = catalog.lookup("lockfile") ?? fail invalid("missing settings metadata")
+    if catalog_value(table, lock_meta, cli, false, catalog)? is .Some(.Bool(on)) { o.lockfile = .Some(on) }
+    o.auto_sync = known_setting(table, "skills.auto_sync", cli, false, catalog)? is .Bool(true)
     if !o.sync { return }
     if known_setting(table, "skills.prune", cli, false, catalog)? is .Bool(true) { o.prune = true }
     let keys: Vec<str> = if o.global { ["skills.global_dirs", "skills.dirs", "skills.dir"] }
@@ -85,7 +90,7 @@ priv fn active_skills(p: Project, o: SkillOptions) -> SkillSet
             std.sys.Stdio.eprintln("miseblood ignored [skills]. Enable settings.experimental to use declarations")
             continue
         }
-        declared_skills(mut result, p, layer, skills)?
+        declared_skills(mut result, p, layer, skills, o)?
     }
     let tools = mbl.tools.resolve(tool_catalog(source)?)?
     for tool in tools.selected {
@@ -98,8 +103,12 @@ priv fn active_skills(p: Project, o: SkillOptions) -> SkillSet
 }
 
 priv fn skills_command(p: Project, cli: Cli) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio, mbl.tools.Publish }
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio, std.sys.Process, mbl.tools.Publish }
     fails { Problem, std.sys.IoError } {
+    match cli.rest.get_cloned(0) ?? "" {
+        "add" | "remove" | "rm" | "upgrade" | "up" => return edit_skills(p, cli)?
+        _ => {}
+    }
     let opts = skill_options(p, cli)?
     let found = active_skills(p, opts)?
     if opts.sync { return sync_skills(p, found, opts)? }
