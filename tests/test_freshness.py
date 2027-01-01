@@ -351,11 +351,14 @@ class MiseSidecarTests(unittest.TestCase):
             shutil.copyfile(source / "mise.lock", root / "mise.lock")
             shutil.copytree(source / ".mise", root / ".mise")
             config = freshness.tomllib.loads((source / "mise.toml").read_text())
-            expected = Path(".mise/locks/pipx-pyflakes/4.0.3/pyproject.toml")
+            pin = config["tools"]["pipx:pyflakes"]
+            expected = Path(f".mise/locks/pipx-pyflakes/{pin}/pyproject.toml")
             self.assertEqual(freshness.mise_sidecar_manifests(root, config), {expected})
             manifest = root / expected
             original = manifest.read_text()
-            manifest.write_text(original.replace("pyflakes==4.0.3", "unrelated==1.0.0"))
+            manifest.write_text(
+                original.replace(f"pyflakes=={pin}", "unrelated==1.0.0")
+            )
             with self.assertRaisesRegex(freshness.CheckError, "manifest differs"):
                 freshness.mise_sidecar_manifests(root, config)
             manifest.write_text(original)

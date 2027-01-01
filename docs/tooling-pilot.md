@@ -12,13 +12,10 @@ mise run pilot:check
 mise run pilot:workflows
 ```
 
-The tasks pin hk 2.5.0 and jactionlint 2.0.2. The latter is the first complete
-2.0 binary release; review newer releases before changing the pin. Neither is a
-floating global requirement. hk's matching 2.5.0 Pkl schema is bundled with that
-binary. Its published package does not contain the jactionlint builtin shown by
-newer documentation, so `hk.pkl` uses a custom structured command.
-Use `github:jdx/jactionlint` explicitly: the bare registry name was added after
-the repository's minimum Mise 2026.9.17 and fails on that supported version.
+The tasks pin hk 2.19.0 with its matching Pkl schema and jactionlint 2.7.2.
+The `github:jdx/jactionlint` backend keeps the 2.x executable compatible with
+`scripts/workflow_pilot.py`. Version 3 renamed the project and executable to
+[arbitre](https://github.com/jdx/arbitre/releases/tag/v3.0.0).
 
 Only the `check` hook is declared: checks do not fix, stage or stash files.
 `--safe` checks declared command effects; it is not a sandbox or proof that a
@@ -36,12 +33,12 @@ jactionlint runs offline with the correctness profile and no baseline. It adds
 checks to those of actionlint; parity on a small corpus does not justify removing
 actionlint. Keep actionlint, zizmor, Gitleaks and full repository checks until
 matched-version comparisons cover real workflows, reusable callers, expression
-errors and inline shell/Python. Base setup explicitly provides the existing Pyflakes and uv pins through Mise's
-`pipx:pyflakes` compatibility backend (an isolated PyPI install). This setup
-is qualified with both minimum Mise 2026.9.17 and Mise 2026.10.7. Both
-runners require its executable and pass the resolved path to their linter;
-missing Pyflakes blocks active workflow checks instead of silently dropping
-inline Python coverage. The hk workflow step uses the same guarded pilot runner.
+errors and inline shell/Python.
+
+Base setup installs Pyflakes with uv through the `pipx:pyflakes` backend.
+This setup was tested with mise 2026.12.19 on Linux x64. Both workflow runners
+require the Pyflakes executable and pass its resolved path to their linter.
+The hk workflow step uses the same guarded pilot runner.
 These project tools do not alter global tool declarations or OS Python.
 External ShellCheck remains a separately installed integration; record its
 version or missing coverage. Online audit rules and automatic fixes need a

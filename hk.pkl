@@ -1,6 +1,6 @@
-amends "package://github.com/jdx/hk/releases/download/v2.5.0/hk@2.5.0#/Config.pkl"
+amends "package://github.com/jdx/hk/releases/download/v2.19.0/hk@2.19.0#/Config.pkl"
 
-min_hk_version = "2.5.0"
+min_hk_version = "2.19.0"
 fail_fast = false
 
 // Optional manual checks only. No implicit pre-commit/fix hooks or installation.
@@ -38,7 +38,7 @@ hooks {
           command = new Command { argv = List("rumdl", "check", "{{files}}") }
         }
       }
-      // The published hk 2.5.0 package has no jactionlint builtin.
+      // Keep the project wrapper so the workflow checks require Pyflakes.
       ["workflow-correctness"] {
         glob = List(".github/workflows/*.yml", ".github/workflows/*.yaml")
         check = new CommandSpec {

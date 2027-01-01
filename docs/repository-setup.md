@@ -24,7 +24,7 @@ Both CI variants originate from reviewed catalog commit
 `d57e457e327c7bae7d36adda3ecaa27fe9e6cab2`, with change routing owned by this
 template. See the [active workflow](../.github/workflows/ci.yml) and
 [portable workflow](../.template/ci.public.yml) for current action and mise pins.
-The repository compatibility minimum remains `2026.9.17`.
+The repository requires mise `2026.12.19` or newer.
 The repository integrity check keeps both workflow bodies identical before
 initialization, allowing the portable workflow's catalog provenance comment.
 Initialized projects may customize their workflows independently.
