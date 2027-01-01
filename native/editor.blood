@@ -14,7 +14,7 @@ priv fn usage() -> Issue {
 
 @derive(Copy, std.Eq)
 priv enum Mode {
-    Get, Check, Stdin, Format, Set, Unset, ConfigSet, ConfigUnset,
+    Get, Check, Stdin, Format, Set, Unset, ConfigSet, ConfigUnset, Use, Unuse,
 }
 
 priv struct Change {
@@ -27,6 +27,7 @@ priv struct Request {
     mode: Mode,
     parts: Vec<str> = [],
     join: bool = false,
+    quiet: bool = false,
     changes: Vec<Change> = [],
 }
 
@@ -92,6 +93,7 @@ priv fn config_request(args: Vec<str>) -> Request fails { Issue } {
 priv fn request(args: Vec<str>) -> Request fails { Issue } {
     let verb = args.get_cloned(0) ?? ""
     if verb == "config" { return config_request(args)? }
+    if verb == "use" || verb == "unuse" { return selection_request(args)? }
     if verb == "fmt" {
         if args.len() == 1 { return Request { mode: .Format } }
         if args.len() != 2 { fail usage() }
@@ -333,30 +335,39 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>) needs { std.sys.Env
         }
     }
     let path = "$pinned/mise.toml"
+    let selecting = r.mode == .Use || r.mode == .Unuse
     let before = snapshot(path, writing)?
     let text: str = ""
     if before.is_some() {
         text = utf8(std.sys.Fs.read_regular_bounded_nofollow(path, LIMIT)?)?
     } else if r.mode == .Unset {
         return
-    } else if r.mode != .Set {
+    } else if r.mode != .Set && !selecting {
         fail Issue { message: "no mise.toml in current directory" }
     }
     if r.mode == .Get {
         std.sys.Stdio.write_out(show_value(parse(text)?, r)?)?
         return
     }
-    let next = if r.mode == .Check || r.mode == .Format { formatted(text)? } else { edited(text, r)? }
-    if next == text { return }
+    let source = std.path.join(cwd, "mise.toml")
+    let next = if selecting { selected_text(r, text, source, pinned)? }
+        else if r.mode == .Check || r.mode == .Format { formatted(text)? }
+        else { edited(text, r)? }
+    if next == text {
+        if selecting { report_selection(r, source, false)? }
+        return
+    }
     if r.mode == .Check { fail Issue { message: "mise.toml needs formatting" } }
     if next.len() > LIMIT { fail Issue { message: "edited document exceeds 16 MiB" } }
-    if std.path.resolve(pinned)? != cwd || snapshot(path, true)? != before {
+    if std.path.resolve(pinned)? != cwd || snapshot(path, true)? != before ||
+        (selecting && std.sys.Fs.exists("$pinned/mise.lock")?) {
         fail Issue { message: "mise.toml changed during editing. Retry the command" }
     }
     // SystemFs writes and syncs a sibling temp file, renames it over the old
     // entry, and syncs the directory. Existing permissions survive, new files
     // are private (0600 before umask). The original stays intact on parse errors.
     std.sys.write_text(path, next)?
+    if selecting { report_selection(r, source, true)? }
 }
 
 /// Reads and edits only cwd/mise.toml. The caller passes the command first,

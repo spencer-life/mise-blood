@@ -53,7 +53,8 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         return 0
     }
     let sub = cli.rest.get_cloned(0) ?? ""
-    let editing = cli.verb == "set" || cli.verb == "unset" || cli.verb == "fmt" ||
+    let selecting = cli.verb == "use" || cli.verb == "unuse"
+    let editing = selecting || cli.verb == "set" || cli.verb == "unset" || cli.verb == "fmt" ||
         (cli.verb == "config" && (sub == "get" || sub == "set" || sub == "unset"))
     if editing && cli.verb == "fmt" && (cli.rest.contains("-s") || cli.rest.contains("--stdin")) {
         return mbl.editor.run("", args_for(cli), [])?
@@ -65,7 +66,17 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
             std.sys.Env.var_non_empty("MISE_OVERRIDE_CONFIG_FILENAMES").is_some() {
             fail invalid("editing is limited to the local mise.toml without profile or filename overrides")
         }
-        return mbl.editor.run(p.cwd, args_for(cli), p.trusted)?
+        let argv = args_for(cli)
+        if selecting {
+            if cli.local_only { fail invalid("tool selection needs the full configuration view") }
+            for layer in p.files {
+                if layer.source != std.path.join(p.cwd, "mise.toml") {
+                    fail invalid("tool selection requires a single local mise.toml")
+                }
+            }
+            if cli.quiet || cli.silent { argv.push("--quiet") }
+        }
+        return mbl.editor.run(p.cwd, argv, p.trusted)?
     }
     if cli.verb == "config" {
         show_sources(p, cli.rest)?

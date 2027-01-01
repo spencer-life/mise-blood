@@ -59,6 +59,7 @@ class EditorCompatibility(unittest.TestCase):
             "MISE_STATE_DIR",
             "MISE_DATA_DIR",
             "MISE_CACHE_DIR",
+            "MISE_SHIMS_DIR",
             "MISE_SYSTEM_CONFIG_DIR",
             "MISE_SYSTEM_DATA_DIR",
             "MISE_SYSTEM_PLUGINS_DIRS",
@@ -91,6 +92,101 @@ class EditorCompatibility(unittest.TestCase):
             outcomes.append((result.stdout, self.config.read_bytes()))
         self.assertEqual(*outcomes, msg=str(args))
         return outcomes[1][0]
+
+    def install_fixture(self, name="node", version="26.15.0"):
+        slot = self.root / "MISE_DATA_DIR/installs" / name / version
+        binary = slot / "bin" / name
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2("/usr/bin/true", binary)
+        return binary
+
+    def test_exact_use_and_no_prune_removal_match_rust(self):
+        # The Rust reference may rebuild shims in the disposable fixture.
+        # Prove its exact targets exist first, so no installation is needed.
+        for name, version in (("node", "26.15.0"), ("python", "3.13.7")):
+            binary = self.install_fixture(name, version)
+            before = self.invoke(self.rust, "where", f"{name}@{version}")
+            self.assertEqual(before.stdout.strip(), str(binary.parents[1]))
+        source = '[tools]\nnode = "24" # keep\n'
+        for args in (
+            ("use", "--pin", "node@26.15.0"),
+            ("use", "node@26.15.0"),
+            ("use", "-q", "node@26.15.0"),
+            ("use", "python@3.13.7", "node@26.15.0"),
+            ("unuse", "--no-prune", "node"),
+            ("unuse", "--no-prune", "node@24"),
+            ("unuse", "--no-prune", "node@26.15.0"),
+        ):
+            with self.subTest(args=args):
+                self.compare(*args, source=source)
+
+    def test_selection_never_touches_installs_state_cache_or_shims(self):
+        binary = self.install_fixture()
+        binary.rename(binary.with_name("runtime"))
+        binary.symlink_to("runtime")
+        initial = binary.stat()
+        self.invoke(self.blood, "use", "--pin", "node@26.15.0")
+        self.assertEqual(self.config.read_text(), '[tools]\nnode = "26.15.0"\n')
+        self.invoke(self.blood, "unuse", "--no-prune", "node@26.15.0")
+        self.assertEqual(self.config.read_text(), "")
+        self.assertEqual(binary.stat().st_ino, initial.st_ino)
+        self.assertEqual(binary.stat().st_mtime_ns, initial.st_mtime_ns)
+        self.assertEqual(list(binary.parents[2].iterdir()), [binary.parents[1]])
+        self.assertTrue(binary.is_symlink())
+        for name in ("MISE_SHIMS_DIR", "MISE_CACHE_DIR", "MISE_STATE_DIR"):
+            self.assertEqual(list((self.root / name).iterdir()), [])
+
+    def test_use_refuses_missing_wrong_or_incomplete_installations(self):
+        source = '[tools]\nnode = "24"\n'
+        self.config.write_text(source)
+        args = ("use", "--pin", "python@3.13.7", "node@26.15.0")
+        self.install_fixture("python", "3.13.7")
+        self.install_fixture("node", "26.15.01")
+        self.invoke(self.blood, *args, status=1)
+        binary = self.install_fixture()
+        binary.chmod(0o600)
+        self.invoke(self.blood, *args, status=1)
+        binary.chmod(0o755)
+        for location in (
+            "MISE_STATE_DIR/incomplete-installs/node/26.15.0/incomplete",
+            "MISE_STATE_DIR/incomplete-installs/node/26.15.0/postinstall-token",
+            "MISE_CACHE_DIR/node/26.15.0/incomplete",
+        ):
+            marker = self.root / location
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.touch()
+            self.invoke(self.blood, *args, status=1)
+            marker.unlink()
+        (binary.parents[2] / ".mise.backend.toml").write_text(
+            'short = "node"\nfull = "asdf:node"\n'
+        )
+        self.invoke(self.blood, *args, status=1)
+        self.assertEqual(self.config.read_text(), source)
+
+    def test_selection_refuses_hooks_lockfiles_extra_layers_and_pruning(self):
+        self.install_fixture()
+        source = '[tools]\nnode = "24"\n'
+        self.config.write_text(source)
+        args = ("use", "node@26.15.0")
+        self.invoke(self.blood, "unuse", "node", status=2)
+        self.invoke(self.blood, "use", "--pin", "node@26", status=2)
+        self.invoke(self.blood, "use", "--global", "node@26.15.0", status=2)
+        self.invoke(self.blood, *args, "--postinstall", "exit 9", status=2)
+        lock = self.project / "mise.lock"
+        lock.write_text("lockfile_version = 3\n")
+        self.invoke(self.blood, *args, status=2)
+        self.invoke(self.blood, "unuse", "--no-prune", "node", status=2)
+        self.assertEqual(lock.read_text(), "lockfile_version = 3\n")
+        lock.unlink()
+        other = self.project / "mise.local.toml"
+        other.write_text('[hooks]\npostinstall = "touch unexpected"\n')
+        self.invoke(self.blood, *args, status=1)
+        self.assertEqual(self.config.read_text(), source)
+        self.config.write_text(source + other.read_text())
+        other.unlink()
+        self.invoke(self.blood, *args, status=2)
+        self.assertFalse((self.project / "unexpected").exists())
+        self.assertTrue(self.config.read_text().startswith(source))
 
     def test_read_local_keys(self):
         for key, expected in (

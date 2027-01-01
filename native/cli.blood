@@ -13,6 +13,8 @@ Usage: mise-blood [-C DIR] [-E ENV] <command> [arguments]
   exec [TOOL@VERSION ...] -- CMD [ARGS]  Run inside that environment
   current | ls | bin-paths | which | where
                                          Inspect installed tools
+  use [--pin] TOOL@X.Y.Z                 Pin an installed core version
+  unuse --no-prune TOOL                   Remove a local pin only
   install [--dry-run] [TOOL@VERSION]      Check existing local installations
   link TOOL@VERSION PATH                  Register a trusted local tool
   config ls [--json]                      List configuration sources

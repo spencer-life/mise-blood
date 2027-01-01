@@ -1,0 +1,45 @@
+namespace mbl.tools
+
+// Only core tools whose expected executable has the same name. A directory
+// alone, or a runtime alias pointing at another version, is not an install.
+pub fn selection_tool(name: str) -> bool {
+    match name {
+        "node" | "python" | "go" | "ruby" | "bun" | "deno" | "zig" => true,
+        _ => false,
+    }
+}
+
+pub fn exact_install(name: str, version: str) -> bool
+    needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if !selection_tool(name) || (try semver.Version.parse(version)).is_err() { return false }
+    let catalog = Catalog {}
+    if !set_request(mut catalog, "$name@$version") { return false }
+    let result = resolve(catalog)?
+    if !result.unsupported.is_empty() || !result.missing.is_empty() || result.selected.len() != 1 { return false }
+    let selected = result.selected[0]
+    let dirs = result.roots
+    if !selected.installed || selected.linked || selected.name != name || selected.version != version ||
+        selected.backend != "core:$name" || selected.install_path != "${dirs.installs}/$name/$version" {
+        return false
+    }
+    for path in [dirs.cache.clone(), dirs.state.clone()] {
+        if !std.path.is_abs(path) || !std.path.is_normalized(path) || (std.sys.Fs.resolve(path) ?? "") != path {
+            return false
+        }
+    }
+    if !canonical(selected.install_path) || !absent("${dirs.installs}/.mise") ||
+        !core_slot(dirs.installs, name) || !clean_slot(dirs, name, version) {
+        return false
+    }
+    // In-tree links such as python -> python3.13 are valid. An executable
+    // outside the selected installation cannot establish that it is complete.
+    for bin in selected.bins {
+        if !canonical(bin) { continue }
+        let exe = "$bin/$name"
+        let target = std.sys.Fs.resolve(exe) ?? ""
+        if !std.path.is_under_in(.Posix, target, selected.install_path) { continue }
+        let st = std.sys.Fs.stat(target) catch { std.sys.IoError { .. } => continue }
+        if st.kind is .File && st.len > 0 && std.sys.which(exe, .BinaryOnly).is_some() { return true }
+    }
+    false
+}

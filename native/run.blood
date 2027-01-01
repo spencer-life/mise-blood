@@ -28,8 +28,7 @@ priv fn command_line(text: str, shell: str, args: Vec<str>, env: Changes, cwd: s
         command.args = ["-e", "-c", script]
         return command
     }
-    if shell.contains("'") || shell.contains("\"") || shell.contains("\\") { fail unsupported("quoted shell flags") }
-    let words = std.text.split_whitespace(shell)
+    let words = split_words(shell)?
     if words.is_empty() { fail invalid("empty shell") }
     let cmd = std.sys.command(executable(words[0], env, cwd)?)
     cmd.args = words.slice(1, words.len())

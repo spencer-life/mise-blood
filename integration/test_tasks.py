@@ -89,6 +89,15 @@ class NativeTasks(unittest.TestCase):
         self.assertEqual(out, "".join(f"<{s}>\n" for s in args))
         self.assertFalse(self.marker.exists())
 
+    def test_dependency_arguments_are_literal_and_support_array_form(self):
+        self.config.write_text("""[tasks]
+show = "printf '<%s>\\\\n'"
+a = {depends = ["show 'one two' three"]}
+b = {depends = [["show", "one two", "next"]]}
+""")
+        self.assertEqual(self.compare("run", "-q", "a"), "<one two>\n<three>\n")
+        self.assertEqual(self.compare("run", "-q", "b"), "<one two>\n<next>\n")
+
     def test_builtin_collision_and_explicit_names(self):
         self.config.write_text(
             PROBE

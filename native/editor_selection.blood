@@ -1,0 +1,137 @@
+namespace mbl.editor
+
+// Preserve a literal prefix for unuse. Only a stable, complete version can
+// select an installation. Neither path expands aliases or version ranges.
+priv fn numeric_prefix(s: str) -> bool {
+    if s.is_empty() || s.len() > 64 { return false }
+    let parts = s.split(".")
+    if parts.len() > 3 { return false }
+    for part in parts {
+        if part.is_empty() { return false }
+        for i in 0..part.len() {
+            if !std.text.is_ascii_digit(part.byte(i)) { return false }
+        }
+    }
+    true
+}
+
+priv fn selection_request(args: Vec<str>) -> Request fails { Issue } {
+    let adding = args[0] == "use"
+    let flag = if adding { "--pin" } else { "--no-prune" }
+    let enabled = false
+    let r = Request { mode: if adding { .Use } else { .Unuse } }
+    for i in 1..args.len() {
+        let arg = args[i].clone()
+        if arg == "-q" || arg == "--quiet" { r.quiet = true; continue }
+        if arg == flag && !enabled { enabled = true; continue }
+        if arg.starts_with("-") { fail usage() }
+        let pair = std.text.split_once(arg, "@") catch {
+            NotFound => std.text.Pair { before: arg.clone(), after: "" }
+        }
+        if !mbl.tools.selection_tool(pair.before) || arg.ends_with("@") ||
+            (r.changes.any { item => item.key == pair.before }) {
+            fail usage()
+        }
+        if adding {
+            let version = semver.Version.parse(pair.after) catch {
+                semver.Error { .. } => fail Issue { message: "use requires an installed core tool with an exact X.Y.Z version", status: 2 }
+            }
+            if version.is_prerelease() || !version.build.is_empty() { fail usage() }
+        } else if !pair.after.is_empty() && !numeric_prefix(pair.after) {
+            fail usage()
+        }
+        r.changes.push(Change { section: "tools", key: pair.before, value: pair.after })
+    }
+    if !adding && !enabled {
+        fail Issue { message: "unuse requires --no-prune here. Pruning requires upstream mise", status: 2 }
+    }
+    if r.changes.is_empty() { fail usage() }
+    r
+}
+
+// These commands cannot run hooks, interpret aliases, reconcile a lockfile,
+// or act on a configured write target. Require a plain local document.
+priv fn simple_project(doc: toml.Value, source: str) -> bool needs { std.sys.Env } {
+    let .Table(entries) = doc else { return false }
+    for entry in entries {
+        match entry.key {
+            "tasks" | "task_config" | "vars" | "redactions" | "description" => {},
+            "env" => {
+                let .Table(env) = entry.value else { return false }
+                for item in env {
+                    if !simple_name(item.key, false) || item.key.starts_with("MISE_") { return false }
+                    let .Str(value) = item.value else { return false }
+                    if value.contains("{{") { return false }
+                }
+            },
+            "tools" => {
+                let .Table(tools) = entry.value else { return false }
+                for item in tools {
+                    if !mbl.tools.selection_tool(item.key) { return false }
+                    let .Str(value) = item.value else { return false }
+                    if value != "latest" && !numeric_prefix(value) { return false }
+                }
+            },
+            _ => return false,
+        }
+    }
+    let catalog = mbl.tools.Catalog {}
+    mbl.tools.load(mut catalog, doc, source)
+    if catalog.management_unsupported || catalog.identity || !catalog.unsupported.is_empty() { return false }
+    if (std.sys.Env.var_non_empty("MISE_INSTALL_LAYOUT") ?? "legacy") != "legacy" { return false }
+    for key in ["MISE_LOCKED", "MISE_LOCKFILE", "MISE_FORCE", "MISE_ASDF_COMPAT", "MISE_GENERATE_LOCKFILES"] {
+        let value = std.sys.Env.var_non_empty(key) ?? "0"
+        if value != "0" && value != "false" { return false }
+    }
+    for key in ["MISE_LOCKFILE_MODE", "MISE_DISABLE_TOOLS", "MISE_DEFAULT_CONFIG_FILENAME",
+        "MISE_OVERRIDE_CONFIG_FILENAMES", "MISE_CONFIG_FILE", "MISE_ENV", "MISE_WRITE_TARGETS_TOOLS",
+        "MISE_DEFAULT_TOOL_VERSIONS_FILENAME", "MISE_OVERRIDE_TOOL_VERSIONS_FILENAMES",
+        "MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS", "MISE_LEGACY_VERSION_FILE_ENABLE_TOOLS"] {
+        if std.sys.Env.var_non_empty(key).is_some() { return false }
+    }
+    for (key, value) in std.sys.Env.vars() {
+        if value.is_empty() { continue }
+        if key.starts_with("MISE_LOCKFILE_") || key.starts_with("MISE_LOCKED_") { return false }
+        if key.starts_with("MISE_") && key.ends_with("_VERSION") && key.len() > 13 { return false }
+    }
+    true
+}
+
+priv fn selected_text(r: Request, text: str, source: str, pinned: str) -> str
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Issue } {
+    let doc = parse(text)?
+    if std.sys.Fs.exists("$pinned/mise.lock")? || !simple_project(doc, source) {
+        fail Issue { message: "tool selection requires a simple local configuration without hooks, overrides or a lockfile", status: 2 }
+    }
+    if r.mode == .Use {
+        for change in r.changes {
+            if !mbl.tools.exact_install(change.key, change.value)? {
+                fail Issue { message: "no complete local core installation for ${change.key}@${change.value}. Use upstream mise to install it" }
+            }
+        }
+        return edited(text, r)?
+    }
+    let .Some(tools) = doc.get_table("tools") else { return text.clone() }
+    let next = text.clone()
+    for change in r.changes {
+        let .Some(old) = tools.get_str(change.key) else { continue }
+        if !change.value.is_empty() && change.value != old { continue }
+        next = edited(next, Request { mode: .ConfigUnset, changes: [change.clone()] })?
+    }
+    next
+}
+
+priv fn report_selection(r: Request, source: str, changed: bool) needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    if r.quiet { return }
+    if r.mode == .Unuse && !changed {
+        std.sys.Stdio.eprintln("mise WARN  no matching tool request found in $source; nothing was removed")
+    }
+    if r.mode != .Use { return }
+    let names: Vec<str> = []
+    for c in r.changes { names.push("${c.key}@${c.value}") }
+    let file = source.clone()
+    if std.sys.home_dir() is .Some(home) {
+        if source.starts_with("$home/") { file = "~${source[home.len()..]}" }
+    }
+    std.sys.Stdio.write_out("mise $file tools: ${std.text.join(names, ", ")}\n")?
+}

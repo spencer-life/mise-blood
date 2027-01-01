@@ -76,7 +76,7 @@ priv fn edge(mut plan: Plan, id: u64, prereq: u64) {
 }
 
 priv fn dependency(mut plan: Plan, b: Book, id: u64, spec: str, post: bool) fails { Problem } {
-    let words = std.text.split_whitespace(spec)
+    let words = split_words(spec)?
     if words.is_empty() { fail invalid("empty task dependency") }
     let args = words.slice(1, words.len())
     for name in expand_names(b, words[0])? {
@@ -128,7 +128,9 @@ priv fn plan_tasks(b: Book, requested: Vec<Call>, skip_deps: bool) -> Plan needs
             let .Some(t) = b.tasks.get_view(plan.calls[id].name) else { continue }
             for k in 0..t.wait_for.len() {
                 let spec = t.wait_for.get_cloned(k) ?? continue
-                let names = expand_names(b, spec)?
+                let args = split_words(spec)?
+                if args.len() != 1 { fail unsupported("wait_for with arguments") }
+                let names = expand_names(b, args[0])?
                 for name in names {
                     if plan.indices.get_cloned(name) is .Some(dep) { edge(mut plan, id, dep) }
                 }

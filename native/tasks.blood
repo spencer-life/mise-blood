@@ -53,9 +53,9 @@ priv fn task_spec(name: str, raw: toml.Value, root: str, source: str, global: bo
         t.hidden = raw.get_bool("hide") ?? false
         t.aliases = field_list(raw, "alias")?
         t.tags = field_list(raw, "tags")?
-        t.depends = field_list(raw, "depends")?
-        t.post = field_list(raw, "depends_post")?
-        t.wait_for = field_list(raw, "wait_for")?
+        t.depends = dependency_list(raw, "depends")?
+        t.post = dependency_list(raw, "depends_post")?
+        t.wait_for = dependency_list(raw, "wait_for")?
         t.sources = field_list(raw, "sources")?
         t.outputs = field_list(raw, "outputs")?
         t.run = field_list(raw, "run")?
