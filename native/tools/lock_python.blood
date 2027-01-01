@@ -1,0 +1,78 @@
+namespace mbl.tools
+
+// The same signed release attestation that covers the five Linux host
+// downloads also names these archives. Each digest matches one signed
+// subject and one published asset. Recheck with verify_python_builds.py.
+priv fn python_lock_target(platform: str) -> Option<str> {
+    match platform {
+        "linux-arm64" => .Some("aarch64-unknown-linux-gnu")
+        "linux-arm64-musl" => .Some("aarch64-unknown-linux-musl")
+        "linux-x64-musl" => .Some("x86_64-unknown-linux-musl")
+        "macos-arm64" => .Some("aarch64-apple-darwin")
+        "macos-x64" => .Some("x86_64-apple-darwin")
+        "windows-arm64" => .Some("aarch64-pc-windows-msvc")
+        "windows-x64" => .Some("x86_64-pc-windows-msvc")
+        _ => .None
+    }
+}
+
+pub fn python_lock_build(version: str, platform: str) -> Option<Release> {
+    if platform == "linux-x64" { return python_build(version) }
+    let triple = python_lock_target(platform) ?? return .None
+    let sha256 = match "$version/$triple" {
+        "3.11.18/aarch64-unknown-linux-gnu" => "d7724ebe89a9e37ebd1e973f618c691dc434dd588994b41847215689a2e3bba0"
+        "3.11.18/aarch64-unknown-linux-musl" => "d939eb62f1ef33f9e86cc7c63303a0544c04f6aa185a1d38e27c8e255cb09ad4"
+        "3.11.18/x86_64-unknown-linux-musl" => "59a866657867b5462e795ba68554db17ee972d1c5ed38efb2ac3df9a38fe4420"
+        "3.11.18/aarch64-apple-darwin" => "4532afc17efb9c01267f8ff8e691b5cbd7479e5dfa77c8987043c8d6124af2c8"
+        "3.11.18/x86_64-apple-darwin" => "56b1ed9e7e9a6b70e827026058a0fdba5bbaab843df22d0da376a05a99feea15"
+        "3.11.18/aarch64-pc-windows-msvc" => "f4ae5677af32e6f636cfd6d28ec94a1a813c31b2d0761c0c717547a5efd7ad0e"
+        "3.11.18/x86_64-pc-windows-msvc" => "6d08094757f2f7a0dc7bd6f64bdbd4cab2210c4ba203344cd496b1d506c0379e"
+        "3.12.16/aarch64-unknown-linux-gnu" => "377068f63325422b75679c9c1b3f9a73d5630ea545b289cfe4bc6b969dfd1c20"
+        "3.12.16/aarch64-unknown-linux-musl" => "0525034afb43d2d55d1b56c6b8067c3d9a56f66998d16112f9063ca44e220a4c"
+        "3.12.16/x86_64-unknown-linux-musl" => "0bc65be3823c51ce2d078b2c78dde841df212459401ce25a693ae7a61e1256ce"
+        "3.12.16/aarch64-apple-darwin" => "608715a9847420a9928bdf8d2fb8138b85fdd688880a5f957c25513160597255"
+        "3.12.16/x86_64-apple-darwin" => "c6383b7e07bfda82bde259e716b1a66b57e794601bc883c4a60a14d5685fa995"
+        "3.12.16/aarch64-pc-windows-msvc" => "64477f2573a4acc1c61310ea50e5d02320da04c0529a61e1f93bc52325b53fcc"
+        "3.12.16/x86_64-pc-windows-msvc" => "51ce1061f62891598a63d3adefd55d4e6381ac82f2d2dbc7fe352511789831da"
+        "3.13.18/aarch64-unknown-linux-gnu" => "6ba18019c976442543df14609e3c8d32943a85dff417900cea3fc9290a61748d"
+        "3.13.18/aarch64-unknown-linux-musl" => "4e693dc43ad086c61369faea8cb04d71fd146bf0b1b886a65f74ad26910046a8"
+        "3.13.18/x86_64-unknown-linux-musl" => "f093e613b828749f8c2bfc7eee4196a0bb1f45604f505d98a48ebe1d4d536f1d"
+        "3.13.18/aarch64-apple-darwin" => "d48c41b0e03bb060c3a87e18b00e4b1947671fb0286fa6c9066e1637f40c82c8"
+        "3.13.18/x86_64-apple-darwin" => "f42a1c210e73a27dcbecb5bafc0ef6733b5d9f2606c73fc714ecef3e3428cfc0"
+        "3.13.18/aarch64-pc-windows-msvc" => "5c4f730b340221d5513ca9f6490d85e987b7ea295287534bd03a5b4712e0b6db"
+        "3.13.18/x86_64-pc-windows-msvc" => "8eeb270d51cc9cd544cb6c314719f170b251859b61016ec7915494d016ef5932"
+        "3.14.11/aarch64-unknown-linux-gnu" => "0d5e1d3b73331d78d11d2d8653f20fb6efb1ac2fac62845cd7fdd87dc2da2758"
+        "3.14.11/aarch64-unknown-linux-musl" => "a9c3edce9dbf8ebebabec2f3c4cae02953f2f4d85bb6d9ae1962bf614720a56e"
+        "3.14.11/x86_64-unknown-linux-musl" => "9e78ba6b59e5d13fc9055d96908a6c15611e414d89ef9513debc6e5e7159f8f4"
+        "3.14.11/aarch64-apple-darwin" => "31560ea435133f1f81691492e56a84471e618ce242a835eb87e24c79c57c993c"
+        "3.14.11/x86_64-apple-darwin" => "9e108fdb39f20ebcd1e618c3ece8d34e9b98731429e5f81729c867e94604b191"
+        "3.14.11/aarch64-pc-windows-msvc" => "4293429d2be4d04c44dfa43310d4e58a96a4c15e57209285837b92fdf5bc04a6"
+        "3.14.11/x86_64-pc-windows-msvc" => "2f672c11688b2da2978d8cdad544ae6b8260e015a913f0890b57855da0d7a69d"
+        "3.15.3/aarch64-unknown-linux-gnu" => "f3cc37a6c2bc9e6e7b1dbae6c4b831a9c40721e06030b8421d0dc1669057e46d"
+        "3.15.3/aarch64-unknown-linux-musl" => "2ca6e2a02ce0f06589fc91051ab65773478adbb2c56965a56bf0c497cdf1fb86"
+        "3.15.3/x86_64-unknown-linux-musl" => "f0b0ada5cc7612acc12affb55c4d184cc9b412de15b9abb6945259015f281662"
+        "3.15.3/aarch64-apple-darwin" => "84b278fa787bc1df60ca98b94e717170ac663718e63e0babaa5777d152578646"
+        "3.15.3/x86_64-apple-darwin" => "db6b7cd50c3ef04829f2d188d1ca78c4c3a5779f3dc9818229d83d08686ad198"
+        "3.15.3/aarch64-pc-windows-msvc" => "a42d463c7183f29fcdcacae8ffec343afd54d2479e0e756e60dae9b54e223254"
+        "3.15.3/x86_64-pc-windows-msvc" => "54093039080d089b12c3f769ce81cbe7f5b1508de1b228acd9f336d5d41d01ae"
+        _ => return .None
+    }
+    let file = "cpython-$version+${PYTHON_TAG}-${triple}-install_only_stripped.tar.gz"
+    let url = "https://github.com/astral-sh/python-build-standalone/releases/download/$PYTHON_TAG/$file"
+    .Some(Release { url, sha256 })
+}
+
+test "lock releases bind each platform to its own reviewed CPython archive" {
+    let digests: Set<str> = Set.new()
+    for version in ["3.11.18", "3.12.16", "3.13.18", "3.14.11", "3.15.3"] {
+        for key in ["linux-arm64", "linux-arm64-musl", "linux-x64", "linux-x64-musl", "macos-arm64",
+                    "macos-x64", "windows-arm64", "windows-x64"] {
+            let release = python_lock_build(version, key) ?? Release {}
+            assert valid_sha256(release.sha256) && digests.insert(release.sha256.clone())
+            assert release.url.contains("cpython-$version+20261215-")
+        }
+    }
+    assert digests.len() == 40
+    assert python_lock_build("3.15.3", "android-arm64").is_none()
+    assert python_lock_build("3.15.3/other", "macos-x64").is_none()
+}

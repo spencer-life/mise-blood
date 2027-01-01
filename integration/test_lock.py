@@ -92,6 +92,33 @@ class LockCompatibility(unittest.TestCase):
             self.lock.write_text(LOCK)
             self.assertEqual(self.compare_json("--check", "-p", "linux-x64"), [])
 
+    def test_bun_check_expands_platform_variants_and_qualifiers(self):
+        self.config.write_text('[tools]\nbun="1.5.0"\n')
+        records = [
+            'lockfile_version = 5\n[[tools.bun]]\nversion="1.5.0"\n'
+            'backend="core:bun"\nspecifiers=["1.5.0"]\n'
+        ]
+        for platform in (
+            "linux-x64",
+            "linux-x64-musl",
+            "linux-x64-baseline",
+            "linux-x64-musl-baseline",
+            "windows-x64",
+            "windows-x64-baseline",
+        ):
+            records.append(
+                f'[tools.bun."platforms.{platform}"]\n'
+                f'checksum="sha256:{"a" * 64}"\n'
+                f'url="https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-{platform}.zip"\n'
+            )
+        self.lock.write_text("\n".join(records))
+        self.assertEqual(len(self.compare_json("--check", "-p", "linux-x64")), 4)
+        self.assertEqual(len(self.compare_json("--check", "-p", "windows-x64")), 2)
+        self.compare_json("--check")
+        before = self.snapshot()
+        self.assertEqual(json.loads(self.run_lock("--json").stdout), [])
+        self.assertEqual(self.snapshot(), before)
+
     def test_repository_lock_and_native_graph(self):
         for name in ("mise.toml", "mise.lock"):
             shutil.copyfile(ROOT / name, self.project / name)
@@ -194,6 +221,56 @@ class LockCompatibility(unittest.TestCase):
             self.assertIn("python@3.13.18", result.stderr)
         self.assertFalse((self.c.installs / "python").exists())
 
+    def test_common_platforms_and_complete_version_replacement(self):
+        self.config.write_text('[tools]\npython="3.13.18"\n')
+        self.run_lock()
+        common = {
+            "linux-arm64",
+            "linux-arm64-musl",
+            "linux-x64",
+            "linux-x64-musl",
+            "macos-arm64",
+            "macos-x64",
+            "windows-x64",
+        }
+        self.assertEqual({r["platform"] for r in self.compare_json("--check")}, common)
+        self.run_lock("--platform", "windows-arm64")
+        before = self.snapshot()
+        self.c.assert_refused("lock", "python@3.14.11", "-p", "linux-x64")
+        self.assertEqual(before, self.snapshot())
+        self.run_lock("python@3.14.11")
+        checks = self.compare_json("--check")
+        self.assertEqual({r["platform"] for r in checks}, common | {"windows-arm64"})
+        self.assertEqual({r["version"] for r in checks}, {"3.14.11"})
+        entry = tomllib.loads(self.lock.read_text())["tools"]["python"][0]
+        digests = set()
+        for row in checks:
+            release = entry["platforms." + row["platform"]]
+            self.assertIn("cpython-3.14.11+", release["url"])
+            digests.add(release["checksum"])
+        self.assertEqual(len(digests), 8)
+        self.assertNotIn("3.13.18", self.lock.read_text())
+
+    def test_generation_uses_explicit_and_configured_platform_scopes(self):
+        self.config.write_text(
+            '[tools]\npython="3.13.18"\n'
+            '[settings]\nlockfile_platforms=["macos-arm64"]\n'
+        )
+        self.run_lock()
+        self.assertEqual(
+            {r["platform"] for r in self.compare_json("--check")},
+            {"linux-x64", "macos-arm64"},
+        )
+        self.lock.unlink()
+        self.run_lock("--platform", "windows-x64")
+        self.assertNotIn("linux-x64", self.lock.read_text())
+        self.compare_json("--check", "-p", "windows-x64")
+        self.lock.unlink()
+        self.c.env["MISE_LOCKFILE_PLATFORMS"] = "linux-arm64"
+        self.run_lock()
+        self.assertIn("platforms.linux-arm64", self.lock.read_text())
+        self.assertNotIn("platforms.windows-x64", self.lock.read_text())
+
     def test_explicit_override_keeps_a_prefix_and_changes_it_when_needed(self):
         initial = b'# keep\r\n[tools]\r\npython="3.13" # pin\r\n'
         self.config.write_bytes(initial)
@@ -253,8 +330,11 @@ class LockCompatibility(unittest.TestCase):
         self.run_lock("python", "-p", "linux-x64")
         self.assertTrue(self.lock.read_text().startswith(foreign))
         self.compare_json("--check", "-p", "linux-x64")
+        self.run_lock("python", "-p", "macos-arm64")
+        self.assertTrue(self.lock.read_text().startswith(foreign))
+        self.compare_json("--check", "python", "-p", "macos-arm64")
         before = self.snapshot()
-        self.c.assert_refused("lock", "python", "-p", "macos-arm64")
+        self.c.assert_refused("lock", "python", "-p", "android-arm64")
         self.assertEqual(before, self.snapshot())
 
     def test_repair_only_verified_metadata_and_keep_conflicts_intact(self):
@@ -333,7 +413,7 @@ class LockCompatibility(unittest.TestCase):
             ("--minimum-release-age", "unknown"),
             ("python@3.16.0",),
             ("--bump", "--dry-run", "--check"),
-            ("--platform", "linux-x64,macos-arm64"),
+            ("--platform", "linux-x64,android-arm64"),
         ):
             self.c.assert_refused("lock", *args)
             self.assertFalse(self.lock.exists())

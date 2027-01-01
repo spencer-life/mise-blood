@@ -70,8 +70,10 @@ priv fn check_lock_request(mut rows: Vec<LockCheck>, path: str, doc: toml.Value,
         }
     }
     let unsupported = field_list(row, "unsupported_platforms")?
-    for key in platforms {
-        if !supports_platform(req, key) || !seen.insert("$tool $key") { continue }
+    let keys = request_platforms(req, platforms, false)
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if !seen.insert("$tool $key $i") { continue }
         let asset = lock_platform(row, key)?
         let excluded = asset.is_none() && unsupported.contains(key)
         if excluded && !o.platforms.contains(key) && !o.configured.contains(key) { continue }

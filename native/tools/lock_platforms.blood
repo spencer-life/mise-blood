@@ -1,0 +1,51 @@
+namespace mbl.tools
+
+pub struct LockAsset {
+    pub platform: str,
+    pub release: Release,
+}
+
+pub fn lock_platform_supported(name: str, key: str) -> bool {
+    if key == "linux-x64" { return direct_tool(name) }
+    if name == "python" { return python_lock_target(key).is_some() }
+    lock_archive(name, "1.5.0", key).is_some()
+}
+
+// Check publication against the same target-specific URL rules that
+// produced the release. Host updates also have to pass the installer.
+pub fn lock_asset_valid(name: str, version: str, backend: str, asset: LockAsset) -> bool {
+    let release = asset.release
+    if backend != "core:$name" || !direct_tool(name) || !stable_triple(version) ||
+        !valid_sha256(release.sha256) || !release.reason.is_empty() || release.wheel.is_some() { return false }
+    if asset.platform == "linux-x64" {
+        let selected = Version { name: name.clone(), version: version.clone(), backend: backend.clone(),
+            install_path: "", installed: false }
+        return plan_asset(selected, release).is_some()
+    }
+    if name == "python" {
+        let expected = python_lock_build(version, asset.platform) ?? return false
+        return expected.sha256 == release.sha256 && expected.url == release.url
+    }
+    let archive = lock_archive(name, version, asset.platform) ?? return false
+    archive.url == release.url
+}
+
+pub fn lock_downloads(name: str, version: str, keys: Vec<str>) -> Vec<LockAsset>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    if keys.is_empty() || !stable_triple(version) || !(keys.all { key => lock_platform_supported(name, key) }) {
+        fail std.sys.io(.Invalid, "unsupported release platform")
+    }
+    let result: Vec<LockAsset> = []
+    let manifests: Map<str, str> = Map.new()
+    for key in keys {
+        let release = if key == "linux-x64" && keys.len() == 1 {
+            official_release(name, version)?
+        } else if name == "python" {
+            python_lock_build(version, key) ?? fail std.sys.io(.Invalid, "no reviewed cross-platform CPython build")
+        } else {
+            archive_release(name, version, key, mut manifests)?
+        }
+        result.push(LockAsset { platform: key.clone(), release })
+    }
+    result
+}

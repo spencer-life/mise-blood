@@ -298,8 +298,8 @@ its configuration, preserving the request's precision. --bump resolves
 floating requests again. --upgrade adds versioned bindings to older locks.
 --json lists version changes, including an empty array for metadata edits.
 
-New releases target linux-x64. Use -p to select a platform or repeat -p
-to check several. --check reads recorded metadata without downloading
+Use -p to select a platform or repeat -p to lock several. New lockfiles
+use common targets. --check reads recorded metadata without downloading
 archives or rechecking attestations. --sidecars lists graph directories.
 Both inspection commands work offline without editing files.
 """

@@ -150,7 +150,7 @@ priv fn lock_document(target: LockTarget) -> Option<toml.Value>
     .Some(doc)
 }
 
-priv fn lock_platforms(doc: toml.Value, o: LockOptions) -> Vec<str> fails { Problem } {
+priv fn lock_platforms(doc: toml.Value, o: LockOptions, requests: Vec<LockRequest> = []) -> Vec<str> fails { Problem } {
     let keys = o.platforms.clone()
     if keys.is_empty() {
         keys = o.configured.clone()
@@ -172,10 +172,11 @@ priv fn lock_platforms(doc: toml.Value, o: LockOptions) -> Vec<str> fails { Prob
         }
     }
     if keys.is_empty() {
-        if o.check {
-            return ["linux-arm64", "linux-arm64-musl", "linux-x64", "linux-x64-musl", "macos-arm64", "macos-x64", "windows-x64"]
+        if (requests.any { req => req.name == "node" || req.name == "deno" }) {
+            // These official archives do not have a verified musl source.
+            return ["linux-arm64", "linux-x64", "macos-arm64", "macos-x64", "windows-x64"]
         }
-        keys.push("linux-x64")
+        return ["linux-arm64", "linux-arm64-musl", "linux-x64", "linux-x64-musl", "macos-arm64", "macos-x64", "windows-x64"]
     }
     keys.sort()
     keys
@@ -183,4 +184,25 @@ priv fn lock_platforms(doc: toml.Value, o: LockOptions) -> Vec<str> fails { Prob
 
 priv fn supports_platform(request: LockRequest, key: str) -> bool {
     request.os.is_empty() || request.os.contains(std.text.splitn(key, "-", 2)[0])
+}
+
+// Display each variant in the order requested by the backend, even if a
+// qualified platform was also selected explicitly. Serialize it only once.
+priv fn request_platforms(req: LockRequest, keys: Vec<str>, unique: bool) -> Vec<str> {
+    let variants: Vec<str> = []
+    for key in keys {
+        if !supports_platform(req, key) { continue }
+        let expanded: Vec<str> = if req.name != "bun" { [key.clone()] } else {
+            match key {
+                "linux-x64" => ["linux-x64", "linux-x64-baseline", "linux-x64-musl", "linux-x64-musl-baseline"]
+                "linux-arm64" => ["linux-arm64", "linux-arm64-musl"]
+                "macos-x64" | "windows-x64" => [key.clone(), "$key-baseline"]
+                _ => [key.clone()]
+            }
+        }
+        for variant in expanded {
+            if !unique || !variants.contains(variant) { variants.push(variant.clone()) }
+        }
+    }
+    variants
 }

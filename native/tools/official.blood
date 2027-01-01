@@ -58,13 +58,12 @@ priv fn valid_signature_report(text: str) -> bool {
     verified
 }
 
-priv fn node_release(version: str) -> Release
+priv fn node_manifest(version: str) -> str
     needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let dir = std.r#test.TempDir.with_prefix("miseblood-node-")?
     defer std.r#test.TempDir.close_quiet(move dir)
     let cwd = dir.path()
     let base = "https://nodejs.org/dist/v$version"
-    let file = "node-v$version-linux-x64.tar.gz"
     let _ = fetch_https(NODE_KEYS, cwd, "node.kbx", 1048576)?
     if checksum(cwd, "node.kbx")? != NODE_KEY_DIGEST {
         fail std.sys.io(.Denied, "wrong Node.js release keyring checksum")
@@ -82,12 +81,25 @@ priv fn node_release(version: str) -> Release
     }
     if !valid_signature_report(out.stdout) { fail std.sys.io(.Denied, "unsupported Node.js release signature") }
     let data = std.sys.Fs.read_regular_bounded_nofollow("$cwd/sums", 1048576)?
-    let manifest = data.to_str() ?? fail std.sys.io(.Invalid, "malformed Node.js checksum list")
+    data.to_str() ?? fail std.sys.io(.Invalid, "malformed Node.js checksum list")
+}
+
+priv fn node_release(version: str) -> Release
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let base = "https://nodejs.org/dist/v$version"
+    let file = "node-v$version-linux-x64.tar.gz"
+    let manifest = node_manifest(version)?
     let sha256 = manifest_entry(manifest, file) ?? fail std.sys.io(.Invalid, "no unique Node.js checksum")
     Release { url: "$base/$file", sha256 }
 }
 
-priv fn go_digest(body: str, version: str, file: str) -> Option<str> fails { std.json.Bad } {
+priv struct GoPlatform {
+    os: str = "linux",
+    arch: str = "amd64",
+}
+
+priv fn go_digest(body: str, version: str, file: str, target: GoPlatform = GoPlatform {})
+    -> Option<str> fails { std.json.Bad } {
     let releases = std.json.Cursor.new(body)
     let digest: Option<str> = .None
     loop {
@@ -97,7 +109,7 @@ priv fn go_digest(body: str, version: str, file: str) -> Option<str> fails { std
         loop {
             let .Some(entry) = files.next_elem()? else { break }
             if entry.field("filename")?.as_str()? != file { continue }
-            if entry.field("os")?.as_str()? != "linux" || entry.field("arch")?.as_str()? != "amd64" ||
+            if entry.field("os")?.as_str()? != target.os || entry.field("arch")?.as_str()? != target.arch ||
                 entry.field("version")?.as_str()? != "go$version" || entry.field("kind")?.as_str()? != "archive" ||
                 digest.is_some() { return .None }
             let hex = entry.field("sha256")?.as_str()?

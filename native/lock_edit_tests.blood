@@ -57,3 +57,18 @@ test "locking repairs incomplete metadata without accepting a conflicting digest
     let unknown = "${placeholder}tree = 'additional-check'\n"
     assert (try updated_lock(unknown, [pinned])).is_err()
 }
+
+test "lock edits require independent platform-specific verified archives" {
+    let version = "3.13.18"
+    let update = interpreter_update(version, "3.13")?
+    let key = "macos-arm64"
+    let mac = mbl.tools.python_lock_build(version, key) ?? fail invalid("test macOS interpreter")
+    update.additional = [mbl.tools.LockAsset { platform: key.clone(), release: mac.clone() }]
+    let text = updated_lock("", [update.clone()])?
+    assert text.contains(mac.sha256) && text.contains(update.release.sha256)
+    let foreign = update.clone()
+    foreign.additional[0].release = update.release.clone()
+    assert (try updated_lock("", [foreign])).is_err()
+    update.additional.push(mbl.tools.LockAsset { platform: key, release: mac })
+    assert (try updated_lock("", [update])).is_err()
+}
