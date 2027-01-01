@@ -64,9 +64,30 @@ priv fn install_options(p: Project, cli: Cli) -> Installation needs { std.sys.En
     opts
 }
 
+// Node's verification policy accepts an exact lock URL and digest. The
+// release planner checks the version-specific URL and SHA-256 before
+// publication. The public archive downloader never uses account settings.
+priv fn frozen_setting(settings: toml.Value, key: str) -> bool {
+    if key != "node" && key != "github" { return false }
+    let .Some(.Table(entries)) = settings.get(key) else { return false }
+    for item in entries {
+        if key == "node" {
+            if item.key != "verify" || !(item.value is .Bool(true)) { return false }
+        } else {
+            match item.key {
+                "use_git_credentials" | "gh_cli_tokens" if item.value is .Bool(_) => {}
+                "oauth_client_id" | "oauth_export_env" if item.value is .Str(_) => {}
+                _ => return false
+            }
+        }
+    }
+    true
+}
+
 // A checksum in a project lock is a trust decision. Only use the trusted
 // layout, without redirecting an existing policy to a different mirror.
-priv fn check_download_policy(p: Project, locking: bool = false, npm_only: bool = false) needs { std.sys.Env } fails { Problem } {
+priv fn check_download_policy(p: Project, locking: bool = false, npm_only: bool = false,
+    pins: bool = false) needs { std.sys.Env } fails { Problem } {
     for (key, _) in std.sys.Env.vars() {
         if key == "MISE_VERIFY_INSTALLS" { continue } // Parsed before selection in install_options.
         if locking && key == "MISE_LOCKFILE_PLATFORMS" { continue } // Parsed by lock_settings.
@@ -90,6 +111,7 @@ priv fn check_download_policy(p: Project, locking: bool = false, npm_only: bool 
         for key in ["arch", "os", "libc", "platform", "locked_verify_provenance", "locked_scopes", "gpg_verify",
             "all_compile", "trust_lockfiles", "provenance_api_failures_fatal", "github_attestations", "url_replacements", "node", "go", "python", "bun", "deno", "aqua", "github", "pipx", "uv", "verify",
             "always_keep_install", "always_keep_download", "lockfile_mode", "generate_lockfiles"] {
+            if pins && frozen_setting(settings, key) { continue }
             if npm_only && unrelated_npm_policy(key) {
                 continue
             }
@@ -173,7 +195,8 @@ priv fn install_missing(p: Project, opts: Installation, selected: Vec<mbl.tools.
     fails { Problem, std.sys.IoError } {
     let graphs = selected.filter { v => v.release is .Some(src) && src.aube.is_some() }
     let npm_only = !graphs.is_empty() && graphs.len() == selected.len()
-    check_download_policy(p, locking, npm_only)?
+    let pins = !selected.is_empty() && !(selected.any { v => v.release.is_none() })
+    check_download_policy(p, locking, npm_only, pins)?
     if !graphs.is_empty() { check_npm_policy(p, opts)? }
     if !npm_only && opts.offline && opts.local.is_empty() { fail invalid("offline: supply a locked local release with --archive PATH") }
     let prefer_offline = flag_env("MISE_PREFER_OFFLINE")? ||

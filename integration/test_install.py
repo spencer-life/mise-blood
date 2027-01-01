@@ -560,6 +560,33 @@ class Install(unittest.TestCase):
                 marker.unlink()
             self.install()
 
+    def test_frozen_node_accepts_verification_and_github_login_preferences(self):
+        self.release(tar([(NODE, PROGRAM)]))
+        self.config.write_text(
+            self.config.read_text()
+            + "\n[settings.node]\nverify = true\n[settings.github]\n"
+            + "gh_cli_tokens = false\nuse_git_credentials = true\n"
+        )
+        self.install()
+        self.assertEqual(
+            self.invoke("which", "node").stdout.strip(), str(self.version / "bin/node")
+        )
+
+    def test_frozen_node_does_not_skip_source_overrides_or_checksums(self):
+        self.release(tar([(NODE, PROGRAM)]))
+        text = self.config.read_text()
+        for extra in (
+            "node.verify = false",
+            'node.mirror_url = "https://example.invalid"',
+            'github.api_url = "https://example.invalid"',
+        ):
+            self.config.write_text(text + "\n[settings]\n" + extra + "\n")
+            self.install(1)
+        self.config.write_text(text + "\n[settings.node]\nverify = true\n")
+        self.archive.write_bytes(b"wrong payload")
+        self.assertIn("checksum", self.install(1).stderr)
+        self.assertFalse(self.version.exists())
+
     def test_recorded_github_attestation_never_relaxes_a_reverification_policy(self):
         self.release(
             PROGRAM,
