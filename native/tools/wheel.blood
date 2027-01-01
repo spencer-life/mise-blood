@@ -54,18 +54,26 @@ priv fn compatible_wheel(metadata: str, format: str, app: PythonApp) -> bool {
     wheel.contains("Wheel-Version: 1.0") && wheel.contains("Root-Is-Purelib: true") && wheel.contains("Tag: py3-none-any")
 }
 
-priv fn wheel_launcher(root: std.os.DirFd, slot: str, name: str, python: str, entry: (str, str))
-    needs { std.os.Libc } fails { std.os.Errno } {
+priv fn python_driver(name: str, entry: (str, str)) -> str {
     let (module, attr) = entry
     let source = "import importlib, os, sys\nsys.argv[0] = '$name'\n"
     source.push("sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'lib'))\n")
     source.push("sys.exit(getattr(importlib.import_module('$module'), '$attr')())\n")
-    let driver = new_member(root, "run.py", false)?
-    defer std.os.close_quiet(move driver)
-    std.os.write_all(driver, source)?
+    source
+}
+
+priv fn launcher_source(slot: str, python: str) -> str {
     // Keep the Python invocation isolated and independent of PATH, the user's
     // site packages, startup files and the current working directory.
-    let script = "#!/bin/sh\nexec ${std.os.shell_quote(python)} -I -S -B ${std.os.shell_quote("$slot/run.py")} \"$$@\"\n"
+    "#!/bin/sh\nexec ${std.os.shell_quote(python)} -I -S -B ${std.os.shell_quote("$slot/run.py")} \"$$@\"\n"
+}
+
+priv fn wheel_launcher(root: std.os.DirFd, slot: str, name: str, python: str, entry: (str, str))
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let driver = new_member(root, "run.py", false)?
+    defer std.os.close_quiet(move driver)
+    std.os.write_all(driver, python_driver(name, entry))?
+    let script = launcher_source(slot, python)
     let command = new_member(root, "bin/$name", true)?
     defer std.os.close_quiet(move command)
     std.os.write_all(command, script)?

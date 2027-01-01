@@ -22,11 +22,9 @@ priv fn review_wheel(v: Version, pin: WheelPin, dirs: Roots) -> Release
     let release = pinned_wheel(body, app) ??
         fail std.sys.io(.Invalid, "expected a single locked, dependency-free PyPI wheel")
     let text = body.replace("\r\n", "\n")
-    let label = graph_label(uv_without_cutoff(text) ?? text.clone())
-    let interpreter = "core:python:${pin.python}:${dirs.installs}/python/${pin.python}"
-    let suffix = graph_suffix("uv", "$label\n$interpreter\n")
     let checked = pin.clone()
-    checked.slot = "${v.version}$suffix"
+    checked.identity = graph_label(uv_without_cutoff(text) ?? text.clone())
+    checked.slot = wheel_slot(dirs, v.version, checked)
     if v.install_path != "${dirs.installs}/${folder(v.name)}/${checked.slot}" {
         fail std.sys.io(.Denied, "uv installation identity differs from the lockfile")
     }

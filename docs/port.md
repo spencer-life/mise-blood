@@ -530,7 +530,11 @@ This subset supports uv lock format 1 revision 5, an exact three-part
 version, a simple Python minimum version, a package matching the distribution
 name and one matching console command. The generated launcher uses the
 selected interpreter in isolated mode, with user site packages and
-`PYTHONPATH` disabled. The tool store path is part of the launcher's identity.
+`PYTHONPATH` disabled. A disabled, missing or conflicting Python selection
+blocks activation. The resolver checks the receipt, launcher, driver and
+interpreter again before use. This does not authenticate an existing
+installation tree. A change to the lock's `exclude-newer` timestamp alone
+can reuse an install. The tool store path is part of the launcher's identity.
 Install again in the new location if moving the store. Other dependency
 graphs, source builds, compiled extensions and postinstall hooks are
 unsupported.

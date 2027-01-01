@@ -7,6 +7,7 @@ pub struct WheelPin {
     pub digest: str,
     pub python: str,
     pub slot: str = "",
+    pub identity: str = "",
 }
 
 priv fn only_fields(value: toml.Value, keys: Vec<str>) -> bool {

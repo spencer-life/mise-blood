@@ -106,21 +106,23 @@ priv fn inventory(r: Resolved, filtered: bool) -> Vec<InstalledTool> needs { std
 // the full tool ID as well as the path slug so two different IDs cannot
 // silently reuse the same slot. The label describes the input archive,
 // not the integrity of an existing, potentially user-modified installation.
-priv fn verify_record(v: Version) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn verify_record(v: Version, dirs: Roots) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     let path = "${v.install_path}/.miseblood.toml"
-    if absent(path) { return }
+    if absent(path) {
+        if v.graph_pin && v.backend.starts_with("pipx:") &&
+            (!canonical("${v.install_path}/.mise-uv/.venv/bin") || !canonical("${v.install_path}/bin")) {
+            fail std.sys.io(.Denied, "incomplete Python package installation")
+        }
+        return
+    }
     let meta = read_toml(path)?
     let digest = meta.get_str("sha256") ?? ""
     if (meta.get_str("short") ?? "") != v.name || (meta.get_str("full") ?? "") != v.backend ||
         (meta.get_str("version") ?? "") != v.version || !valid_sha256(digest) {
         fail std.sys.io(.Denied, "installation metadata does not match the requested tool")
     }
-    if meta.get("uv_digest").is_some() {
-        let .Some(pin) = v.release else { fail std.sys.io(.Denied, "locked Python package needs its lockfile") }
-        let .Some(wheel) = pin.wheel else { fail std.sys.io(.Denied, "invalid Python package identity") }
-        if meta.get_str("uv_digest") != .Some(wheel.digest.clone()) || meta.get_str("python") != .Some(wheel.python.clone()) {
-            fail std.sys.io(.Denied, "Python package identity differs from the lockfile")
-        }
+    if meta.get("uv_digest").is_some() || v.backend.starts_with("pipx:") {
+        if !valid_wheel_install(dirs, v, meta) { fail std.sys.io(.Denied, "invalid Python package or interpreter") }
     }
     if v.release is .Some(pin) && !pin.sha256.is_empty() && pin.sha256 != digest {
         fail std.sys.io(.Denied, "installation checksum does not match the lockfile")
@@ -130,10 +132,18 @@ priv fn verify_record(v: Version) needs { std.sys.Fs } fails { std.sys.IoError }
 priv fn native_record(dirs: Roots, dir: str) -> Option<InstalledTool> needs { std.sys.Fs } {
     let path = "${dirs.installs}/$dir"
     for version in std.sys.Fs.list(path) ?? [] {
-        if !(version.kind is .Dir) || !asset_label(version.name) { continue }
+        if !(version.kind is .Dir) { continue }
         let meta = read_toml("$path/${version.name}/.miseblood.toml") ?? continue
-        if (meta.get_str("version") ?? "") != version.name || !valid_sha256(meta.get_str("sha256") ?? "") { continue }
-        if recorded_toml(dir, meta) is .Some(owner) { return .Some(owner) }
+        let .Some(owner) = recorded_toml(dir, meta) else { continue }
+        let label = meta.get_str("version") ?? ""
+        if !asset_label(label) || !valid_sha256(meta.get_str("sha256") ?? "") { continue }
+        if owner.backend.starts_with("pipx:") {
+            let pin = WheelPin {
+                graph: "", digest: "", identity: meta.get_str("uv_digest") ?? "", python: meta.get_str("python") ?? "",
+            }
+            if !valid_label(pin.identity) || !backend_python(pin.python) || version.name != wheel_slot(dirs, label, pin) { continue }
+        } else if label != version.name { continue }
+        return .Some(owner)
     }
     .None
 }

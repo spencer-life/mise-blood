@@ -421,6 +421,9 @@ priv fn resolve_version(
     let system = version == "system"
     let installed = system || (installed_dir(path) && !runtime_alias(path) && complete(dirs, dir, "$version$label"))
     let linked = !system && (if installed { std.sys.Fs.lstat(path)?.kind is .Symlink } else { broken_link(path) })
+    if !label.is_empty() && backend.starts_with("pipx:") && (linked || (installed && !canonical(path))) {
+        fail std.sys.io(.Denied, "a Python package slot must be a real directory")
+    }
     let own_paths = backend == "core:go" || backend == "core:deno" || backend == "core:elixir"
     let runtime = if installed && !system && pinned.is_none() && !own_paths {
         runtime_dir(root, spec, path)
@@ -574,7 +577,7 @@ pub fn resolve(c: Catalog, use_environment: bool = true) -> Resolved needs { std
                 if !clean_slot(dirs, folder(key), slot) {
                     fail std.sys.io(.Denied, "incomplete installation for $key@${v.version}")
                 }
-                if !v.linked { verify_record(v)? }
+                if !v.linked { verify_record(v, dirs)? }
             }
             if !v.installed && !c.installing && pinned.is_none() && spec.starts_with("prefix:") {
                 r.missing.push("$key@$spec")
@@ -585,6 +588,7 @@ pub fn resolve(c: Catalog, use_environment: bool = true) -> Resolved needs { std
             r.selected.push(v)
         }
     }
+    check_wheel_interpreters(r)?
     r.paths = paths_for(r.selected)
     r
 }

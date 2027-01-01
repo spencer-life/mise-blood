@@ -162,6 +162,82 @@ uv = {{ path = ".mise/locks/demo", digest = "{sha256(uv.encode())}" }}
         self.assertFalse((self.project / "shell-marker").exists())
         self.assertFalse(list(slot.rglob("__pycache__")))
 
+    def test_inventory_refresh_and_receipt_binding(self):
+        self.install()
+        slot = next(self.app.glob("1.2.3~uv~*"))
+        inventory = json.loads(self.call("--no-config", "ls", "--json").stdout)
+        (row,) = inventory["pipx:foo-tool"]
+        self.assertEqual(row["install_path"], str(slot))
+        self.assertEqual(row["version"], "1.2.3")
+        self.assertTrue(row["installed"])
+        self.assertFalse(row["active"])
+        old = self.uv.read_bytes()
+        new = old.replace(b"2026-12-31T", b"2027-01-01T")
+        self.uv.write_bytes(new)
+        self.lock.write_text(self.lock.read_text().replace(sha256(old), sha256(new)))
+        self.assertIn("already installed", self.install().stderr)
+        self.assertEqual(self.call("current", "pipx:foo-tool").stdout, "1.2.3\n")
+        receipt = slot / ".miseblood.toml"
+        text = receipt.read_text()
+        wheel = hashlib.sha256(self.payload.read_bytes()).hexdigest()
+        for change in (
+            text.replace(wheel, "1" * 64),
+            text.partition("uv_digest")[0],
+            text.replace(PYTHON, "3.13.7"),
+        ):
+            receipt.write_text(change)
+            self.call("current", status=1)
+            self.call("install", "--locked", "pipx:foo-tool", status=1)
+        receipt.write_text(text)
+        self.call("current")
+
+    def test_missing_or_redirected_files_cannot_fall_back_to_path(self):
+        self.install()
+        slot = next(self.app.glob("1.2.3~uv~*"))
+        other = self.root / "other"
+        other.mkdir()
+        trap = other / "foo-tool"
+        trap.write_text("#!/bin/sh\ntouch outside\n")
+        trap.chmod(0o755)
+        self.f.env["PATH"] = f"{other}:/usr/bin:/bin"
+        for target in (self.python, slot / "bin/foo-tool", slot / "run.py", slot):
+            with self.subTest(target=target.name):
+                saved = target.with_name("saved")
+                target.rename(saved)
+                self.call("exec", "--", "foo-tool", status=1)
+                target.symlink_to(other if target == slot else trap)
+                self.call("exec", "--", "foo-tool", status=1)
+                self.call("install", "--locked", "pipx:foo-tool", status=1)
+                self.assertFalse((self.project / "outside").exists())
+                self.assertFalse(self.marker.exists())
+                target.unlink()
+                saved.rename(target)
+
+    def test_interpreter_must_be_enabled_and_agree_with_child_lock(self):
+        self.f.env["MISE_DISABLE_TOOLS"] = "python"
+        self.install(1)
+        del self.f.env["MISE_DISABLE_TOOLS"]
+        self.install()
+        self.f.env["MISE_DISABLE_TOOLS"] = "python"
+        self.call("exec", "--", "foo-tool", status=1)
+        del self.f.env["MISE_DISABLE_TOOLS"]
+        config = self.project / "mise.toml"
+        config.write_text(config.read_text().replace(PYTHON, "3.13"))
+        field = f'specifiers = ["{PYTHON}"]'
+        self.lock.write_text(
+            self.lock.read_text().replace(field, 'specifiers = ["3.13"]')
+        )
+        child = self.project / "other"
+        child.mkdir()
+        (child / "mise.toml").write_text('[tools]\npython = "3.13"\n')
+        (child / "mise.lock").write_text(
+            'lockfile_version=3\n[[tools.python]]\nversion="3.13.2"\n'
+            'backend="core:python"\nspecifiers=["3.13"]\n'
+        )
+        self.call("-C", "other", "install", "--locked", "pipx:foo-tool", status=1)
+        self.call("-C", "other", "exec", "--", "foo-tool", status=1)
+        self.assertFalse(self.marker.exists())
+
     def test_bad_lock_or_payload_stops_before_publication(self):
         self.uv.write_text(self.uv.read_text() + "\n# changed\n")
         self.assertIn("checksum mismatch", self.install(1).stderr)

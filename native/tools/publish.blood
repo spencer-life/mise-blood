@@ -115,7 +115,7 @@ priv fn write_marker(tree: str, pending: Pending)
     let v = pending.version
     let text = "short = \"${v.name}\"\nfull = \"${v.backend}\"\nversion = \"${v.version}\"\nsha256 = \"${pending.asset.checksum}\"\n"
     if v.release is .Some(source) && source.wheel is .Some(pin) {
-        text.push("uv_digest = \"${pin.digest}\"\npython = \"${pin.python}\"\n")
+        text.push("uv_digest = \"${pin.identity}\"\npython = \"${pin.python}\"\n")
     }
     std.os.write_all(marker, text)?
 }

@@ -1,0 +1,67 @@
+namespace mbl.tools
+
+priv fn wheel_slot(dirs: Roots, version: str, pin: WheelPin) -> str {
+    let interpreter = "core:python:${pin.python}:${dirs.installs}/python/${pin.python}"
+    let suffix = graph_suffix("uv", "${pin.identity}\n$interpreter\n")
+    "$version$suffix"
+}
+
+// An approved parent lock alone must not select a hidden interpreter when
+// another profile, directory or environment override selects a different one.
+priv fn check_wheel_interpreters(r: Resolved) fails { std.sys.IoError } {
+    for item in r.selected {
+        let .Some(pin) = item.release else { continue }
+        let .Some(wheel) = pin.wheel else { continue }
+        let expected = "${r.roots.installs}/python/${wheel.python}"
+        let count: u64 = 0
+        for py in r.selected {
+            if py.name != "python" { continue }
+            if py.backend != "core:python" || py.version != wheel.python || py.install_path != expected ||
+                py.linked || py.graph_pin || py.release.is_none() || (item.installed && !py.installed) {
+                fail std.sys.io(.Denied, "Python package and selected interpreter disagree")
+            }
+            count += 1
+        }
+        if count != 1 { fail std.sys.io(.Denied, "a Python package needs one active, locked Python interpreter") }
+    }
+}
+
+priv fn regular_text(path: str, limit: u64) -> Option<str> needs { std.sys.Fs } {
+    if (std.sys.Fs.resolve(path) ?? "") != path { return .None }
+    let meta = std.sys.Fs.lstat(path) ?? return .None
+    if !(meta.kind is .File) || meta.nlink != 1 { return .None }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, limit) ?? return .None
+    .Some(raw.to_str() ?? return .None)
+}
+
+// The installer validates both lock and wheel bytes using system sha256sum. Here
+// we match the record to the frozen graph and the selected interpreter. This
+// checks identity and wiring, not the integrity of an existing package tree.
+priv fn valid_wheel_install(dirs: Roots, v: Version, record: toml.Value) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let .Some(source) = v.release else { return false }
+    let .Some(wheel) = source.wheel else { return false }
+    let name = std.text.strip_prefix(v.backend, "pipx:") ?? return false
+    if !wheel_name(name) || !v.graph_pin || !source.reason.is_empty() || !canonical(v.install_path) { return false }
+    let raw = regular_text(wheel.graph, 1048576) ?? return false
+    if graph_label(raw) != wheel.digest { return false }
+    let app = PythonApp { name: name.clone(), version: v.version.clone(), python: wheel.python.clone() }
+    let .Some(locked) = pinned_wheel(raw, app) else { return false }
+    let text = raw.replace("\r\n", "\n")
+    let pin = wheel.clone()
+    pin.identity = graph_label(uv_without_cutoff(text) ?? text.clone())
+    if record.get_str("python") != .Some(pin.python.clone()) ||
+        record.get_str("uv_digest") != .Some(pin.identity.clone()) ||
+        record.get_str("sha256") != .Some(locked.sha256.clone()) ||
+        (std.path.file_name(v.install_path) ?? "") != wheel_slot(dirs, v.version, pin) { return false }
+
+    let interpreter = "${dirs.installs}/python/${pin.python}"
+    let slot = v.install_path
+    if !canonical(interpreter) || !verify_program(interpreter, "python3") ||
+        !canonical("$slot/bin") || !canonical("$slot/lib") || !verify_program(slot, name) { return false }
+    let stem = name.replace("-", "_")
+    let file = "$slot/lib/$stem-${v.version}.dist-info/entry_points.txt"
+    let entry = console_entry(regular_text(file, 8192) ?? return false, name) ?? return false
+    let installed_command = regular_text("$slot/bin/$name", 32768) ?? return false
+    let installed_driver = regular_text("$slot/run.py", 8192) ?? return false
+    installed_command == launcher_source(slot, "$interpreter/bin/python3") && installed_driver == python_driver(name, entry)
+}
