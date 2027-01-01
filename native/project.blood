@@ -128,6 +128,7 @@ priv fn discover(cli: Cli) -> Project needs { std.sys.Fs, std.sys.Env } fails { 
     // Return before resolving global paths, reading TOML or walking ancestors.
     // An empty project carries no edit authority and cannot delegate.
     if cli.no_config { return Project { cwd, config_dir: "" } }
+    if flag_env("MISE_AUTO_ENV")? { fail invalid("automatic platform profiles require upstream mise") }
     let home = std.sys.Env.var_non_empty("HOME") ?? ""
     let xdg = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config"
     let config_dir = std.sys.Env.var_non_empty("MISE_CONFIG_DIR") ?? "$xdg/mise"

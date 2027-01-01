@@ -31,7 +31,7 @@ priv fn user_shims() -> Option<str> needs { std.sys.Env } {
 // Substitute one shell-quoted token. Capture PATH in the evaluating shell,
 // never interpolate its contents or export private state. A repeated eval
 // leaves the first snapshot intact, including Zsh's unique-path behavior.
-priv const ACTIVATE: str = r#"if [[ -n "${PATH-}" && "${PATH%%:*}" != @SHIMS@ ]]; then
+priv const ACTIVATE: str = r#"if [[ -n "${PATH-}" ]] && builtin test "${PATH%%:*}" != @SHIMS@; then
     if [[ -n "${__MISE_BLOOD_SHIMS_BEFORE+x}${__MISE_BLOOD_SHIMS_AFTER+x}" ]]; then
         builtin printf '%s\n' 'mise-blood: shim activation state already exists' >&2
         builtin false
@@ -46,7 +46,7 @@ fi
 
 // Never revert an intervening edit to PATH or touch Rust mise's hook state.
 priv const DEACTIVATE: str = r#"if [[ -n "${__MISE_BLOOD_SHIMS_BEFORE+x}${__MISE_BLOOD_SHIMS_AFTER+x}" ]]; then
-    if [[ -n "${__MISE_BLOOD_SHIMS_BEFORE-}" && -n "${__MISE_BLOOD_SHIMS_AFTER-}" && "${PATH-}" == "${__MISE_BLOOD_SHIMS_AFTER-}" ]]; then
+    if [[ -n "${__MISE_BLOOD_SHIMS_BEFORE-}" && -n "${__MISE_BLOOD_SHIMS_AFTER-}" ]] && builtin test "${PATH-}" = "${__MISE_BLOOD_SHIMS_AFTER-}"; then
         builtin export PATH="$__MISE_BLOOD_SHIMS_BEFORE"
         builtin unset __MISE_BLOOD_SHIMS_BEFORE __MISE_BLOOD_SHIMS_AFTER
     else

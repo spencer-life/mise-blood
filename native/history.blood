@@ -129,7 +129,8 @@ priv fn history(p: Project, b: Book, args: Vec<str>) needs { std.sys.Env, std.sy
     } else {
         for row in rows {
             let mid = if row.median_ms is .Some(t) { "${t}ms" } else { "-" }
-            output("${row.task}  ${row.runs} runs  ${row.failures} failed  median $mid  last ${row.last_ms}ms (${row.last_status})\n")?
+            let name = std.text.escape_term_hazards(row.task).replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")
+            output("$name  ${row.runs} runs  ${row.failures} failed  median $mid  last ${row.last_ms}ms (${row.last_status})\n")?
         }
     }
 }

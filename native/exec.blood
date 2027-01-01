@@ -130,6 +130,11 @@ priv fn safe_to_delegate(args: Vec<str>) -> bool needs { std.sys.Env, std.sys.Fs
     if cli.no_config || !(authorized(p, p.cwd) ?? false) { return false }
     // Unsupported metadata may come from any discovered task directory,
     // including a default global directory without a matching TOML layer.
+    let catalog = tool_catalog(p) ?? return false
+    request_tools(mut catalog, cli.tools) ?? return false
+    // Permission errors in local path and lock resolution must also win
+    // over an earlier unsupported hook or template.
+    let _ = mbl.tools.resolve(catalog) ?? return false
     for path in task_dirs(p, true) {
         if (std.sys.Fs.exists(path) ?? true) && !(authorized(p, path) ?? false) { return false }
     }

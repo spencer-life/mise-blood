@@ -189,6 +189,28 @@ class ShellCompatibility(unittest.TestCase):
         self.assertEqual(result.stdout, f"/different:{self.shims}:{self.env['PATH']}")
         self.assertIn("PATH changed", result.stderr)
 
+    def test_restore_compares_paths_exactly_even_under_nocasematch(self):
+        env = self.env | {"MISE_SHIMS_DIR": str(self.root / "Driver")}
+        code = self.invoke([self.blood, "activate", "bash", "--shims"], env).stdout
+        undo = self.invoke([self.blood, "deactivate", "bash"], env).stdout
+        changed = f"{self.root}/driver:{self.env['PATH']}"
+        result = self.session(
+            "bash",
+            env,
+            """
+            shopt -s nocasematch
+            eval "$1"
+            export PATH="$3"
+            if eval "$2"; then exit 1; fi
+            printf '%s' "$PATH"
+            """,
+            code,
+            undo,
+            changed,
+        )
+        self.assertEqual(result.stdout, changed)
+        self.assertIn("PATH changed", result.stderr)
+
     def test_dynamic_hooks_and_unsafe_paths_emit_nothing(self):
         for args in (
             ["activate", "bash"],

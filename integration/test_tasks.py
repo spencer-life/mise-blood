@@ -1,5 +1,6 @@
 """Exercise argument boundaries, graph execution and isolated project scopes."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -62,6 +63,21 @@ class NativeTasks(unittest.TestCase):
         else:
             self.assertEqual(before, after, args)
         return after
+
+    def test_history_escapes_control_characters_in_table_output(self):
+        self.call("run", "-q", "probe", binary=self.rust)
+        (record,) = (Path(self.env["MISE_STATE_DIR"]) / "task-history").rglob("*.json")
+        data = json.loads(record.read_text())
+        name = "one\ttwo\nthree\x1b[31m"
+        data["runs"][0]["task"] = name
+        digest = hashlib.sha256(name.encode()).hexdigest()[:16]
+        record.with_name(digest + ".json").write_text(json.dumps(data))
+        text = self.call("tasks", "history", "--summary").stdout
+        self.assertEqual(len(text.splitlines()), 2)
+        self.assertNotIn("\t", text)
+        self.assertNotIn("\x1b", text)
+        rows = json.loads(self.call("tasks", "history", "--summary", "--json").stdout)
+        self.assertIn(name, [row["task"] for row in rows])
 
     def test_history_summaries_are_read_only_and_skip_bad_records(self):
         self.config.write_text(
@@ -240,6 +256,33 @@ later = { depends = ["explicit"], run = "touch marker" }
         ):
             self.config.write_text(options + PROBE)
             self.call("run", "--skip-tools", "probe", status=None)
+        self.assertFalse(self.marker.exists())
+
+    def test_unhandled_platform_profiles_cannot_relax_policy(self):
+        cfg = Path(self.env["MISE_CONFIG_DIR"]) / "config.linux.toml"
+        cfg.write_text("[settings.sandbox]\ndeny_env=true\n")
+        self.call(
+            "run",
+            "probe",
+            MISE_AUTO_ENV="1",
+            MISE_BLOOD_FALLBACK="/bin/echo",
+            status=None,
+        )
+        self.assertFalse(self.marker.exists())
+
+    def test_environment_removal_hides_earlier_set_values(self):
+        self.config.write_text('[env]\nQA_LABEL="parent"\n')
+        (self.p / "sub").mkdir()
+        (self.p / "sub/mise.toml").write_text("[env]\nQA_LABEL=false\n")
+        self.compare("-C", "sub", "set", "QA_LABEL", status=1)
+        self.compare("-C", "sub", "env", "--json")
+
+    def test_early_unsupported_directive_cannot_override_tool_trust(self):
+        (self.root / "outside/bin").mkdir(parents=True)
+        self.config.write_text('[tools]\nnode="path:../outside"\n[hooks]\n' + PROBE)
+        for args in (("run", "--dry-run", "probe"), ("exec", "-c", "echo example")):
+            result = self.call(*args, status=None, MISE_BLOOD_FALLBACK="/bin/echo")
+            self.assertEqual(result.stdout, "")
         self.assertFalse(self.marker.exists())
 
     def test_scope_flags_cannot_drop_restrictive_settings(self):

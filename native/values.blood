@@ -47,7 +47,10 @@ priv fn read_values(p: Project, cli: Cli) needs { std.sys.Env, std.sys.Fs, std.s
             if !vars && (e.key == "_" || e.key == "mise") { continue }
             let value = if vars { resolved.vars.lookup(e.key) ?? continue }
                 else if names.is_empty() { resolved.set.lookup(e.key) ?? continue }
-                else if e.value is .Bool(false) { continue }
+                else if e.value is .Bool(false) {
+                    let _ = values.remove(e.key)
+                    continue
+                }
                 else { scalar(e.value)? }
             values.insert(e.key.clone(), ValueSource { value, source: layer.source.clone() })
         }
