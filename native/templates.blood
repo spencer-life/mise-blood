@@ -98,7 +98,10 @@ priv fn apply_templates(mut b: Book, p: Project) fails { Problem } {
         if script {
             t.file = task.file.clone()
             t.hidden = task.hidden
-            if !task.usage.is_empty() { t.usage.push(task.usage) }
+            if !task.usage.is_empty() {
+                if !t.usage.is_empty() { t.usage.push("\n") }
+                t.usage.push(task.usage)
+            }
         }
         b.tasks.insert(name.clone(), t)
     }

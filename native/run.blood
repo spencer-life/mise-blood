@@ -41,15 +41,15 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
     require_trust(p, t.source)?
     if !t.template_source.is_empty() { require_trust(p, t.template_source)? }
     if !t.blocked.is_empty() { fail unsupported(t.blocked) }
-    if !t.usage.is_empty() { fail unsupported("task usage specification") }
     if (t.spec.get_bool("interactive") ?? false) || (t.spec.get_bool("raw") ?? false) {
         fail unsupported("interactive terminal task")
     }
+    let raw_args = t.spec.get_bool("raw_args") ?? false
     let env = base.clone()
     if t.spec.get("vars") is .Some(items) {
         let .Table(entries) = items else { fail invalid("expected task variables") }
         for e in entries {
-            let value = render(scalar(e.value)?, t.root, p.cwd, env)?
+            let value = task_render(scalar(e.value)?, t.root, p.cwd, env, raw_args)?
             env.vars.insert(e.key.clone(), value)
         }
     }
@@ -87,19 +87,27 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
     for path in t.outputs { job.outputs.push(render(path, t.root, p.cwd, env)?) }
     let timeout = timeout_ns(t.spec.get_str("timeout") ?? "")?
     let shell = t.spec.get_str("shell") ?? cli.shell.clone()
+    let spec = t.usage.clone()
     if !t.file.is_empty() {
         if !t.run.is_empty() || !shell.is_empty() { fail unsupported("combined file and shell task") }
         require_trust(p, file)?
         if std.sys.which(file, .BinaryOnly).is_none() { fail invalid("task file is not executable: $file") }
-        if file != t.source { job.definitions.push(file.clone()) }
+        if file != t.source {
+            if !spec.is_empty() { fail invalid("combined file and inline usage specifications") }
+            if !raw_args { spec = file_usage(file)? }
+            job.definitions.push(file.clone())
+        }
+    }
+    let arguments = task_arguments(spec, call.args, env, raw_args)?
+    if !t.file.is_empty() {
         let cmd = std.sys.command(file)
         cmd.args = call.args.clone()
         job.commands.push(cmd)
         job.display.push(file)
     } else {
         for i in 0..t.run.len() {
-            let text = render(t.run[i], t.root, p.cwd, env)?
-            let cmd = if i + 1 == t.run.len() {
+            let text = task_render(t.run[i], t.root, p.cwd, env, raw_args)?
+            let cmd = if arguments.forward && i + 1 == t.run.len() {
                 command_line(text, shell, call.args, env, cwd)?
             } else { command_line(text, shell, [], env, cwd)? }
             job.commands.push(cmd)
@@ -107,7 +115,7 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
         }
     }
     for cmd in mut job.commands {
-        cmd.env = .Some(child_env(env))
+        cmd.env = .Some(arguments.env.clone())
         cmd.cwd = cwd.clone()
         cmd.stdout = .Inherit
         cmd.stderr = .Inherit
@@ -153,6 +161,7 @@ priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
     for req in requested {
         if !req.help { continue }
         let .Some(t) = b.tasks.get_view(canonical_name(b, req.name)) else { fail invalid("unknown task: ${req.name}") }
+        if t.spec.get_bool("raw_args") ?? false { continue }
         output("Usage: mise-blood run ${t.name} [-- ARGS]\n")?
         if !t.description.is_empty() { output("${t.description}\n")? }
         if !t.usage.is_empty() { output("${t.usage}\n")? }

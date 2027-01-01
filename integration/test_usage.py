@@ -1,0 +1,288 @@
+"""Black-box task usage comparisons with Rust in isolated, disposable projects."""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SHOW = """import json, os, sys
+values = {k: v for k, v in os.environ.items() if k.startswith("usage_")}
+print(json.dumps([values, sys.argv[1:]], sort_keys=True))
+"""
+SPEC = """arg "<target>" help="Target name"
+arg "[profile]" help="Profile name"
+flag "-v --verbose" help="Enable verbose mode"
+flag "-o --output-file <path>" help="Destination"
+"""
+
+
+class UsageCompatibility(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        rust = shutil.which(os.getenv("MISE_ORIGINAL_BIN", "mise"))
+        if not rust:
+            raise FileNotFoundError("Set MISE_ORIGINAL_BIN to the Rust mise executable")
+        cls.rust = Path(rust).resolve()
+        cls.blood = Path(
+            os.getenv("MISE_BLOOD_BIN", ROOT / "build/mise-blood")
+        ).resolve()
+        if cls.rust.samefile(cls.blood):
+            raise ValueError("The Rust and Blood binaries must be different")
+
+    def setUp(self):
+        sandbox = tempfile.TemporaryDirectory(prefix="mise-usage-")
+        self.addCleanup(sandbox.cleanup)
+        root = Path(sandbox.name).resolve()
+        self.project = root / "project"
+        self.task = self.project / "mise-tasks/file"
+        self.task.parent.mkdir(parents=True)
+        self.config = self.project / "mise.toml"
+        (self.project / "show.py").write_text(SHOW)
+        self.env = {
+            "PATH": "/usr/bin:/bin",
+            "NO_COLOR": "1",
+            "LANG": "C.UTF-8",
+            "SHELL": "/bin/sh",
+            "MISE_TRUSTED_CONFIG_PATHS": str(self.project),
+            "MISE_CEILING_PATHS": str(root),
+            "MISE_OFFLINE": "1",
+            "MISE_AUTO_INSTALL": "0",
+            "usage_stale": "old",
+            "usage_target": "stale",
+            "usage_verbose": "inherited",
+        }
+        for key in (
+            "HOME",
+            "TMPDIR",
+            "MISE_CONFIG_DIR",
+            "MISE_STATE_DIR",
+            "MISE_DATA_DIR",
+            "MISE_CACHE_DIR",
+            "MISE_SYSTEM_CONFIG_DIR",
+            "MISE_SYSTEM_DATA_DIR",
+            "MISE_SYSTEM_PLUGINS_DIRS",
+        ):
+            (root / key).mkdir()
+            self.env[key] = str(root / key)
+
+    def install(self, spec=SPEC, *, extra="", header="", marker="#USAGE "):
+        self.config.write_text(
+            '[tasks.inline]\nrun="python3 show.py"\n'
+            f"usage={json.dumps(spec)}\n{extra}\n"
+        )
+        usage = "".join(marker + line + "\n" for line in spec.splitlines())
+        self.task.write_text("#!/usr/bin/python3\n" + header + usage + SHOW)
+        self.task.chmod(0o755)
+
+    def invoke(self, binary, *args):
+        return subprocess.run(
+            [binary, "run", "-q", *args],
+            cwd=self.project,
+            env=self.env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+
+    def compare(self, *args, status=0):
+        results = []
+        for binary in (self.rust, self.blood):
+            proc = self.invoke(binary, *args)
+            self.assertEqual(proc.returncode, status, (binary, args, proc.stderr))
+            if status:
+                self.assertTrue(proc.stderr.strip())
+                self.assertEqual(proc.stdout, "")
+            results.append(proc.stdout)
+        self.assertEqual(*results, msg=str(args))
+        return [json.loads(line) for line in results[1].splitlines()]
+
+    def test_usage_values_and_original_argv_are_separate(self):
+        self.install(extra='env={usage_hidden="task"}')
+        args = ("one", "two words", "-v", "--output-file=foo=bar")
+        values = {
+            "usage_target": "one",
+            "usage_profile": "two words",
+            "usage_verbose": "true",
+            "usage_output_file": "foo=bar",
+        }
+        self.assertEqual(self.compare("inline", *args), [[values, []]])
+        self.assertEqual(self.compare("file", *args), [[values, list(args)]])
+        self.assertEqual(self.compare("inline", "a"), [[{"usage_target": "a"}, []]])
+
+    def test_literal_values_are_never_shell_or_template_source(self):
+        self.install()
+        literal = "a'\";\n$(touch injected) `touch extra` $HOME * {{ bad }} ☂"
+        for name in ("inline", "file"):
+            args = (literal, "", "-o", literal)
+            data = self.compare(name, *args)[0]
+            self.assertEqual(data[0]["usage_target"], literal)
+            self.assertEqual(data[0]["usage_output_file"], literal)
+            self.assertEqual(data[0]["usage_profile"], "")
+            self.assertEqual(data[1], [] if name == "inline" else list(args))
+        for path in ("injected", "extra"):
+            self.assertFalse((self.project / path).exists())
+
+    def test_flags_clusters_and_literal_help_after_separator(self):
+        self.install()
+        for args in (
+            ("-vvoFILE", "target"),
+            ("-ov=FILE", "target"),
+            ("-o=-dash", "target"),
+            ("-o", "-1.5", "target"),
+            ("-o", "-x", "filename"),
+            ("target", "-o", "first", "--output-file=last"),
+            ("target", "--output-file=", "--verbose=false"),
+            ("-vx",),
+            ("--", "--", "-v"),
+            ("--", "--help"),
+            ("--", "-h"),
+        ):
+            for name in ("inline", "file"):
+                with self.subTest(task=name, args=args):
+                    self.compare(name, *args)
+        for args in ((), ("one", "two", "three"), ("foo", "-o"), ("-o", "-v", "x")):
+            for name in ("inline", "file"):
+                self.compare(name, *args, status=1)
+
+    def test_defaults_environment_precedence_and_choices(self):
+        spec = """arg "[color]" default="red" env="COLOR" {
+    choices "red" "blue"
+}
+flag "--debug" default=#false env="DEBUG"
+flag "-f --file <path>" required=#true
+"""
+        self.install(spec)
+        self.compare("inline", status=1)
+        defaults = self.compare("inline", "-f", "path")[0][0]
+        self.assertEqual(defaults["usage_color"], "red")
+        self.assertEqual(defaults["usage_debug"], "false")
+        self.env.update(COLOR="blue", DEBUG="TRUE")
+        for name in ("inline", "file"):
+            inherited = self.compare(name, "-f", "path")[0][0]
+            self.assertEqual(inherited["usage_color"], "blue")
+            self.assertEqual(inherited["usage_debug"], "true")
+            self.compare(name, "red", "-f", "path")
+            self.compare(name, "invalid", "-f", "path", status=1)
+        self.install(spec, extra='env={COLOR="red"}')
+        self.assertEqual(
+            self.compare("inline", "-f", "file")[0][0]["usage_color"], "red"
+        )
+
+    def test_unannotated_raw_and_multi_command_tasks(self):
+        self.install(
+            "", extra='[tasks.multi]\nrun=["python3 show.py","python3 show.py"]'
+        )
+        for name in ("inline", "file", "multi"):
+            data = self.compare(name, "two words", "", "--as-is")
+            self.assertEqual(data[-1], [{}, ["two words", "", "--as-is"]])
+        self.install(extra="raw_args=true", header="#MISE raw_args=true\n")
+        for name in ("inline", "file"):
+            data = self.compare(name, "--help")
+            self.assertEqual(data[0][0]["usage_target"], "stale")
+            self.assertEqual(data[0][1], ["--help"])
+            self.compare(name)
+        self.install(
+            extra='[tasks.multi]\nrun=["python3 show.py","python3 show.py"]\n'
+            f"usage={json.dumps(SPEC)}"
+        )
+        data = self.compare("multi", "hello", "-v")
+        self.assertEqual(len(data), 2)
+        self.assertEqual(data[0], data[1])
+        self.assertEqual(data[0][1], [])
+
+    def test_script_header_forms_and_file_reference(self):
+        for marker in ("# USAGE ", "#[USAGE] ", "# MISE ", "#USAGE\t"):
+            with self.subTest(marker=marker):
+                self.install(
+                    marker=marker, extra='[tasks.wrap]\nfile="mise-tasks/file"'
+                )
+                for name in ("file", "wrap"):
+                    self.compare(name, "alice", "-v")
+                    self.compare(name, status=1)
+
+    def test_executable_file_tasks_without_headers_keep_literal_argv(self):
+        binary = self.project / "sh"
+        shutil.copy("/bin/sh", binary)
+        self.config.write_text('[tasks.binary]\nfile="sh"\n')
+        for cli in (self.rust, self.blood):
+            result = self.invoke(
+                cli,
+                "binary",
+                "--",
+                "-c",
+                'printf "%s\\n" "$*"',
+                "sh",
+                "two words",
+                "$(touch injected)",
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "two words $(touch injected)\n")
+        self.assertFalse((self.project / "injected").exists())
+
+    def test_dependency_values_do_not_leak_into_callers(self):
+        self.install(
+            extra="""[tasks.parent]
+run="python3 show.py"
+depends=[["inline", "literal value", "-o", "path a"]]
+"""
+        )
+        results = self.compare("parent")
+        self.assertEqual(results[0][0]["usage_target"], "literal value")
+        self.assertEqual(results[1], [{}, []])
+
+    def test_unsupported_specs_and_invalid_calls_never_start_any_job(self):
+        marker = self.project / "ran"
+        extra = 'depends=["prepare"]\n[tasks.prepare]\nrun="touch ran"'
+        for spec in (
+            SPEC,
+            'arg "<files>" var=#true',
+            'flag "--flag" count=#true',
+            'arg "[x]"; flag "--x"',
+            'arg "<x>" { choices "ok"; complete "unknown" }',
+            'include "unexpected"',
+            'mount "dynamic"',
+            'arg "[x]" default="{{env.SECRET}}"',
+            'arg "unterminated',
+        ):
+            self.install(spec, extra=extra)
+            for args in (("inline",), ("prepare", ":::", "file")):
+                result = self.invoke(self.blood, *args)
+                self.assertNotEqual(result.returncode, 0, (spec, args))
+                self.assertTrue(result.stderr.strip())
+                self.assertEqual(result.stdout, "")
+                self.assertFalse(marker.exists(), (spec, args))
+
+    def test_inherited_usage_values_cannot_become_shell_source(self):
+        self.env["usage_target"] = "$(touch injected)"
+        self.config.write_text(
+            """[tasks.unsafe]
+usage='arg "<target>"'
+run='echo {{env.usage_target}}'
+"""
+        )
+        self.compare("unsafe", "target", status=1)
+        self.assertFalse((self.project / "injected").exists())
+
+    def test_type_errors_and_unsafe_usage_templates_are_refused(self):
+        for declaration in (
+            "usage=false",
+            'usage=["arg"]',
+            'raw_args="false"',
+            "usage='arg \"<who>\"'\nrun='echo {{usage.who}}'",
+        ):
+            self.config.write_text(
+                '[tasks.prepare]\nrun="touch ran"\n[tasks.bad]\n' + declaration
+            )
+            result = self.invoke(self.blood, "prepare", ":::", "bad", "x")
+            self.assertNotEqual(result.returncode, 0, declaration)
+            self.assertFalse((self.project / "ran").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

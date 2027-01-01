@@ -195,6 +195,9 @@ priv fn show_dependencies(b: Book, args: Vec<str>) needs { std.sys.Stdio, std.sy
     if all {
         for t in b.tasks.values_view() {
             if !t.blocked.is_empty() { fail unsupported(t.blocked) }
+            if !t.usage.is_empty() && !(t.spec.get_bool("raw_args") ?? false) {
+                let _ = usage_fields(t.usage)?
+            }
         }
         output("✓ All ${b.tasks.len()} task(s) validated successfully\n")?
     } else { output(graph_output(plan, args.contains("--dot")))? }

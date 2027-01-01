@@ -59,6 +59,8 @@ priv fn task_spec(name: str, raw: toml.Value, root: str, source: str, global: bo
         t.sources = field_list(raw, "sources")?
         t.outputs = field_list(raw, "outputs")?
         t.run = field_list(raw, "run")?
+        if raw.get("usage").is_some() && raw.get_str("usage").is_none() { fail invalid("expected usage text for task $name") }
+        if raw.get("raw_args").is_some() && raw.get_bool("raw_args").is_none() { fail invalid("expected raw_args boolean for task $name") }
         t.usage = raw.get_str("usage") ?? ""
         if raw.get_str("file") is .Some(path) {
             t.file = std.path.join(root, path)
@@ -95,29 +97,56 @@ priv fn file_name(name: str) -> str {
     name.clone()
 }
 
-priv fn script_task(name: str, path: str, root: str, global: bool) -> Task needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
-    let headers: str = ""
-    let usage: str = ""
-    for line in text_file(path)?.lines() {
+priv struct TaskHeaders {
+    config: str = "",
+    usage: str = "",
+}
+
+// A single block of usage comments, optionally interleaved with MISE
+// configuration or empty comments. Ignore later examples in the script body.
+priv fn task_headers(text: str) -> TaskHeaders {
+    let headers = TaskHeaders {}
+    let ended = false
+    for line in text.lines() {
         let trimmed = line.trim()
-        for mark in ["#", "//", "::"] {
+        let header = false
+        for mark in ["#", "//", "::", "--"] {
             if !trimmed.starts_with(mark) { continue }
             let body = trimmed[mark.len()..].trim()
-            if body.starts_with("MISE ") || body.starts_with("[MISE] ") {
-                let off: u64 = if body.starts_with("[") { 7 } else { 5 }
-                headers.push(body[off..])
-                headers.push("\n")
+            if body.is_empty() { header = true; break }
+            let off: u64 = if body.starts_with("USAGE") { 5 }
+                else if body.starts_with("[USAGE]") { 7 }
+                else if body.starts_with("MISE") { 4 }
+                else if body.starts_with("[MISE]") { 6 }
+                else { 0 }
+            if off == 0 { break }
+            let declaration = body[off..].trim()
+            if off == 4 || off == 6 {
+                let eq = declaration.find_from("=", 0) ?? declaration.len()
+                if eq < declaration.len() && std.text.split_whitespace(declaration[0..eq].trim()).len() == 1 {
+                    headers.config.push(declaration)
+                    headers.config.push("\n")
+                    header = true
+                    break
+                }
             }
-            if body.starts_with("USAGE ") {
-                usage.push(body[6..])
-                usage.push("\n")
+            if !ended && line.starts_with(mark) {
+                headers.usage.push(declaration)
+                headers.usage.push("\n")
+                header = true
             }
             break
         }
+        if !header && !headers.usage.is_empty() { ended = true }
     }
-    let t = task_spec(name, parsed(headers, path)?, root, path, global)?
+    headers
+}
+
+priv fn script_task(name: str, path: str, root: str, global: bool) -> Task needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let headers = task_headers(text_file(path)?)
+    let t = task_spec(name, parsed(headers.config, path)?, root, path, global)?
     t.file = path.clone()
-    t.usage = usage
+    t.usage = headers.usage
     t.hidden = t.hidden || (std.sys.Fs.stat(path)?.mode & 73) == 0
     t
 }

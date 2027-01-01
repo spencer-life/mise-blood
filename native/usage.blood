@@ -1,0 +1,169 @@
+namespace mbl
+
+// The subset is deliberately declarative. Every token must be consumed by a
+// supported production. No command substitution, mounts or source loading.
+priv struct UsageField {
+    key: str = "",
+    short: str = "",
+    long: str = "",
+    positional: bool = false,
+    boolean: bool = false,
+    required: bool = false,
+    fallback: Option<str> = .None,
+    env: str = "",
+    choices: Vec<str> = [],
+}
+
+priv fn usage_error() -> Problem {
+    invalid("invalid or unsupported task usage specification")
+}
+
+// Keep quotes in the token stream so a quoted semicolon or "}" is always data.
+priv fn usage_words(spec: str) -> Vec<str> fails { Problem } {
+    if spec.len() > 65536 || spec.contains("{{") || spec.contains("{%") || spec.contains("{#") {
+        fail usage_error()
+    }
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < spec.len() {
+        if out.len() >= 2048 { fail usage_error() }
+        let ch = spec.byte(i)
+        let start = i
+        i += 1
+        if ch == ' ' || ch == '\t' { continue }
+        if ch == '\n' || ch == '\r' || ch == ';' {
+            out.push(";")
+        } else if ch == '/' && i < spec.len() && spec.byte(i) == '/' {
+            while i < spec.len() && spec.byte(i) != '\n' && spec.byte(i) != '\r' { i += 1 }
+        } else if ch == '{' || ch == '}' || ch == '=' {
+            out.push(spec[start..i].clone())
+        } else if ch == '"' {
+            while i < spec.len() && spec.byte(i) != '"' {
+                if spec.byte(i) == '\\' {
+                    i += 1
+                    if i == spec.len() || spec.byte(i) == 'u' || spec.byte(i) == '/' { fail usage_error() }
+                }
+                i += 1
+            }
+            if i == spec.len() { fail usage_error() }
+            i += 1
+            if i < spec.len() {
+                let next = spec.byte(i)
+                if !std.text.is_ascii_space(next) && next != '{' && next != '}' && next != ';' { fail usage_error() }
+            }
+            out.push(spec[start..i].clone())
+        } else {
+            if ch != '#' && !std.text.is_ascii_alpha(ch) { fail usage_error() }
+            while i < spec.len() && std.text.is_ascii_alpha(spec.byte(i)) { i += 1 }
+            if i < spec.len() && spec.byte(i) == '"' { fail usage_error() }
+            out.push(spec[start..i].clone())
+        }
+    }
+    out
+}
+
+priv fn usage_string(token: str) -> str fails { Problem } {
+    if !token.starts_with("\"") { fail usage_error() }
+    let s: str = std.json.decode(token) ?? fail usage_error()
+    if s.contains("\0") { fail usage_error() }
+    s
+}
+
+// Restrict names to spellings that have an unambiguous snake-case environment key.
+priv fn usage_key(name: str) -> str from {} fails { Problem } {
+    if name.is_empty() || !std.text.is_ascii_alpha(name.byte(0)) { fail usage_error() }
+    let lower = std.text.ascii_lower_str(name)
+    if lower != name && std.text.ascii_upper_str(name) != name { fail usage_error() }
+    let key = lower.replace("-", "_")
+    if !variable_name(key) || key.ends_with("_") || key.contains("__") { fail usage_error() }
+    key
+}
+
+priv fn usage_field(positional: bool, descriptor: str) -> UsageField fails { Problem } {
+    let f = UsageField { positional, boolean: !positional }
+    let parts = std.text.split_whitespace(descriptor)
+    if positional {
+        if parts.len() != 1 { fail usage_error() }
+        let arg = parts[0]
+        f.required = !arg.starts_with("[")
+        if (arg.starts_with("[") && arg.ends_with("]")) || (arg.starts_with("<") && arg.ends_with(">")) {
+            f.key = usage_key(arg[1..arg.len() - 1].clone())?
+        } else { f.key = usage_key(arg)? }
+        return f
+    }
+    for word in parts {
+        if !f.boolean { fail usage_error() }
+        if word.starts_with("--") && f.long.is_empty() && word != "--help" {
+            f.long = word.clone()
+        } else if word.starts_with("-") && word.len() == 2 && f.short.is_empty() && word != "-h" && std.text.is_ascii_alpha(word.byte(1)) {
+            f.short = word.clone()
+        } else if (word.starts_with("<") && word.ends_with(">")) || (word.starts_with("[") && word.ends_with("]")) {
+            let _ = usage_key(word[1..word.len() - 1].clone())?
+            f.boolean = false
+        } else { fail usage_error() }
+    }
+    if !f.long.is_empty() { f.key = usage_key(f.long[2..].clone())? }
+    else if !f.short.is_empty() { f.key = usage_key(f.short[1..].clone())? }
+    else { fail usage_error() }
+    f
+}
+
+priv fn usage_property(mut field: UsageField, key: str, token: str) fails { Problem } {
+    match key {
+        "help" => { let _ = usage_string(token)? }
+        "env" => {
+            let name = usage_string(token)?
+            if !variable_name(name) || name.starts_with("usage_") { fail usage_error() }
+            field.env = name
+        }
+        "default" => {
+            if field.boolean && (token == "#true" || token == "#false") {
+                field.fallback = .Some(token[1..].clone())
+            } else { field.fallback = .Some(usage_string(token)?) }
+        }
+        "required" => {
+            if token != "#true" && token != "#false" { fail usage_error() }
+            field.required = token == "#true"
+        }
+        _ => fail usage_error()
+    }
+}
+
+priv fn usage_fields(spec: str) -> Vec<UsageField> fails { Problem } {
+    let words = usage_words(spec)?
+    let fields: Vec<UsageField> = []
+    let names: Set<str> = Set.new()
+    let i: u64 = 0
+    while i < words.len() {
+        if words[i] == ";" { i += 1; continue }
+        if fields.len() >= 128 || i + 1 >= words.len() || (words[i] != "arg" && words[i] != "flag") {
+            fail usage_error()
+        }
+        let field = usage_field(words[i] == "arg", usage_string(words[i + 1])?)?
+        i += 2
+        if !names.insert(field.key.clone()) { fail usage_error() }
+        if !field.short.is_empty() && !names.insert(field.short.clone()) { fail usage_error() }
+        let props: Set<str> = Set.new()
+        while i < words.len() && words[i] != ";" && words[i] != "{" {
+            if i + 2 >= words.len() || words[i + 1] != "=" || !props.insert(words[i].clone()) { fail usage_error() }
+            usage_property(mut field, words[i], words[i + 2])?
+            i += 3
+        }
+        if i < words.len() && words[i] == "{" {
+            i += 1
+            while i < words.len() && words[i] == ";" { i += 1 }
+            if field.boolean || i == words.len() || words[i] != "choices" { fail usage_error() }
+            i += 1
+            while i < words.len() && words[i] != ";" && words[i] != "}" {
+                field.choices.push(usage_string(words[i])?)
+                i += 1
+            }
+            while i < words.len() && words[i] == ";" { i += 1 }
+            if field.choices.is_empty() || i == words.len() || words[i] != "}" { fail usage_error() }
+            i += 1
+            if i < words.len() && words[i] != ";" { fail usage_error() }
+        }
+        fields.push(field)
+    }
+    fields
+}
