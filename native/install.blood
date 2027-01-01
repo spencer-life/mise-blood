@@ -9,6 +9,7 @@ priv struct Installation {
     locked: bool = false,
     offline: bool = false,
     local: str = "",
+    aube: str = "",
 }
 
 // A release archive checksum does not verify a tree that may have changed
@@ -65,7 +66,7 @@ priv fn install_options(p: Project, cli: Cli) -> Installation needs { std.sys.En
 
 // A checksum in a project lock is a trust decision. Only use the trusted
 // layout, without redirecting an existing policy to a different mirror.
-priv fn check_download_policy(p: Project) needs { std.sys.Env } fails { Problem } {
+priv fn check_download_policy(p: Project, npm_only: bool = false) needs { std.sys.Env } fails { Problem } {
     for (key, _) in std.sys.Env.vars() {
         if key == "MISE_VERIFY_INSTALLS" { continue } // Parsed before selection in install_options.
         for override in ["MISE_OS", "MISE_ARCH", "MISE_LIBC", "MISE_PLATFORM", "MISE_LOCKED_SCOPES",
@@ -76,6 +77,7 @@ priv fn check_download_policy(p: Project) needs { std.sys.Env } fails { Problem 
         }
         for prefix in ["MISE_BACKENDS_", "MISE_NODE_", "MISE_GO_", "MISE_PYTHON_", "MISE_AQUA_", "MISE_BUN_", "MISE_DENO_",
             "MISE_GITHUB_", "MISE_PIPX_", "MISE_UV_", "MISE_LOCKFILE_", "MISE_URL_REPLACEMENTS", "MISE_ALWAYS_KEEP_", "MISE_VERIFY_"] {
+            if npm_only && unrelated_npm_policy(prefix) { continue }
             if key.starts_with(prefix) && key != "MISE_BUN_VERSION" && key != "MISE_DENO_VERSION" &&
                 key != "MISE_NODE_VERSION" && key != "MISE_GO_VERSION" && key != "MISE_PYTHON_VERSION" {
                 fail unsupported("install with $key")
@@ -87,6 +89,9 @@ priv fn check_download_policy(p: Project) needs { std.sys.Env } fails { Problem 
         for key in ["arch", "os", "libc", "platform", "locked_verify_provenance", "locked_scopes", "gpg_verify",
             "all_compile", "trust_lockfiles", "provenance_api_failures_fatal", "github_attestations", "url_replacements", "node", "go", "python", "bun", "deno", "aqua", "github", "pipx", "uv", "verify",
             "always_keep_install", "always_keep_download", "lockfile_mode", "generate_lockfiles"] {
+            if npm_only && unrelated_npm_policy(key) {
+                continue
+            }
             if settings.get(key).is_some() { fail unsupported("install with settings.$key") }
         }
     }
@@ -120,7 +125,7 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
         // Locked installs consume existing bindings. They never refresh
         // the lock, run bootstrap services or start an automatic update.
         for layer in p.files {
-            if !mbl.tools.install_layer(layer.doc, preview) {
+            if !mbl.tools.install_layer(layer.doc, preview, opts.specs) {
                 fail invalid("unsupported tool configuration for install")
             }
         }
@@ -147,6 +152,12 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
     }
     if opts.status { return 1 }
     if opts.dry { return 0 }
+    if (missing.any { v => v.release is .Some(src) && src.aube.is_some() }) &&
+        std.sys.Env.var_non_empty("MISEBLOOD_AUBE_BIN").is_none() && catalog.requests.lookup("aube").is_some() {
+        for manager in mbl.tools.install_selection(catalog, ["aube"])? {
+            opts.aube = mbl.tools.installed_aube(manager)
+        }
+    }
     let _ = install_missing(p, opts, missing)?
     0
 }
@@ -156,13 +167,24 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
 priv fn install_missing(p: Project, opts: Installation, selected: Vec<mbl.tools.Version>, project: str = "") -> Vec<str>
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
     fails { Problem, std.sys.IoError } {
-    check_download_policy(p)?
-    if opts.offline && opts.local.is_empty() { fail invalid("offline: supply a locked local release with --archive PATH") }
-    if opts.local.is_empty() && (flag_env("MISE_PREFER_OFFLINE")? ||
-        (settings_layers(p).any { layer => layer.doc.get_table("settings") is .Some(s) && (s.get_bool("prefer_offline") ?? false) })) {
+    let graphs = selected.filter { v => v.release is .Some(src) && src.aube.is_some() }
+    let npm_only = !graphs.is_empty() && graphs.len() == selected.len()
+    check_download_policy(p, npm_only)?
+    if !graphs.is_empty() { check_npm_policy(p, opts)? }
+    if !npm_only && opts.offline && opts.local.is_empty() { fail invalid("offline: supply a locked local release with --archive PATH") }
+    let prefer_offline = flag_env("MISE_PREFER_OFFLINE")? ||
+        (settings_layers(p).any { layer => layer.doc.get_table("settings") is .Some(s) && (s.get_bool("prefer_offline") ?? false) })
+    if !npm_only && opts.local.is_empty() && prefer_offline {
         fail invalid("prefer_offline: specify a locked local archive")
     }
     let missing = mbl.tools.prepare_wheels(selected)?
+    for i in 0..missing.len() {
+        let v = missing[i]
+        if v.release is .Some(source) && source.aube is .Some(pin) {
+            let release = mbl.tools.prepare_aube(v, source, pin, opts.aube, opts.offline || prefer_offline)?
+            missing[i].release = .Some(release)
+        }
+    }
     let pending: Vec<mbl.tools.Pending> = []
     // Refuse unsupported requests in the whole batch before any network IO.
     for v in missing {

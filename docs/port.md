@@ -680,6 +680,27 @@ Both installation and activation treat incomplete and pending postinstall
 markers in the cache or state directory as unfinished work, even after a
 state migration. Resolve stale markers with the installer that created them.
 
+### Locked npm applications
+
+Run `miseblood install --locked npm:prettier` in an approved project
+with a matching versioned lock and Aube sidecar. The CLI uses the selected
+installed Aube executable or an absolute path in
+`MISEBLOOD_AUBE_BIN`. Aube 2.13.0 is the tested version.
+Keep Node available for JavaScript executables.
+
+Before running Aube, miseblood checks the SHA-256 digest, the root package
+and version, and the registry packages' SHA-512 integrity entries. It uses a
+single-package workspace, the public npm registry, a private cache and a
+frozen lock. Lifecycle scripts and package-manager hooks stay disabled.
+The CLI verifies the resulting package identity and executable directory
+before publishing a slot tied to the dependency graph. Offline installs
+reuse that private cache.
+
+This path handles existing Aube version 9 graphs with one importer. It does
+not resolve new graphs, run native build scripts or read private registry
+configuration. A first install may need network access. A dry run reports
+the selected versions without invoking Aube.
+
 ### Existing Git-based Python applications
 
 A trusted declaration such as

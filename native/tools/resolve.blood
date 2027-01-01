@@ -140,6 +140,18 @@ priv fn parse_pins(path: str, dirs: Roots, doc: toml.Value) -> Map<str, Vec<Pin>
                         sidecar == "." || sidecar == ".." || sidecar.starts_with("../") {
                         fail std.sys.io(.Invalid, path)
                     }
+                    if kind == "aube" && only_fields(item, ["version", "backend", "specifiers", "aube"]) &&
+                        pin.backend == entry.key && pin.backend.starts_with("npm:") &&
+                        (sidecar.starts_with("locks/") || sidecar.starts_with(".mise/locks/") ||
+                            sidecar.starts_with("mise/locks/")) {
+                        let file = std.path.join(std.path.parent(path) ?? "", "$sidecar/aube-lock.yaml")
+                        if approved(dirs, file) {
+                            pin.release = Release {
+                                sha256: digest[7..digest.len()].clone(),
+                                aube: .Some(AubePin { graph: file, digest: digest.clone() }),
+                            }
+                        }
+                    }
                     if kind == "uv" {
                         let file = std.path.join(std.path.parent(path) ?? "", "$sidecar/uv.lock")
                         if approved(dirs, file) {
@@ -445,8 +457,9 @@ priv fn resolve_version(
     let installed = system || (installed_dir(path) && !runtime_alias(path) && complete(dirs, dir, "$version$label"))
     let linked = !system && (if installed { std.sys.Fs.lstat(path)?.kind is .Symlink } else { broken_link(path) })
     if repository && (installed || linked) { check_repository_slot(root, name, path)? }
-    if !label.is_empty() && backend.starts_with("pipx:") && (linked || (installed && !canonical(path))) {
-        fail std.sys.io(.Denied, "a Python package slot must be a real directory")
+    if !label.is_empty() && (linked || (installed && !canonical(path))) {
+        if backend.starts_with("pipx:") { fail std.sys.io(.Denied, "a Python package slot must be a real directory") }
+        if backend.starts_with("npm:") { fail std.sys.io(.Denied, "an npm package slot must be a real directory") }
     }
     let own_paths = backend == "core:go" || backend == "core:deno" || backend == "core:elixir"
     let runtime = if installed && !system && pinned.is_none() && !own_paths {

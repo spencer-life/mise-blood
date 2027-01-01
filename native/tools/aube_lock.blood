@@ -1,0 +1,80 @@
+namespace mbl.tools
+
+// Accept the frozen, single-importer format emitted by the npm backend.
+// A valid digest alone does not authorize another importer, registry,
+// local path, Git checkout or executable lifecycle hook.
+priv fn npm_component(word: str) -> bool {
+    if word.is_empty() || word.starts_with(".") || word.starts_with("-") || word.contains("..") { return false }
+    for i in 0..word.len() {
+        let b = word.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' { return false }
+    }
+    true
+}
+
+priv fn npm_id(name: str) -> bool {
+    if name.len() > 214 { return false }
+    if (try std.text.strip_prefix(name, "@")).ok() is .Some(scoped) {
+        let pair = scoped.split("/")
+        return pair.len() == 2 && npm_component(pair[0]) && npm_component(pair[1])
+    }
+    npm_component(name)
+}
+
+priv fn aube_integrity(raw: str) -> bool {
+    if !raw.starts_with("sha512-") || !raw.ends_with("==") || raw.len() != 95 { return false }
+    for i in 7..93 {
+        let b = raw.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '+' && b != '/' { return false }
+    }
+    true
+}
+
+priv fn aube_entries(doc: yaml.Doc, packages: yaml.NodeId) -> bool {
+    if !(doc.kind(packages) is .Map) || doc.pair_count(packages) == 0 { return false }
+    let cursor = doc.first_child(packages)
+    while cursor is .Some(key) {
+        let value = doc.next_child(packages, key) ?? return false
+        let spec = doc.as_str(key) ?? return false
+        let parts = std.text.rsplit_once(spec, "@") ?? return false
+        if !npm_id(parts.before) || !asset_label(parts.after) { return false }
+        let sources = doc.get(value, "resolution") ?? return false
+        if !(doc.kind(sources) is .Map) || doc.pair_count(sources) != 1 { return false }
+        let integrity = doc.get(sources, "integrity") ?? return false
+        if !aube_integrity(doc.as_str(integrity) ?? "") { return false }
+        cursor = doc.next_child(packages, value)
+    }
+    true
+}
+
+priv fn aube_project(text: str, name: str, version: str) -> bool {
+    if !npm_id(name) || !asset_label(version) { return false }
+    let opts = yaml.Options {
+        allow_duplicate_keys: false, max_depth: 40, max_nodes: 500000,
+        max_input_bytes: 8388608, max_decoded_bytes: 16777216, max_alias_expansions: 0,
+    }
+    let doc = yaml.Doc.parse(std.bytes.of_str(text), opts) ?? return false
+    let root = doc.root_id() ?? return false
+    if doc.doc_count() != 1 || doc.pair_count(root) != 5 { return false }
+    let schema = doc.get(root, "lockfileVersion") ?? return false
+    if doc.as_str(schema) != .Some("9.0") || doc.get(root, "settings").is_none() ||
+        doc.get(root, "snapshots").is_none() { return false }
+    for i in 0..doc.node_count() {
+        let id = yaml.NodeId { idx: i.to_u32() }
+        if doc.kind(id) is .Alias || doc.anchor(id).is_some() || doc.tag(id).is_some() { return false }
+    }
+    let importers = doc.get(root, "importers") ?? return false
+    let project = doc.get(importers, ".") ?? return false
+    let deps = doc.get(project, "dependencies") ?? return false
+    if doc.pair_count(importers) != 1 || doc.pair_count(project) != 1 || doc.pair_count(deps) != 1 { return false }
+    let dep = doc.get(deps, name) ?? return false
+    let spec = doc.get(dep, "specifier") ?? return false
+    let resolved = doc.get(dep, "version") ?? return false
+    let target = doc.as_str(resolved) ?? return false
+    if doc.as_str(spec) != .Some(version.clone()) || (target != version &&
+        !(target.starts_with("$version(") && target.ends_with(")"))) { return false }
+    let packages = doc.get(root, "packages") ?? return false
+    let snapshots = doc.get(root, "snapshots") ?? return false
+    doc.get(packages, "$name@$version").is_some() && doc.get(snapshots, "$name@$target").is_some() &&
+        aube_entries(doc, packages)
+}

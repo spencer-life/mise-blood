@@ -121,6 +121,14 @@ priv fn verify_record(v: Version, dirs: Roots) needs { std.sys.Fs, std.os.Libc }
         (meta.get_str("version") ?? "") != v.version || !valid_sha256(digest) {
         fail std.sys.io(.Denied, "installation metadata does not match the requested tool")
     }
+    if meta.get("aube_digest").is_some() || v.backend.starts_with("npm:") {
+        let graph = meta.get_str("aube_digest") ?? ""
+        if !v.backend.starts_with("npm:") || graph != "sha256:$digest" ||
+            (std.path.file_name(v.install_path) ?? "") != aube_slot(v.version, graph) ||
+            !valid_node_bins(v.install_path) {
+            fail std.sys.io(.Denied, "invalid npm installation or dependency identity")
+        }
+    }
     if meta.get("uv_digest").is_some() || v.backend.starts_with("pipx:") {
         if !valid_wheel_install(dirs, v, meta) { fail std.sys.io(.Denied, "invalid Python package or interpreter") }
     }
@@ -142,6 +150,9 @@ priv fn native_record(dirs: Roots, dir: str) -> Option<InstalledTool> needs { st
                 graph: "", digest: "", identity: meta.get_str("uv_digest") ?? "", python: meta.get_str("python") ?? "",
             }
             if !valid_label(pin.identity) || !backend_python(pin.python) || version.name != wheel_slot(dirs, label, pin) { continue }
+        } else if owner.backend.starts_with("npm:") {
+            let digest = meta.get_str("aube_digest") ?? ""
+            if digest != "sha256:${meta.get_str("sha256") ?? ""}" || version.name != aube_slot(label, digest) { continue }
         } else if label != version.name { continue }
         return .Some(owner)
     }

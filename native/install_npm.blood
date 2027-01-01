@@ -1,0 +1,28 @@
+namespace mbl
+
+priv fn check_npm_policy(p: Project, opts: Installation) needs { std.sys.Env } fails { Problem } {
+    if !opts.local.is_empty() { fail invalid("--archive cannot replace a dependency graph") }
+    for (key, _) in std.sys.Env.vars() {
+        if key.starts_with("MISE_NPM_") && !(key == "MISE_NPM_PACKAGE_MANAGER" &&
+            std.sys.Env.var_non_empty(key) == .Some("aube")) {
+            fail unsupported("npm installation with $key")
+        }
+    }
+    for layer in settings_layers(p) {
+        let .Some(settings) = layer.doc.get_table("settings") else { continue }
+        let .Some(npm) = settings.get("npm") else { continue }
+        let .Table(items) = npm else { fail invalid("expected npm settings") }
+        if items.len() != 1 || npm.get_str("package_manager") != .Some("aube") {
+            fail unsupported("npm installation options other than the frozen Aube manager")
+        }
+    }
+}
+
+priv fn unrelated_npm_policy(key: str) -> bool {
+    match key {
+        "MISE_GITHUB_" | "MISE_NODE_" | "MISE_PYTHON_" | "MISE_AQUA_" | "MISE_BUN_" | "MISE_GO_" |
+        "MISE_DENO_" | "MISE_UV_" | "MISE_PIPX_" | "node" | "go" | "python" | "bun" | "deno" |
+        "aqua" | "github" | "pipx" | "uv" => true
+        _ => false
+    }
+}

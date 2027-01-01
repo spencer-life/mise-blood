@@ -34,11 +34,15 @@ priv fn local_spec(item: toml.Value, locked: bool = false, preview: bool = false
 // A read-only selection may describe an existing installation whose
 // source needs another installer. Keep the original request validation,
 // lock checks, trust and installed-tree verification in resolve().
-pub fn install_layer(doc: toml.Value, preview: bool) -> bool {
+pub fn install_layer(doc: toml.Value, preview: bool, selected: Vec<str> = []) -> bool {
     if !local_config(doc, true) { return false }
     let .Some(tools) = doc.get("tools") else { return true }
     let .Table(entries) = tools else { return false }
     for entry in entries {
+        if !selected.is_empty() && !(selected.any { spec =>
+            let (name, _) = split_spec(spec)
+            name == unalias(entry.key)
+        }) { continue }
         let repo = pipx_repository(entry.key)
         if repo && !preview { return false }
         if entry.value is .Array(versions) {

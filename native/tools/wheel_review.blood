@@ -60,6 +60,10 @@ pub fn prepare_wheels(input: Vec<Version>) -> Vec<Version>
 
 priv fn publication_slot(v: Version) -> str {
     if !v.graph_pin { return v.version.clone() }
+    if v.release is .Some(source) && source.aube is .Some(pin) && valid_label(pin.digest) &&
+        v.backend.starts_with("npm:") && v.backend == v.name {
+        return aube_slot(v.version, pin.digest)
+    }
     if v.release is .Some(source) && source.wheel is .Some(pin) &&
         pin.slot != v.version && display_version(v.backend, pin.slot) == v.version {
         return pin.slot.clone()

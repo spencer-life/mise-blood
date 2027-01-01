@@ -47,6 +47,10 @@ priv fn stage_install(stage: str, index: u64, item: Pending, local: str)
     needs { std.sys.Fs, std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
     let asset = item.asset
     let target = "$stage/payload-$index"
+    if item.version.release is .Some(release) && release.aube is .Some(pin) {
+        stage_aube(stage, index, item, pin)?
+        return
+    }
     let archive = "archive-$index"
     let path = "$stage/$archive"
     let size = if item.version.release is .Some(pin) { pin.size } else { 0 }

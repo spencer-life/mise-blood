@@ -8,6 +8,7 @@ pub struct Release {
     pub sha256: str = "",
     pub reason: str = "",
     pub wheel: Option<WheelPin> = .None,
+    pub aube: Option<AubePin> = .None,
     pub size: u64 = 0,
 }
 
@@ -85,6 +86,12 @@ pub fn plan_asset(v: Version, release: Release) -> Option<Asset> {
     let version = v.version.clone()
     if !release.reason.is_empty() || !valid_sha256(release.sha256) ||
         !asset_label(version) || version == "latest" || v.linked { return .None }
+    if v.graph_pin && release.aube is .Some(pin) {
+        let name = std.text.strip_prefix(v.backend, "npm:") ?? return .None
+        if v.name != v.backend || !npm_id(name) || pin.program.is_empty() || !valid_label(pin.digest) ||
+            release.sha256 != pin.digest[7..pin.digest.len()] || !release.url.is_empty() { return .None }
+        return .Some(Asset { layout: Layout { programs: [] }, url: "", file: "aube-lock.yaml", checksum: release.sha256.clone() })
+    }
     if v.graph_pin {
         let name = std.text.strip_prefix(v.backend, "pipx:") ?? return .None
         let .Some(pin) = release.wheel else { return .None }
