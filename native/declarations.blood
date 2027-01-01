@@ -115,8 +115,9 @@ priv fn declaration_field(expr: str) -> UsageField fails { Problem } {
 // a default. Keep that marker in metadata, matching the Rust parser.
 priv fn declaration_metadata(row: TaskInfo) -> Usage fails { Problem } {
     let result = usage_metadata(row)?
-    if !has_declarations(row.run) { return result }
-    let plan = collect_declarations(row.run, row.usage, row.shell ?? "")?
+    let scripts = run_scripts(row)
+    if !has_declarations(scripts) { return result }
+    let plan = collect_declarations(scripts, row.usage, row.shell ?? "")?
     let flags: Vec<str> = []
     let args: Vec<str> = []
     let required_flag = false

@@ -45,3 +45,31 @@ Use `-C` for a definition in a parent directory.
 
 The [authoring tests](../integration/test_task_author.py) compare preview reports with the
 reference CLI and check the resulting TOML, file mode, idempotence and error paths.
+
+## Run tasks in sequence
+
+```toml
+[tasks.check]
+run = [
+  "echo Starting checks",
+  { task = "build", args = ["debug"] },
+  { tasks = ["test:unit", "test:integration"] },
+  { task = "report", env = { FORMAT = "text" } },
+  { parallel = ["echo Complete", "date"] },
+]
+```
+
+Each step waits for the preceding one. A `tasks` group runs named tasks and their dependencies,
+while `parallel` runs shell commands. Both share the run's job limit, including with `-j1`.
+A repeated call with the same name, arguments and environment in one sequence runs once.
+`--skip-deps` keeps these explicit calls. A skipped or up-to-date parent starts no steps.
+
+`tasks validate` checks static task references and cycles. `run -n --json check` also resolves
+the selected arguments, tools and directories before execution. A structured task adds an
+ordered `steps` array to its plan row. Each task step lists the IDs scheduled for that step,
+including prerequisites. Already completed calls add no IDs. Parallel shell steps give a
+command count. The report omits the scripts, arguments and environment values.
+
+The [run entry tests](../integration/test_task_entries.py) cover both forms of nesting and
+the scheduler's failure behavior. Use a `usage` field for inputs when mixing task calls and
+commands. Legacy argument declarations in the same command array are unsupported.

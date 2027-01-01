@@ -15,6 +15,7 @@ priv struct Task {
     post: Vec<str> = [],
     wait_for: Vec<str> = [],
     run: Vec<str> = [],
+    entries: Map<u64, toml.Value> = Map.new(),
     sources: Vec<str> = [],
     outputs: Vec<str> = [],
     tags: Vec<str> = [],
@@ -69,7 +70,7 @@ priv fn task_spec(name: str, raw: toml.Value, root: str, source: str, global: bo
         t.wait_for = dependency_list(raw, "wait_for")?
         t.sources = field_list(raw, "sources")?
         t.outputs = field_list(raw, "outputs")?
-        t.run = field_list(raw, "run")?
+        if raw.get("run") is .Some(value) { task_run(mut t, value)? }
         t.usage = raw.get_str("usage") ?? ""
         if raw.get_str("file") is .Some(path) {
             t.file = std.path.join(root, path)
@@ -91,7 +92,7 @@ priv fn task_spec(name: str, raw: toml.Value, root: str, source: str, global: bo
             }
         }
     } else {
-        t.run = as_list(raw, "run")?
+        task_run(mut t, raw)?
     }
     t
 }

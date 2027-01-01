@@ -36,7 +36,7 @@ priv fn command_line(text: str, shell: str, args: Vec<str>, env: Changes, cwd: s
     cmd
 }
 
-priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catalog: mbl.tools.Catalog, resolved: mbl.tools.Resolved) -> mbl.runner.Job
+priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catalog: mbl.tools.Catalog, resolved: mbl.tools.Resolved, mut nested: Nested) -> mbl.runner.Job
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, Problem } {
     if !t.blocked.is_empty() { fail unsupported(t.blocked) }
     if (t.spec.get_bool("interactive") ?? false) || (t.spec.get_bool("raw") ?? false) {
@@ -52,6 +52,11 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
         }
     }
     if t.spec.get("env") is .Some(values) { apply_env(mut env, values, p, t.root)? }
+    for key in call.overrides.keys_view() {
+        let value = call.overrides.lookup(key) ?? fail invalid("missing run.env value")
+        assign(mut env, key, value)?
+    }
+    if !t.entries.is_empty() { nested.passed = env.clone() }
     if t.spec.get("tools").is_some() {
         let scoped = catalog.clone()
         mbl.tools.load(mut scoped, t.spec, t.source, t.root)
@@ -115,6 +120,7 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
         job.commands.push(cmd)
         job.display.push(file)
     } else if has_declarations(t.run) {
+        if !t.entries.is_empty() { fail unsupported("task argument declarations mixed with nested run entries") }
         if declarations_disabled(p)? { fail invalid("task argument declarations disabled by settings.task.disable_spec_from_run_scripts") }
         let plan = collect_declarations(t.run, spec, shell)?
         for command in declared_commands(plan, call.args, env, raw_args, mut arguments)? {
@@ -124,26 +130,29 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
     } else {
         let empty: Vec<str> = []
         for i in 0..t.run.len() {
-            // Trim the source before rendering. Only leading whitespace is
-            // discarded from a rendered script, preserving any final value.
-            let source = expr_trim(t.run[i], "trim")
-            let text = task_render(source, t.root, p.cwd, env, raw_args)?
-            let args = if arguments.forward && i + 1 == t.run.len() { call.args } else { empty }
-            let script = if text.contains("#!") { expr_trim(text, "trim_start") } else { "" }
-            let cmd = if script.starts_with("#!") {
-                shebang_command(mut job, script, args, env, p, cli.dry)?
-            } else { command_line(text, shell, args, env, cwd)? }
-            job.commands.push(cmd)
-            job.display.push(t.run[i].clone())
+            if t.entries.get_view(i) is .Some(entry) {
+                let group = RunGroup { calls: entry_calls(entry, t, p, env, raw_args)? }
+                for script in field_list(entry, "parallel")? {
+                    // Each script competes for an ordinary job slot. The
+                    // parent owns their shared history and freshness checks.
+                    let part = mbl.runner.Job {
+                        name: job.name.clone(), cwd: cwd.clone(), group: true,
+                        quiet: job.quiet, silent: job.silent,
+                    }
+                    inline_command(mut part, script, empty, shell, env, p, t.root, raw_args, cli.dry)?
+                    configure_commands(mut part, arguments.env, timeout)
+                    group.scripts.push(part)
+                }
+                let before = job.commands.len()
+                job.stages.push(mbl.runner.Stage { before })
+                nested.groups.push(group)
+            } else {
+                let args = if arguments.forward && i + 1 == t.run.len() { call.args } else { empty }
+                inline_command(mut job, t.run[i], args, shell, env, p, t.root, raw_args, cli.dry)?
+            }
         }
     }
-    for cmd in mut job.commands {
-        cmd.env = .Some(arguments.env.clone())
-        cmd.cwd = cwd.clone()
-        cmd.stdout = .Inherit
-        cmd.stderr = .Inherit
-        cmd.timeout_ns = timeout
-    }
+    configure_commands(mut job, arguments.env, timeout)
     job
 }
 
@@ -221,8 +230,13 @@ priv fn prepare_tasks(p: Project, cli: Cli, b: Book, requested: Vec<Call>) -> Pr
     let jobs: Vec<mbl.runner.Job> = []
     // Prepare and validate every command before giving the scheduler any work.
     // An unsupported feature or bad edge can never trigger a partial retry.
-    for index in plan.order {
+    let inherited: Map<u64, Changes> = Map.new()
+    let i: u64 = 0
+    while i < plan.order.len() {
+        let index = plan.order[i]
+        i += 1
         let call = plan.calls[index]
+        let nested = Nested {}
         let .Some(t) = b.tasks.get_view(call.name) else { fail invalid("unknown task: ${call.name}") }
         // Skipped definitions can still introduce dependencies and ordering.
         require_trust(p, t.source)?
@@ -244,11 +258,24 @@ priv fn prepare_tasks(p: Project, cli: Cli, b: Book, requested: Vec<Call>) -> Pr
             let root = if t.global { p.cwd } else { t.root }
             if !scopes.contains(root) { scopes.insert(root.clone(), scope_for(p, root, cli)?) }
             let .Some(ctx) = scopes.get_view(root) else { fail invalid("missing project scope") }
-            task_job(t, call, p, cli, ctx.base, ctx.catalog, ctx.resolved)?
+            if call.owner is .Some(owner) {
+                let .Some(base) = inherited.get_view(owner) else { fail invalid("missing parent task environment") }
+                task_job(t, call, p, cli, base, ctx.catalog, ctx.resolved, mut nested)?
+            } else {
+                task_job(t, call, p, cli, ctx.base, ctx.catalog, ctx.resolved, mut nested)?
+            }
         }
         for dep in call.deps { job.deps.push(positions[dep]) }
-        positions[index] = jobs.len()
+        let position = jobs.len()
+        positions[index] = position
+        if call.owner is .Some(owner) {
+            jobs[positions[owner]].stages[call.stage].members.push(position)
+        }
         jobs.push(job)
+        if !nested.groups.is_empty() {
+            inherited.insert(index, nested.passed)
+            prepare_groups(b, mut plan, mut positions, mut jobs, index, nested.groups, cfg.skip_deps)?
+        }
     }
     PreparedTasks { plan, positions, jobs, cfg, budget }
 }

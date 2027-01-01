@@ -7,6 +7,9 @@ priv struct Call {
     args: Vec<str> = [],
     help: bool = false,
     deps: Vec<u64> = [],
+    overrides: Map<str, str> = Map.new(),
+    owner: Option<u64> = .None,
+    stage: u64 = 0,
 }
 
 priv struct Plan {
@@ -77,11 +80,24 @@ priv fn expand_names(b: Book, pattern: str) -> Vec<str> from {} fails { Problem 
     fail invalid("unknown task: $pattern")
 }
 
-priv fn add_call(mut plan: Plan, name: str, args: Vec<str>) -> u64 {
-    let key = if args.is_empty() { name.clone() } else { "$name\0${std.json.encode(args)}" }
+priv fn call_key(name: str, args: Vec<str>, overrides: Map<str, str>) -> str {
+    if args.is_empty() && overrides.is_empty() { return name.clone() }
+    let key = "$name\0${std.json.encode(args)}"
+    if !overrides.is_empty() {
+        let keys = overrides.keys()
+        keys.sort()
+        for k in keys {
+            if overrides.get_view(k) is .Some(v) { key.push("\0$k=$v") }
+        }
+    }
+    key
+}
+
+priv fn add_call(mut plan: Plan, name: str, args: Vec<str>, overrides: Map<str, str> = Map.new()) -> u64 {
+    let key = call_key(name, args, overrides)
     if plan.indices.get_cloned(key) is .Some(id) { return id }
     let id = plan.calls.len()
-    plan.calls.push(Call { name: name.clone(), args: args.clone() })
+    plan.calls.push(Call { name: name.clone(), args: args.clone(), overrides: overrides.clone() })
     plan.indices.insert(key, id)
     id
 }
@@ -125,7 +141,7 @@ priv fn plan_tasks(b: Book, requested: Vec<Call>, skip_deps: bool) -> Plan needs
     let plan = Plan { indices: std.SecureMap.new()? }
     for call in requested {
         for name in expand_names(b, call.name)? {
-            let id = add_call(mut plan, name, call.args)
+            let id = add_call(mut plan, name, call.args, call.overrides)
             if !plan.roots.contains(id) { plan.roots.push(id) }
         }
     }
@@ -210,6 +226,7 @@ priv fn show_dependencies(b: Book, args: Vec<str>) needs { std.sys.Stdio, std.sy
     }
     let plan = plan_tasks(b, roots, false)?
     if all {
+        validate_entries(b, mut plan)?
         for t in b.tasks.values_view() {
             if !t.blocked.is_empty() { fail unsupported(t.blocked) }
             if !t.usage.is_empty() && !(t.spec.get_bool("raw_args") ?? false) {

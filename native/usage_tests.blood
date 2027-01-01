@@ -91,7 +91,7 @@ test "usage arguments are placed in the child environment without evaluating the
 test "usage schema keeps original names, optional placeholders and nested choices" {
     let t = task_spec("deploy", parsed("alias = ['d']\ndescription = \"Deploy\\nMore\"", "config")?, "/", "/mise.toml", false)?
     t.usage = "arg \"<MY_NAME>\" default=\"\" help=\"Name\\nDetails\"; flag \"--dry-run -n\"; flag \"-o --out [PATH]\" required=#true { choices \"a\" \"b\" }"
-    let schema = usage_metadata(info(t, "/"))?
+    let schema = usage_metadata(info(t, "/")?)?
     assert schema.about == .Some("Deploy") && schema.about_long == .Some("Deploy\nMore")
     assert schema.cmd.aliases == ["d"]
     assert schema.cmd.usage == "[-n --dry-run] <-o --out [PATH]> [MY_NAME]"
@@ -110,9 +110,9 @@ test "usage schema keeps original names, optional placeholders and nested choice
 test "usage metadata refuses unknown declarations and summarizes long groups" {
     let t = task_spec("example", parsed("run = 'echo hi'", "config")?, "/", "/mise.toml", false)?
     t.usage = "flag \"-a\"; flag \"-b\"; flag \"-c\"; arg \"[a1]\"; arg \"<b1>\"; arg \"[c1]\""
-    let schema = usage_metadata(info(t, "/"))?
+    let schema = usage_metadata(info(t, "/")?)?
     assert schema.cmd.usage == "[FLAGS] <ARGS>…"
     assert schema.cmd.args.len() == 3 && schema.cmd.flags.len() == 3
     t.usage = "arg \"[x]\"; cmd \"unknown\""
-    assert (try detail_json(info(t, "/"))).is_err()
+    assert (try detail_json(info(t, "/")?)).is_err()
 }

@@ -41,7 +41,7 @@ priv struct TaskInfo {
     tools: Map<str, str>,
     usage: str,
     timeout: Option<str>,
-    run: Vec<str>,
+    run: Vec<std.json.Value>,
     args: Vec<str> = [],
     file: Option<str>,
     history: Option<RunSummary> = .None,
@@ -52,7 +52,7 @@ priv fn root_tokens(s: str, root: str, cwd: str) -> str {
         .replace("{{cwd}}", cwd).replace("{{ cwd }}", cwd)
 }
 
-priv fn info(t: Task, cwd: str) -> TaskInfo {
+priv fn info(t: Task, cwd: str) -> TaskInfo fails { Problem } {
     let doc = t.spec
     let entries: Vec<str> = []
     if doc.get_table("env") is .Some(env) {
@@ -84,7 +84,7 @@ priv fn info(t: Task, cwd: str) -> TaskInfo {
         mise_env: doc.get_str("mise_env"), lock: doc.get_str("lock"),
         quiet: doc.get_bool("quiet") ?? false, silent: doc.get_bool("silent") ?? false,
         tools: requested, usage: t.usage.clone(), timeout: doc.get_str("timeout"),
-        run: t.run.clone(), file: if t.file.is_empty() { .None } else { .Some(t.file.clone()) },
+        run: run_json(t)?, file: if t.file.is_empty() { .None } else { .Some(t.file.clone()) },
     }
 }
 
@@ -196,7 +196,7 @@ priv fn print_info(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, s
     let .Some(t) = b.tasks.get_view(canonical_name(b, name)) else { fail invalid("unknown task: $name") }
     if args.contains("--json") || args.contains("-J") {
         let root = history_root(p)
-        let item = info(t, p.cwd)
+        let item = info(t, p.cwd)?
         // A file reference is stored as written in the metadata. Check its
         // resolved target before reading any additional usage declarations.
         if !t.file.is_empty() && t.file != t.source {
@@ -210,7 +210,7 @@ priv fn print_info(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, s
         if !item.usage.is_empty() && !t.blocked.is_empty() { fail unsupported(t.blocked) }
         if t.spec.get("env") is .Some(raw) { item.env = detail_env(raw)? }
         item.history = history_index(root, [t.name.clone()], "").get_cloned(t.name)
-        if has_declarations(item.run) && declarations_disabled(p)? {
+        if has_declarations(run_scripts(item)) && declarations_disabled(p)? {
             output(detail_with_usage(item, usage_metadata(item)?)?)?
         } else { output(detail_json(item)?)? }
         output("\n")?
@@ -273,7 +273,7 @@ priv fn list_tasks(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, s
     } else { std.BTreeMap.new() }
     for name in names {
         let .Some(t) = b.tasks.get_view(name) else { continue }
-        let item = info(t, cwd)
+        let item = info(t, cwd)?
         item.history = records.get_cloned(t.name)
         rows.push(item)
     }

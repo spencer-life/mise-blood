@@ -1,0 +1,81 @@
+namespace mbl
+
+// Structured entries are scheduler instructions. Keep them out of the shell
+// command vector even when the supplied task name contains shell syntax.
+priv fn run_entry(mut t: Task, item: toml.Value) fails { Problem } {
+    if item is .Str(script) {
+        t.run.push(script.clone())
+        return
+    }
+    let .Table(fields) = item else { fail invalid("invalid run entry in ${t.name}") }
+    let normalized: Vec<toml.Entry> = []
+    let label = ""
+    for field in fields {
+        match field.key {
+            "task" => {
+                let .Str(name) = field.value else { fail invalid("expected a task name in ${t.name}") }
+                if name.trim().is_empty() { fail invalid("empty task name in ${t.name}") }
+                label = "task: $name"
+            }
+            "args" | "tasks" | "parallel" => {
+                if !(field.value is .Array(_)) { fail invalid("expected a list for run.${field.key}") }
+                let values = as_list(field.value, field.key)?
+                if field.key == "args" {
+                    if values.is_empty() { continue }
+                } else {
+                    if fields.len() != 1 { fail invalid("unexpected fields in run.${field.key}") }
+                    label = "${field.key}: ${std.text.join(values, ", ")}"
+                }
+            }
+            "env" => {
+                let .Table(pairs) = field.value else { fail invalid("expected a run.env table") }
+                if pairs.is_empty() { continue }
+                for e in pairs {
+                    if !variable_name(e.key) || !(e.value is .Str(_)) { fail invalid("invalid run.env entry") }
+                }
+            }
+            _ => fail invalid("unknown run entry field ${field.key}")
+        }
+        normalized.push(field.clone())
+    }
+    if label.is_empty() { fail invalid("missing task in run entry of ${t.name}") }
+    t.entries.insert(t.run.len(), .Table(normalized))
+    t.run.push(label)
+}
+
+priv fn task_run(mut t: Task, value: toml.Value) fails { Problem } {
+    if value is .Array(items) {
+        for item in items { run_entry(mut t, item)? }
+    } else { run_entry(mut t, value)? }
+}
+
+priv fn run_json(t: Task) -> Vec<std.json.Value> fails { Problem } {
+    let values: Vec<std.json.Value> = []
+    for i in 0..t.run.len() {
+        if t.entries.get_view(i) is .Some(entry) {
+            let value = std.json.Value.parse(toml.encode_json(entry, false)) ?? fail invalid("invalid run entry")
+            values.push(value)
+        } else { values.push(.Str(t.run[i].clone())) }
+    }
+    values
+}
+
+priv fn run_scripts(row: TaskInfo) -> Vec<str> {
+    let scripts: Vec<str> = []
+    for item in row.run {
+        if item is .Str(script) { scripts.push(script.clone()) }
+    }
+    scripts
+}
+
+test "structured run entries retain their positions and preserve argv in JSON" {
+    let spec = parsed("run=['start',{task='test',args=['a b'],env={}},'end']", "test")?
+    let t = task_spec("check", spec, "/", "/mise.toml", false)?
+    assert t.run == ["start", "task: test", "end"]
+    assert t.entries.contains(1) && t.entries.len() == 1
+    assert run_json(t)?.len() == 3
+    for item in ["{task='x',args='invalid'}", "{tasks='x'}", "{env={}}", "{task='x',extra=1}", "{task='x',env={Y=1}}"] {
+        let raw = parsed("run=[$item]", "test")?
+        assert (try task_spec("check", raw, "/", "/mise.toml", false)).is_err()
+    }
+}
