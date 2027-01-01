@@ -9,6 +9,47 @@ from scripts.mise_project import environment
 
 
 class MiseProjectTests(unittest.TestCase):
+    def test_rejects_linked_state_without_overwriting_the_target(self):
+        for part in (".repo-state", ".repo-state/mise", ".repo-state/mise/config"):
+            with self.subTest(part=part), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                other = root / "other"
+                other.mkdir()
+                link = root / part
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(other, target_is_directory=True)
+                with self.assertRaises(OSError):
+                    environment(root, {})
+                self.assertEqual(list(other.iterdir()), [])
+
+        for mode in ("link", "hardlink"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                target = root / "preserve"
+                target.write_text("original")
+                config = root / ".repo-state/mise/config/config.toml"
+                config.parent.mkdir(parents=True)
+                if mode == "link":
+                    config.symlink_to(target)
+                else:
+                    config.hardlink_to(target)
+                with self.assertRaises(ValueError):
+                    environment(root, {})
+                self.assertEqual(target.read_text(), "original")
+
+    def test_generated_config_is_replaced_atomically_and_privately(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = Path(environment(root, {})["MISE_GLOBAL_CONFIG_FILE"])
+            with config.open() as first:
+                initial = first.read()
+                environment(root, {"MISE_CONFIG_DIR": str(root / "custom")})
+                first.seek(0)
+                self.assertEqual(first.read(), initial)
+            self.assertNotEqual(config.read_text(), initial)
+            self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(list(config.parent.iterdir()), [config])
+
     def test_isolates_tools_and_tasks_without_mutating_inherited_config(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

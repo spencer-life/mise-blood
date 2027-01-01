@@ -5,16 +5,57 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import shutil
+import stat
 import subprocess
 import sys
+from contextlib import ExitStack
 from pathlib import Path
+
+
+def _project_config(root: Path, text: str) -> None:
+    """Publish a complete config without following checkout-local links."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as handles:
+        directory = os.open(root, flags)
+        handles.callback(os.close, directory)
+        for name in (".repo-state", "mise", "config"):
+            try:
+                os.mkdir(name, 0o700, dir_fd=directory)
+            except FileExistsError:
+                pass
+            directory = os.open(name, flags, dir_fd=directory)
+            handles.callback(os.close, directory)
+
+        filename = "config.toml"
+        try:
+            info = os.stat(filename, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError("expected a regular config file without extra links")
+
+        pending = f".config-{secrets.token_hex(12)}.tmp"
+        fd = os.open(
+            pending,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=directory,
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as file:
+                file.write(text)
+            os.replace(pending, filename, src_dir_fd=directory, dst_dir_fd=directory)
+        except BaseException:
+            os.unlink(pending, dir_fd=directory)
+            raise
 
 
 def environment(root: Path, inherited: dict[str, str]) -> dict[str, str]:
     state = root / ".repo-state/mise"
     config = state / "config"
-    config.mkdir(parents=True, exist_ok=True)
     original = Path(
         inherited.get(
             "MISE_CONFIG_DIR",
@@ -25,10 +66,11 @@ def environment(root: Path, inherited: dict[str, str]) -> dict[str, str]:
         )
     )
     temporary = config / "config.toml"
-    temporary.write_text(
+    _project_config(
+        root,
         "[task_config]\nincludes = []\n[settings]\ntask.disable_paths = ["
         + json.dumps(str(original / "tasks"))
-        + "]\n"
+        + "]\n",
     )
     env = dict(inherited)
     for name in (
