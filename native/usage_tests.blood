@@ -87,3 +87,32 @@ test "usage arguments are placed in the child environment without evaluating the
         assert raw.forward && raw.env.contains("usage_stale=x") && raw.env.contains("usage_who=old")
     }
 }
+
+test "usage schema keeps original names, optional placeholders and nested choices" {
+    let t = task_spec("deploy", parsed("alias = ['d']\ndescription = \"Deploy\\nMore\"", "config")?, "/", "/mise.toml", false)?
+    t.usage = "arg \"<MY_NAME>\" default=\"\" help=\"Name\\nDetails\"; flag \"--dry-run -n\"; flag \"-o --out [PATH]\" required=#true { choices \"a\" \"b\" }"
+    let schema = usage_metadata(info(t, "/"))?
+    assert schema.about == .Some("Deploy") && schema.about_long == .Some("Deploy\nMore")
+    assert schema.cmd.aliases == ["d"]
+    assert schema.cmd.usage == "[-n --dry-run] <-o --out [PATH]> [MY_NAME]"
+    let arg = schema.cmd.args[0]
+    assert !arg.required && arg.default == [""] && arg.name == "MY_NAME"
+    assert arg.help_first_line == .Some("Name") && arg.help == .Some("Name\nDetails")
+    let flag = schema.cmd.flags[1]
+    assert flag.name == "out" && flag.short == ["o"] && flag.long == ["out"]
+    assert flag.required == .Some(true)
+    let .Some(value) = flag.arg else { fail invalid("missing value schema") }
+    assert value.name == "PATH" && !value.required
+    let .Some(choices) = value.choices else { fail invalid("missing choices") }
+    assert choices.choices == ["a", "b"]
+}
+
+test "usage metadata refuses unknown declarations and summarizes long groups" {
+    let t = task_spec("example", parsed("run = 'echo hi'", "config")?, "/", "/mise.toml", false)?
+    t.usage = "flag \"-a\"; flag \"-b\"; flag \"-c\"; arg \"[a1]\"; arg \"<b1>\"; arg \"[c1]\""
+    let schema = usage_metadata(info(t, "/"))?
+    assert schema.cmd.usage == "[FLAGS] <ARGS>…"
+    assert schema.cmd.args.len() == 3 && schema.cmd.flags.len() == 3
+    t.usage = "arg \"[x]\"; cmd \"unknown\""
+    assert (try detail_json(info(t, "/"))).is_err()
+}

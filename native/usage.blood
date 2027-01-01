@@ -3,7 +3,11 @@ namespace mbl
 // The subset is deliberately declarative. Every token must be consumed by a
 // supported production. No command substitution, mounts or source loading.
 priv struct UsageField {
+    // The original spelling is needed for metadata. Only key is normalized.
+    name: str = "",
     key: str = "",
+    placeholder: str = "",
+    help: Option<str> = .None,
     short: str = "",
     long: str = "",
     positional: bool = false,
@@ -87,8 +91,9 @@ priv fn usage_field(positional: bool, descriptor: str) -> UsageField fails { Pro
         let arg = parts[0]
         f.required = !arg.starts_with("[")
         if (arg.starts_with("[") && arg.ends_with("]")) || (arg.starts_with("<") && arg.ends_with(">")) {
-            f.key = usage_key(arg[1..arg.len() - 1].clone())?
-        } else { f.key = usage_key(arg)? }
+            f.name = arg[1..arg.len() - 1].clone()
+        } else { f.name = arg.clone() }
+        f.key = usage_key(f.name)?
         return f
     }
     for word in parts {
@@ -99,18 +104,20 @@ priv fn usage_field(positional: bool, descriptor: str) -> UsageField fails { Pro
             f.short = word.clone()
         } else if (word.starts_with("<") && word.ends_with(">")) || (word.starts_with("[") && word.ends_with("]")) {
             let _ = usage_key(word[1..word.len() - 1].clone())?
+            f.placeholder = word.clone()
             f.boolean = false
         } else { fail usage_error() }
     }
-    if !f.long.is_empty() { f.key = usage_key(f.long[2..].clone())? }
-    else if !f.short.is_empty() { f.key = usage_key(f.short[1..].clone())? }
+    if !f.long.is_empty() { f.name = f.long[2..].clone() }
+    else if !f.short.is_empty() { f.name = f.short[1..].clone() }
     else { fail usage_error() }
+    f.key = usage_key(f.name)?
     f
 }
 
 priv fn usage_property(mut field: UsageField, key: str, token: str) fails { Problem } {
     match key {
-        "help" => { let _ = usage_string(token)? }
+        "help" => field.help = .Some(usage_string(token)?)
         "env" => {
             let name = usage_string(token)?
             if !variable_name(name) || name.starts_with("usage_") { fail usage_error() }

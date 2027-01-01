@@ -78,9 +78,10 @@ class UsageCompatibility(unittest.TestCase):
         self.task.write_text("#!/usr/bin/python3\n" + header + usage + SHOW)
         self.task.chmod(0o755)
 
-    def invoke(self, binary, *args):
+    def invoke(self, binary, *args, info=False):
+        command = ["tasks", "info", *args, "--json"] if info else ["run", "-q", *args]
         return subprocess.run(
-            [binary, "run", "-q", *args],
+            [binary, *command],
             cwd=self.project,
             env=self.env,
             stdin=subprocess.DEVNULL,
@@ -101,6 +102,81 @@ class UsageCompatibility(unittest.TestCase):
             results.append(proc.stdout)
         self.assertEqual(*results, msg=str(args))
         return [json.loads(line) for line in results[1].splitlines()]
+
+    def compare_info(self, name):
+        documents = []
+        for binary in (self.rust, self.blood):
+            proc = self.invoke(binary, name, info=True)
+            self.assertEqual(proc.returncode, 0, (name, binary, proc.stderr))
+            documents.append(json.loads(proc.stdout))
+        # Compare every key, including task metadata outside the usage schema.
+        self.assertEqual(*documents, msg=name)
+        return documents[1]
+
+    def test_info_json_for_annotated_tasks_aliases_and_file_references(self):
+        self.install(
+            extra="""description="Deploy\\nMore detail."
+alias=["publish"]
+depends=[["prepare", "two words", "--flag"], "build"]
+depends_post=["cleanup done"]
+wait_for=["ready"]
+env={MODE="ci", ENABLED=true, INHERITED=false, COUNT=3}
+[tasks.wrap]
+file="mise-tasks/file"
+description="Wrapper"
+""",
+            header='#MISE description="File task"\n#MISE alias=["f"]\n',
+        )
+        for name in ("inline", "publish", "file", "f", "wrap"):
+            with self.subTest(name=name):
+                schema = self.compare_info(name)["usage_spec"]
+                self.assertEqual(
+                    schema["cmd"]["usage"],
+                    "[-v --verbose] [-o --output-file <path>] <target> [profile]",
+                )
+        self.assertEqual(self.compare_info("wrap")["file"], "mise-tasks/file")
+
+    def test_info_json_nested_choices_defaults_help_and_summaries(self):
+        self.env["COLOR"] = "sensitive fixture value"
+        specs = (
+            'arg "<NAME>" default="" help="First\\nSecond"; flag "--dry-run -n"',
+            'arg "[color]" env="COLOR" { choices "red" "blue" }; flag "-q" help=""',
+            'flag "-o --out [path]" required=#true { choices "a" "b" }',
+            'flag "--debug" default=#false; flag "-p <PORT>" default="8080"',
+            'arg "[first]"; flag "-a"; arg "[second]"; flag "-b"; '
+            'arg "<third>"; flag "--color <fmt>" required=#true',
+            'arg "[one]"; arg "[two]"; arg "[three]"; flag "-V"',
+        )
+        for spec in specs:
+            self.install(spec, extra="raw_args=true", header="#MISE raw_args=true\n")
+            for name in ("inline", "file"):
+                with self.subTest(name=name, spec=spec):
+                    document = self.compare_info(name)
+                    self.assertNotIn(self.env["COLOR"], json.dumps(document))
+
+    def test_info_refuses_unsupported_usage_and_untrusted_file_targets(self):
+        for spec in (
+            'arg "<files>" var=#true',
+            'flag "--verbose" count=#true',
+            'arg "<item>"; mount "dynamic"',
+            'include "untrusted"',
+        ):
+            self.install(spec)
+            for name in ("inline", "file"):
+                result = self.invoke(self.blood, name, info=True)
+                self.assertNotEqual(result.returncode, 0, spec)
+                self.assertEqual(result.stdout, "")
+                self.assertTrue(result.stderr.strip())
+        outside = self.project.parent / "outside"
+        outside.write_text('#!/bin/sh\n#USAGE arg "<private>"\ntouch ran\n')
+        outside.chmod(0o755)
+        (self.project / "ref").symlink_to(outside)
+        self.config.write_text('[tasks.ref]\nfile="ref"\n')
+        result = self.invoke(self.blood, "ref", info=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertNotIn("private", result.stderr)
+        self.assertFalse((self.project / "ran").exists())
 
     def test_usage_values_and_original_argv_are_separate(self):
         self.install(extra='env={usage_hidden="task"}')

@@ -90,16 +90,14 @@ priv fn info(t: Task, cwd: str) -> TaskInfo {
     }
 }
 
-// A plain task has a usage command with its own name, aliases and help.
-// The full usage language needs upstream parsing, so never advertise an
-// empty argument schema for a task that actually declares one.
+// Typed fields preserve the distinction between absent and empty metadata.
 @derive(std.Json)
 priv struct UsageCommand {
     full_cmd: Vec<str> = [],
     usage: str = "",
     subcommands: Map<str, str> = Map.new(),
-    args: Vec<str> = [],
-    flags: Vec<str> = [],
+    args: Vec<UsageArgument> = [],
+    flags: Vec<UsageOption> = [],
     mounts: Vec<str> = [],
     unknown_flags: Option<bool> = .None,
     hide: bool = false,
@@ -108,6 +106,8 @@ priv struct UsageCommand {
     name: str,
     aliases: Vec<str>,
     hidden_aliases: Vec<str> = [],
+    @std.Json(omit_empty)
+    before_help_long: Option<str> = .None,
     examples: Vec<str> = [],
     headings: Vec<str> = [],
 }
@@ -123,30 +123,66 @@ priv struct UsageConfig {
 priv struct Usage {
     name: str,
     bin: str,
-    cmd: Map<str, std.json.Value>,
+    cmd: UsageCommand,
     config: UsageConfig = UsageConfig {},
     usage: str = "",
     complete: Map<str, str> = Map.new(),
+    @std.Json(omit_empty)
+    about: Option<str> = .None,
+    @std.Json(omit_empty)
+    about_long: Option<str> = .None,
     unknown_flags: Option<bool> = .None,
 }
 
+// The JSON schema uses strings for bare dependencies and arrays for calls
+// with arguments. The help line flattens each call without shell quoting.
+priv fn detail_dependencies(mut detail: Map<str, std.json.Value>, key: str, deps: Vec<str>) -> Vec<str> fails { Problem } {
+    let labels: Vec<str> = []
+    if deps.is_empty() { return labels }
+    let values: Vec<std.json.Value> = []
+    for dep in deps {
+        let words = split_words(dep)?
+        if words.is_empty() { fail invalid("empty task dependency") }
+        labels.push(std.text.join(words, " "))
+        if words.len() == 1 { values.push(.Str(words[0].clone())) }
+        else { values.push(std.json.Value.parse(std.json.encode(words)) ?? fail invalid("invalid dependency")) }
+    }
+    detail.insert(key.clone(), std.json.Value.parse(std.json.encode(values)) ?? fail invalid("invalid dependencies"))
+    labels
+}
+
+// Describe the configuration without opening dotenv files or resolving values.
+priv fn detail_env(raw: toml.Value) -> Vec<str> fails { Problem } {
+    let .Table(entries) = raw else { fail unsupported("task environment metadata") }
+    let values: Vec<str> = []
+    for entry in entries {
+        if entry.key == "_" {
+            let .Table(directives) = entry.value else { fail unsupported("task environment directives") }
+            for d in directives {
+                if d.key != "file" && d.key != "path" { fail unsupported("task environment directive") }
+                for v in as_list(d.value, d.key)? { values.push("_.${d.key} = \"$v\"") }
+            }
+        } else if entry.value is .Bool(false) { values.push("unset ${entry.key}") }
+        else if entry.value is .Str(_) || entry.value is .Bool(_) || entry.value is .Int(_) {
+            values.push("${entry.key}=${scalar(entry.value)?}")
+        } else { fail unsupported("task environment metadata") }
+    }
+    values
+}
+
 priv fn detail_json(row: TaskInfo) -> str fails { Problem } {
-    if !row.usage.is_empty() { fail unsupported("task usage specification") }
     for line in row.run {
         if line.contains("arg(") || line.contains("option(") || line.contains("flag(") {
             fail unsupported("task argument template")
         }
     }
-    let command = UsageCommand {
-        name: row.name.clone(), help: row.description.clone(), aliases: row.aliases.clone(),
-    }
-    let cmd: Map<str, std.json.Value> = std.json.decode(std.json.encode(command)) ?? fail invalid("invalid usage command")
-    if !row.depends.is_empty() {
-        cmd.insert("before_help_long", .Str("- Depends: ${std.text.join(row.depends, ", ")}"))
-    }
-    let usage = Usage { name: row.name.clone(), bin: row.name.clone(), cmd }
+    let usage = usage_metadata(row)?
     let detail: Map<str, std.json.Value> = std.json.decode(std.json.encode(row)) ?? fail invalid("invalid task metadata")
     for key in ["usage", "args", "global", "timeout"] { let _ = detail.shift_remove(key) }
+    let before = detail_dependencies(mut detail, "depends", row.depends)?
+    let _ = detail_dependencies(mut detail, "depends_post", row.depends_post)?
+    let _ = detail_dependencies(mut detail, "wait_for", row.wait_for)?
+    if !before.is_empty() { usage.cmd.before_help_long = .Some("- Depends: ${std.text.join(before, ", ")}") }
     let spec = std.json.Value.parse(std.json.encode(usage)) ?? fail invalid("invalid task schema")
     detail.insert("usage_spec", spec)
     std.json.encode_pretty(detail)
@@ -164,6 +200,18 @@ priv fn print_info(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, s
     if args.contains("--json") {
         let root = history_root(p)
         let item = info(t, p.cwd)
+        // A file reference is stored as written in the metadata. Check its
+        // resolved target before reading any additional usage declarations.
+        if !t.file.is_empty() && t.file != t.source {
+            if !item.usage.is_empty() { fail unsupported("combined file and inline usage specifications") }
+            require_trust(p, t.source)?
+            if !t.template_source.is_empty() { require_trust(p, t.template_source)? }
+            require_trust(p, t.file)?
+            item.usage = file_usage(t.file)?
+            item.file = t.spec.get_str("file")
+        }
+        if !item.usage.is_empty() && !t.blocked.is_empty() { fail unsupported(t.blocked) }
+        if t.spec.get("env") is .Some(raw) { item.env = detail_env(raw)? }
         item.history = prior(root, history_dir(root), t.name)
         output(detail_json(item)?)?
         output("\n")?
