@@ -249,6 +249,20 @@ and verification requirements.
 For operations outside the [supported set](docs/port.md), use upstream mise
 directly. Blood never retries failed work through Rust.
 
+## Check compatibility before switching
+
+Run the [offline comparison](bench/README.md#check-command-coverage) from a
+checkout to see which commands and options are advertised and which workflows
+passed on your two binaries.
+
+```sh
+python3 bench/parity.py --before "$(command -v mise)" --after build/miseblood
+```
+
+Use `--json` to inspect missing names. Passing all checked workflows does not
+establish full compatibility. Keep an existing tool store and shell setup
+intact while you test the commands you rely on.
+
 ## Reproduce the comparison
 
 The [benchmark suite](bench/README.md) measures startup, version selection,

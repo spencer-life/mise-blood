@@ -33,6 +33,26 @@ either store in execution fixtures.
 same-project and cross-project sessions. The [optional bbench cross-check](bbench.md)
 uses a separate direct-execution timer on eight byte-identical workloads.
 
+## Check command coverage
+
+Run `python3 bench/parity.py --before /path/to/mise --after build/miseblood`.
+Use `--mode discovery` for advertised names alone, or `--mode full` after
+project setup to include this repository's real formatting check. The default
+runs the offline synthetic checks, including a local archive install. Add
+`--json` for executable digests, missing names and failed case identifiers.
+
+The discovery report reads the reference CLI's `usage` export, skips hidden
+command trees, includes built-in help and checks alias targets. It compares
+public top-level names with `capabilities --json` and asks the candidate's
+completion engine for subcommands and command-specific long options. A
+missing completion can still work at runtime. An advertised name can have
+unimplemented flags or effects.
+
+The behavior report exercises each client separately with the same independent
+checks for output, status and file changes as the timing suite. It excludes the
+direct Python control. A failed behavior check sets a nonzero exit status.
+Missing names remain visible even when every tested behavior passes.
+
 ## First use and reused projects
 
 Every sample launches a new process. Each workload gets a separate project, cache, state directory and home on each side. In particular, running a task cannot populate the history shown by the separate task listing or info benchmarks. Ordinary cases reuse the same project and CLI directories on each side after preflight and warmup.
