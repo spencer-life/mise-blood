@@ -38,6 +38,7 @@ priv fn command_name(word: str) -> str {
         "list" => "ls"
         "list-all" | "list-remote" => "ls-remote"
         "ln" => "link"
+        "p" | "plugin" | "plugin-list" => "plugins"
         "r" => "run"
         "sh" => "shell"
         "task" | "t" => "tasks"
@@ -93,6 +94,8 @@ priv fn capabilities(command: str = "") -> Capabilities {
             example("where TOOL"),
             example("current TOOL"),
             example("registry --json"),
+            example("plugins ls"),
+            example("plugins ls-remote --urls"),
             example("search QUERY"),
             example("backends"),
             example("latest --installed TOOL"),

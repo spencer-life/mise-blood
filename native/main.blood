@@ -137,6 +137,7 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
         return 0
     }
     match cli.verb {
+        "plugins" | "p" | "plugin" | "plugin-list" => return plugins(p, cli)?
         "reshim" => return reshim(p, cli)?
         "outdated" | "upgrade" | "up" => return update_report(p, cli)?
         "latest" | "ls-remote" | "list-remote" | "list-all" => return release_query(p, cli)?

@@ -8,6 +8,7 @@ Usage: miseblood [OPTIONS] COMMAND [ARGUMENTS]
 Tools
   search, registry, backends      Find tools and supported backend names
   latest, ls-remote               Find available versions
+  plugins                         Inspect tool plugins and registry sources
   install, link                   Install releases or link an existing tool
   reshim                          Create missing launchers for active tools
   use, unuse                      Update project or user tool selections
@@ -80,6 +81,14 @@ Use tasks NAME -J for JSON details or tasks run for the task runner.
   tasks validate                 Check declarations and cycles
   tasks history --summary [--json] [--source native|upstream]
                                  Show run counts and durations
+"""
+        "plugins" | "p" | "plugin" | "plugin-list" => """
+plugins [ls] [--core [--user] | --all]
+Show installed plugins or the built-in tools. --all includes registry names.
+
+  plugins ls-remote [--urls] [--only-names]
+      List the asdf and vfox entries in the bundled registry.
+      An asterisk marks installed plugins unless --only-names is set.
 """
         "install" | "i" => """
 install [OPTIONS] [TOOL@VERSION ...]

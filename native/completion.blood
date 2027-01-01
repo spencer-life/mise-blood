@@ -6,7 +6,7 @@ priv const COMPLETE_COMMANDS: str = """
 activate backends backend backend-list b bin-paths capabilities completion completions config cfg toml
 current deactivate dirs doctor dr env e exec x fmt help hook-env install i latest link ln
 list ls list-all list-remote ls-remote outdated registry reshim run r search set ev env-vars settings shell sh status tasks task t
-tool trust untrust uninstall upgrade up unuse unset use vars version v where which
+tool trust untrust uninstall upgrade up unuse unset use vars version v where which plugins p plugin plugin-list
 """
 
 priv const COMPLETE_GLOBALS: str = """
@@ -39,6 +39,10 @@ priv fn completion_flags(verb: str, sub: str) -> str {
         "settings" if sub == "get" || sub == "set" || sub == "unset" => "--local -l"
         "settings" => "--local -l --json -J"
         "vars" => "--json --json-extended"
+        "plugins" | "plugin" | "plugin-list" | "p" => match sub {
+            "ls-remote" | "list-remote" | "list-all" => "--only-names -u --urls"
+            _ => "-c --core --user -a --all"
+        }
         "trust" => "--show --json --untrust"
         "activate" => "--shims"
         "reshim" | "uninstall" => "--dry-run -n"
@@ -72,6 +76,7 @@ priv fn completion_words(verb: str) -> str {
     match verb {
         "help" | "capabilities" => COMPLETE_COMMANDS
         "tasks" => "ls list info deps history validate run"
+        "plugins" | "plugin" | "plugin-list" | "p" => "ls list ls-remote list-remote list-all"
         "config" => "ls list get set unset"
         "settings" => "ls list get set unset"
         "vars" | "backends" | "backend" | "backend-list" | "b" => "ls list"

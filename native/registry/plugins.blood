@@ -1,0 +1,41 @@
+namespace mbl.registry
+
+// Keep aliases and alternative backends in the same order as the release's
+// registry. A plugin in this list need not be the preferred tool backend.
+pub fn plugin_sources(opts: Options) -> Map<str, Vec<str>> {
+    let found: Map<str, Vec<str>> = Map.new()
+    for row in ROWS.lines() {
+        if row.is_empty() { continue }
+        let tool = decode(row)
+        filter_backends(mut tool, "", opts)
+        for backend in tool.backends {
+            if backend.starts_with("asdf:") || backend.starts_with("vfox:") {
+                found.push_entry(tool.short.clone(), backend.clone())
+            }
+        }
+    }
+    found
+}
+
+pub fn core_tools() -> Vec<str> {
+    let names: Vec<str> = []
+    for row in ROWS.lines() {
+        if !row.contains("core:") { continue }
+        let tool = decode(row)
+        if tool.short == tool.canonical && tool.backends.contains("core:${tool.short}") {
+            names.push(tool.short.clone())
+        }
+    }
+    names
+}
+
+test "plugin shorthands include aliases, alternatives and explicit backend overrides" {
+    let opts = Options {}
+    let available = plugin_sources(opts)
+    assert available.len() == 118
+    assert available.lookup("op") == available.lookup("1password")
+    assert available.lookup("awsebcli") == .Some(["asdf:mise-plugins/mise-pyapp"])
+    assert core_tools().len() == 13
+    opts.overrides.insert("MISE_BACKENDS_NODE", "asdf:example/runtime")
+    assert plugin_sources(opts).lookup("node") == .Some(["asdf:example/runtime"])
+}
