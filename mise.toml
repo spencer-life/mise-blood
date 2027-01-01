@@ -25,19 +25,22 @@ run = "python scripts/project_init.py"
 
 [tasks.format]
 description = "Format Python and TOML"
-run = ["ruff format scripts tests", "taplo fmt mise.toml ruff.toml .rumdl.toml"]
+run = [
+  "ruff format scripts tests bench integration",
+  "taplo fmt mise.toml ruff.toml .rumdl.toml",
+]
 
 [tasks."format:check"]
 description = "Check Python and TOML formatting"
 run = [
-  "ruff format --check scripts tests",
+  "ruff format --check scripts tests bench integration",
   "taplo fmt --check mise.toml ruff.toml .rumdl.toml",
 ]
 
 [tasks.lint]
 description = "Lint Python, Markdown, and repository configuration"
 run = [
-  "ruff check scripts tests",
+  "ruff check scripts tests bench integration",
   "rumdl check .",
   "python scripts/check.py",
   "mise tasks validate",
@@ -48,8 +51,25 @@ description = "Test initialization behavior without network or credentials"
 run = "python -m unittest discover -s tests -v"
 
 [tasks.ci]
-description = "Run meaningful checks for repository infrastructure"
-depends = ["format:check", "lint", "test"]
+description = "Validate the native port, Rust compatibility and repository infrastructure"
+depends = ["format:check", "lint", "test", "blood:ci"]
+
+[tasks."blood:setup"]
+description = "Fetch the pinned project-local compiler and locked Blood dependencies"
+run = "python scripts/blood_cli.py setup"
+
+[tasks."blood:build"]
+description = "Compile the release CLI to build/mise-blood"
+run = "python scripts/blood_cli.py build"
+
+[tasks."blood:ci"]
+description = "Check, lint, release-test, build and compare native commands with Rust"
+run = "python scripts/blood_cli.py ci"
+
+[tasks.benchmark]
+description = "Measure Rust and Blood with isolated, output-checked fixtures"
+depends = ["blood:build"]
+run = 'python bench/compare.py --before "$(command -v mise)" --after "$PWD/build/mise-blood" --out "build/bench-$(date -u +%Y%m%dT%H%M%SZ)"'
 
 [tasks.checkpoint]
 description = "Scan and push reviewed commits to the current private task branch"
