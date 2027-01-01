@@ -84,7 +84,7 @@ priv fn check_download_policy(p: Project) needs { std.sys.Env } fails { Problem 
 
 priv fn direct_request(v: mbl.tools.Version) -> bool {
     if !v.may_fetch || v.backend != "core:${v.name}" || v.linked || v.graph_pin ||
-        (v.name != "node" && v.name != "go") { return false }
+        (v.name != "node" && v.name != "go" && v.name != "python") { return false }
     if v.version == "latest" || v.version == "*" || mbl.tools.stable_triple(v.version) { return true }
     if v.version.len() > 20 { return false }
     let parts = v.version.split(".")
@@ -144,6 +144,8 @@ priv fn install_missing(p: Project, opts: Installation, missing: Vec<mbl.tools.V
             if mbl.tools.plan_asset(v, locked).is_none() { fail invalid("$id: unsupported release or URL mismatch") }
         } else if !v.may_fetch || !opts.local.is_empty() || !direct_request(v) {
             fail invalid("$id needs a matching release in mise.lock")
+        } else if v.name == "python" && mbl.tools.stable_triple(v.version) && mbl.tools.python_build(v.version).is_none() {
+            fail invalid("$id has no reviewed CPython build. Supply a trusted lock")
         }
     }
     for item in missing {

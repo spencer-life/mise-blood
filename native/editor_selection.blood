@@ -169,8 +169,11 @@ priv fn choose_versions(mut r: Request, doc: toml.Value, mut plan: Selection)
         } else {
             let version = std.text.strip_prefix(selector, "prefix:") ?? selector.clone()
             let id = "$name@$version"
-            if name != "node" && name != "go" {
+            if name != "node" && name != "go" && name != "python" {
                 fail Issue { message: "no complete local installation for $id. Use upstream mise to install this tool" }
+            }
+            if name == "python" && mbl.tools.stable_triple(version) && mbl.tools.python_build(version).is_none() {
+                fail Issue { message: "$id has no reviewed CPython build. Supply a trusted lock or install it first" }
             }
             if r.dry { continue }
             if !plan.prepare || plan.directory.is_some() {

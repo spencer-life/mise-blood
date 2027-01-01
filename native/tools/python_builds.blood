@@ -1,0 +1,33 @@
+namespace mbl.tools
+
+// Linux x86-64 CPython releases independently checked against the Astral
+// workflow, tag commit, signed subject name and archive digest. Maintainers
+// can recheck all five with scripts/verify_python_builds.py.
+priv const PYTHON_TAG: str = "20261215"
+
+pub fn python_build(version: str) -> Option<Release> {
+    let sha256 = match version {
+        "3.11.18" => "5f30d27b1b62ad31d6a229d8da25a8d331fecde5ee64f8aef0ed53be0dadd0a3"
+        "3.12.16" => "482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad"
+        "3.13.18" => "ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7"
+        "3.14.11" => "af8720bd1e0d71d84f3da6cbf0d8ac93fc1bc381e868f173c880a3f134bd0b19"
+        "3.15.3" => "8b24d2ebd7326059c68fabc9101526523421fc54b3a56e89e77b113111677da5"
+        _ => return .None
+    }
+    let file = "cpython-$version+${PYTHON_TAG}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
+    let url = "https://github.com/astral-sh/python-build-standalone/releases/download/$PYTHON_TAG/$file"
+    .Some(Release { url, sha256 })
+}
+
+test "the audited Python set binds exact versions and canonical Linux URLs" {
+    for version in ["3.11.18", "3.12.16", "3.13.18", "3.14.11", "3.15.3"] {
+        let info = python_build(version)
+        assert info.is_some()
+        let entry = info ?? Release {}
+        assert valid_sha256(entry.sha256)
+        assert entry.url.ends_with("/20261215/cpython-$version+20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz")
+    }
+    for other in ["3", "3.13", "3.10.1", "3.16.0", "3.15.3+build", "3.15.3/other"] {
+        assert python_build(other).is_none()
+    }
+}

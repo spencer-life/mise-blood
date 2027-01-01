@@ -259,9 +259,9 @@ for other providers, toolchain layouts and installations.
 
 | Operation | Boundary |
 | --- | --- |
-| `install`, `install --locked` | Install missing releases. Direct Node and Go downloads are available without a lock. The locked form requires matching pins for missing releases. |
+| `install`, `install --locked` | Install missing releases. Node, Go and selected Python versions can be downloaded directly. The locked form requires matching pins for missing releases. |
 | `install --dry-run`, `install --dry-run-code` | Check for missing versions without network access or writes. The latter exits 1 when something is missing. |
-| `use TOOL[@VERSION]`, `use --pin TOOL[@VERSION]` | Select an installed core version or install missing Node and Go versions in a trusted local project. |
+| `use TOOL[@VERSION]`, `use --pin TOOL[@VERSION]` | Select an installed core version or install a supported missing runtime in a trusted local project. |
 | `use -n TOOL`, `use --dry-run-code TOOL` | Preview the selection without network access or writes. The latter returns 1 for a proposed selection. |
 | `unuse --no-prune TOOL` | Remove a local pin without removing the installation. |
 | `link TOOL@VERSION PATH` | Register a trusted directory in an unused local slot with explicit data and cache directories. |
@@ -278,7 +278,7 @@ selector. An explicit `prefix:` selector stays a prefix even with `--pin`.
 
 `use node` requests `"latest"` and prefers the newest installed stable version.
 Use upstream mise for the separate `node@latest` remote refresh. Only missing
-Node and Go versions can trigger a download. Offline mode blocks downloads.
+[direct releases](#direct-releases) can trigger a download. Offline mode blocks downloads.
 The editor requires a single trusted local `mise.toml` or a trusted directory
 for a new file. It refuses lockfiles, aliases, hooks, structured tool entries
 and global targets. It checks the complete request before installing and
@@ -307,9 +307,9 @@ verify an existing installation tree. With `MISE_VERIFY_INSTALLS=1` or
 `settings.verify_installs = true`, `install` and `use` stop even if the version
 is already present. Use upstream mise for that policy.
 
-### Direct Node and Go releases
+### Direct releases
 
-Use `install node@26`, `install go@1.26` or an exact stable version. Without a
+Use `install node@26`, `install go@1.26` or `install python@3.14.11`. Without a
 matching local installation or lock, a prefix or `latest` uses the public
 version feed and its configured release-age cutoff. An exact version skips
 this lookup. A lock entry with an incompatible version or missing checksum
@@ -326,6 +326,20 @@ blocks the direct download. `--locked` never chooses a new release.
   [Go download service](https://go.dev/dl/) release metadata and checks the
   published SHA-256. The metadata and archive rely on the publisher’s HTTPS
   service. This flow has no independent signature check.
+- For CPython, [five Linux builds](../native/tools/python_builds.blood) are pinned
+  by SHA-256 from [Astral's 20261215 release](https://github.com/astral-sh/python-build-standalone/releases/tag/20261215).
+  The supported versions are 3.11.18, 3.12.16, 3.13.18, 3.14.11 and 3.15.3.
+  Install checks the archive digest locally. A prefix that selects a newer
+  unreviewed build stops. Use an exact version or a trusted lock.
+
+To reproduce the CPython review, save all five `install_only_stripped`
+archives for `x86_64-unknown-linux-gnu` in one directory. With authenticated
+GitHub CLI access to public attestations, run
+`python3 scripts/verify_python_builds.py DIRECTORY`. The script checks the
+tag commit and archive hashes, verifies the workflow identity and source
+commit with [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify),
+then matches each signed subject to its version, target and digest.
+Running `mise-blood install` itself requires no GitHub login.
 
 ### Releases from a lockfile
 

@@ -20,7 +20,7 @@ priv fn version_command(tool: mbl.registry.Tool) -> std.sys.Command fails { Prob
     if known.canonical != name { fail invalid("expected a canonical tool name") }
     let backend = known.backends.get(0) ?? ""
     if backend != "core:node" && backend != "core:bun" && backend != "core:deno" &&
-        backend != "core:go" && backend != "core:zig" && !backend.starts_with("aqua:") &&
+        backend != "core:python" && backend != "core:go" && backend != "core:zig" && !backend.starts_with("aqua:") &&
         !backend.starts_with("github:") {
         fail invalid("no supported public version feed for $name")
     }

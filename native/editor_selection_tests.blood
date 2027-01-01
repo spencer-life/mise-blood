@@ -222,7 +222,7 @@ test "interrupted, malformed and incomplete mixed selections cannot schedule a w
         local_layout(root)?
         let cwd = "$root/project"
         let args: Vec<Vec<str>> = [
-            ["use", "node@26", "python@3.13"], ["use", "node@26", "go@1."],
+            ["use", "node@26", "ruby@3.3"], ["use", "node@26", "python@3.13.7"], ["use", "node@26", "go@1."],
             ["use", "node@026"], ["use", "node@26.15.0-rc.1"], ["use", "node@26", "node@24"],
         ]
         for argv in args {

@@ -73,7 +73,7 @@ state separate from regular mise, and leaves the new files under `build/`.
 | Workflow | Examples |
 | --- | --- |
 | Find tools and versions | `search jq`, `registry node`, `latest -i node`, `ls-remote node@26 --json` |
-| Install a runtime | `install node@26`, `install go@1.26`, `exec node@26 -- node --version` |
+| Install a runtime | `install node@26`, `install go@1.26`, `install python@3.14.11` |
 | Install from a lockfile | `install --dry-run`, `install --locked`, `install --locked --archive FILE node` |
 | Activate a shell | `activate bash`, `activate zsh`, `completion bash`, `deactivate` |
 | Preview updates | `outdated --json`, `outdated --installed`, `upgrade --dry-run` |
@@ -97,7 +97,7 @@ that directory and its descendants, including future changes. See
 
 The CLI leaves shell startup files and your existing `mise` command alone. See the
 [shell instructions](docs/port.md#interactive-shells) before evaluating
-shell output. Both `install` and `use` can install missing Node or Go versions
+shell output. Both `install` and `use` can install Node, Go and selected Python versions
 in the regular mise store. Preview a selection with `use -n node@26`.
 See [installation and isolation](docs/port.md#installing-releases)
 for supported releases and how to choose a separate store.

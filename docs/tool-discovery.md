@@ -47,7 +47,7 @@ file or imply native support for that installation method.
 `latest node@26` queries the public versions host and selects a stable
 semantic version matching the requested prefix. `ls-remote node@26 --json`
 lists version metadata. The listing also accepts `list-remote` and `list-all`.
-The supported feeds are the bundled Node, Go, Bun, Deno, Zig, Aqua and GitHub
+The supported feeds are the bundled Node, Go, Python, Bun, Deno, Zig, Aqua and GitHub
 shorthands where the host publishes a compatible list. A missing feed or
 unsupported source fails without fetching from a second provider.
 

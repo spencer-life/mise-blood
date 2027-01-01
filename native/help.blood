@@ -72,7 +72,7 @@ List project tasks and aliases. Filter with --tag TAG or include --hidden.
 """
         "install" | "i" => """
 install [OPTIONS] [TOOL@VERSION ...]
-Install missing tools. Direct releases are available for Node and Go.
+Install missing tools. Direct releases include Node, Go and selected CPython builds.
 Other supported tools require a trusted Linux x64 lock entry with SHA-256.
 
   --locked          Require a matching lock for missing installations
@@ -92,8 +92,8 @@ and MISE_CACHE_DIR explicitly. Existing installations are never replaced.
 """
         "use" => """
 use [OPTIONS] TOOL[@VERSION] ...
-Select stable core versions in the local mise.toml. A missing Node or Go
-release can be installed. Bare names prefer the newest installed version.
+Select stable core versions in the local mise.toml. Supported missing releases
+can be installed. Bare names prefer the newest installed version.
 
   --pin          Save the exact version
   --fuzzy        Save the requested selector

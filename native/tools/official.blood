@@ -115,6 +115,7 @@ pub fn official_release(name: str, version: str) -> Release
     match name {
         "node" => node_release(version)?
         "go" => go_release(version)?
+        "python" => python_build(version) ?? fail std.sys.io(.Invalid, "no reviewed CPython build for $version. Use a trusted lock")
         _ => fail std.sys.io(.Invalid, "this tool requires a locked release")
     }
 }
