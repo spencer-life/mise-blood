@@ -1,0 +1,232 @@
+namespace mbl
+
+// The experimental inspection report follows "tasks plan". It intentionally
+// includes arguments and selected environment overrides. The smaller, redacted
+// "run -n --json" report remains a separate interface.
+@derive(std.Json)
+priv struct DefinitionPlan {
+    version: u64 = 1,
+    config_files: Vec<str> = [],
+    roots: Vec<u64> = [],
+    tasks: Vec<DefinitionTask> = [],
+    edges: Vec<DefinitionEdge> = [],
+}
+
+@derive(std.Json)
+priv struct DefinitionTask {
+    id: u64,
+    name: str,
+    args: Vec<str>,
+    env: Map<str, str>,
+    phase: str,
+    skipped: bool,
+    config_source: str,
+    dir: str,
+    sources: DefinitionSources,
+    outputs: DefinitionOutputs,
+    unresolved: Vec<UnresolvedField> = [],
+}
+
+@derive(std.Json)
+priv struct DefinitionSources {
+    patterns: Vec<str> = [],
+    files: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct DefinitionOutputs {
+    kind: str,
+    patterns: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct UnresolvedField {
+    field: str,
+    value: str,
+    reason: str,
+}
+
+@derive(std.Json, std.Eq)
+priv struct DefinitionEdge {
+    from: u64,
+    to: u64,
+    kind: str,
+    @std.Json(omit_empty)
+    step: Option<u64> = .None,
+}
+
+priv fn task_output_kind(t: Task) -> str {
+    if !t.outputs.is_empty() { return "files" }
+    if t.spec.get("outputs") is .Some(.Array(items)) && items.is_empty() { return "none" }
+    if !t.sources.is_empty() { return "auto" }
+    if t.spec.get_table("outputs") is .Some(options) && (options.get_bool("auto") ?? false) { return "auto" }
+    "files"
+}
+
+priv fn output_metadata(t: Task) -> std.json.Value fails { Problem } {
+    let text = if task_output_kind(t) == "auto" { "{\"auto\":true}" } else { std.json.encode(t.outputs) }
+    std.json.Value.parse(text) ?? fail invalid("invalid task outputs")
+}
+
+priv fn unresolved_field(field: str, text: str) -> UnresolvedField {
+    let reason = if text.contains("exec(") { "it calls \u{60}exec()\u{60}, which runs a command; planning runs none" }
+        else { "it uses an argument this call does not set" }
+    UnresolvedField { field: field.clone(), value: text.clone(), reason }
+}
+
+priv fn graph_dependency(mut plan: Plan, p: Project, t: Task, id: u64, raw: Dependency, field: str,
+    mut env: Option<Changes>) -> Option<Dependency>
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, Problem } {
+    let spec = rendered_dependency(raw, t, p, mut env) catch {
+        Problem { .. } if plan.inspecting => {
+            let labels = dependency_labels([raw.clone()])
+            let unresolved = plan.unresolved.remove(id) ?? []
+            unresolved.push(unresolved_field(field, labels[0]))
+            plan.unresolved.insert(id, unresolved)
+            return .None
+        }
+        _ => ?
+    }
+    .Some(spec)
+}
+
+priv struct DefinitionGroup {
+    requests: Vec<Call>,
+    parent: Option<u64> = .None,
+    step: u64 = 0,
+    inherited: Map<str, str> = Map.new(),
+}
+
+priv fn planned_entry_label(entry: toml.Value) -> str fails { Problem } {
+    if entry.get_str("task") is .Some(name) {
+        let words: Vec<str> = [name.clone()]
+        for arg in field_list(entry, "args")? { words.push(arg.clone()) }
+        return std.text.join(words, " ")
+    }
+    let key = if entry.get("parallel").is_some() { "parallel" } else { "tasks" }
+    std.text.join(field_list(entry, key)?, ", ")
+}
+
+priv fn definition_groups(mut queue: Vec<DefinitionGroup>, mut row: DefinitionTask, p: Project, t: Task,
+    project: Changes, inherited: Map<str, str>) needs { std.sys.Env } fails { Problem } {
+    if row.skipped || !t.file.is_empty() { return }
+    let env = project.clone()
+    let passed = inherited.clone()
+    let dynamic = false
+    let vars_dynamic = false
+    if t.spec.get_table("env") is .Some(.Table(pairs)) {
+        for e in pairs {
+            if !(e.value is .Str(_)) || !variable_name(e.key) { dynamic = true; continue }
+            let value = scalar(e.value)?
+            if has_template(value) { dynamic = true; continue }
+            passed.insert(e.key.clone(), value)
+        }
+    }
+    for key in row.env.keys_view() {
+        if row.env.get_view(key) is .Some(value) { passed.insert(key.clone(), value.to_owned()) }
+    }
+    for key in passed.keys_view() {
+        if passed.get_view(key) is .Some(value) { assign(mut env, key, value.to_owned())? }
+    }
+    if t.spec.get_table("vars") is .Some(.Table(pairs)) {
+        for e in pairs {
+            let value = scalar(e.value) ?? { vars_dynamic = true; continue }
+            if has_template(value) { vars_dynamic = true; continue }
+            env.vars.insert(e.key.clone(), value)
+        }
+    }
+    for step in 0..t.run.len() {
+        let label = if t.entries.get_view(step) is .Some(entry) { planned_entry_label(entry)? }
+            else { t.run[step].clone() }
+        if has_template(label) && (dynamic || vars_dynamic) {
+            let scope = if dynamic { "env" } else { "vars" }
+            let verb = if dynamic { "is" } else { "are" }
+            let reason = "it is rendered with the task's \u{60}$scope\u{60}, which $verb resolved when the task runs"
+            row.unresolved.push(UnresolvedField { field: "run", value: label, reason })
+            continue
+        }
+        let .Some(entry) = t.entries.get_view(step) else {
+            if has_template(label) && (try render(label, t.root, p.cwd, env)).is_err() {
+                row.unresolved.push(unresolved_field("run", label))
+            }
+            continue
+        }
+        if entry.get("parallel").is_some() {
+            if has_template(label) && (try render(label, t.root, p.cwd, env)).is_err() {
+                row.unresolved.push(unresolved_field("run", label))
+            }
+            continue
+        }
+        let calls = entry_calls(entry, t, p, env, t.spec.get_bool("raw_args") ?? false) catch {
+            Problem { .. } => {
+                row.unresolved.push(unresolved_field("run", label))
+                continue
+            }
+        }
+        if !calls.is_empty() {
+            queue.push(DefinitionGroup { requests: calls, parent: .Some(row.id), step, inherited: passed.clone() })
+        }
+    }
+}
+
+priv fn add_definition_edge(mut report: DefinitionPlan, item: DefinitionEdge) {
+    if !report.edges.contains(item) { report.edges.push(item.clone()) }
+}
+
+priv fn inspect_definitions(p: Project, b: Book, cli: Cli, targets: Vec<Call>) -> DefinitionPlan
+    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let report = DefinitionPlan {}
+    let ids: std.SecureMap<str, u64> = std.SecureMap.new()?
+    for layer in p.files {
+        require_trust(p, layer.source)?
+        report.config_files.push(layer.source.clone())
+    }
+    report.config_files.reverse()
+    let settings = run_settings(p, cli)?
+    let project = project_env(p)?
+    let queue: Vec<DefinitionGroup> = [DefinitionGroup { requests: targets.clone() }]
+    let index: u64 = 0
+    while index < queue.len() {
+        let group = queue[index].clone()
+        index += 1
+        let plan = build_plan(p, b, group.requests, settings.skip_deps, false, true)?
+        let _ = sort_plan(plan)?
+        let mapping: Vec<u64> = []
+        for i in 0..plan.calls.len() {
+            let call = plan.calls[i]
+            let key = call_key(call.name, call.args, call.overrides, call.post)
+            if ids.get_cloned(key) is .Some(id) { mapping.push(id); continue }
+            let .Some(t) = b.tasks.get_view(call.name) else { fail invalid("unknown task") }
+            require_trust(p, t.source)?
+            if t.source != t.file && !report.config_files.contains(t.source) {
+                report.config_files.push(t.source.clone())
+            }
+            for offset in 0..t.extra_sources.len() {
+                let path = t.extra_sources[offset].clone()
+                require_trust(p, path)?
+                if path != t.file && !report.config_files.contains(path) { report.config_files.push(path.clone()) }
+            }
+            let id = report.tasks.len()
+            let notes = plan.unresolved.remove(i) ?? []
+            let row = planned_definition(p, t, call, id, settings.skip.contains(t.name), project, move notes)?
+            definition_groups(mut queue, mut row, p, t, project, group.inherited)?
+            if queue.len() > 65536 || id >= 65536 { fail invalid("task plan exceeds the supported graph size") }
+            report.tasks.push(row)
+            ids.insert(key, id)
+            mapping.push(id)
+        }
+        for declared in plan.declared {
+            add_definition_edge(mut report, DefinitionEdge {
+                from: mapping[declared.from], to: mapping[declared.to], kind: declared.kind.clone(),
+            })
+        }
+        for root in plan.roots {
+            if group.parent is .Some(parent) {
+                add_definition_edge(mut report, DefinitionEdge {
+                    from: parent, to: mapping[root], kind: "run", step: .Some(group.step),
+                })
+            } else { report.roots.push(mapping[root]) }
+        }
+    }
+    report
+}

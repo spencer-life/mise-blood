@@ -1,0 +1,139 @@
+namespace mbl
+
+// A Vfox provider is Lua data and hooks. Checking a link or checkout never
+// evaluates them. Keep the selected kind in the managed receipt so changing
+// a linked Lua provider into an executable asdf plugin requires a new link.
+priv fn vfox_script(path: str, filename: str) -> str needs { std.sys.Fs, std.os.Libc } fails { Problem } {
+    let dir = store_directory(path, false) ?? fail invalid("unsafe Vfox source directory")
+    defer std.os.DirFd.close_quiet(move dir)
+    let info = dir.fstatat(filename, std.os.AT_SYMLINK_NOFOLLOW) ?? fail invalid("missing Vfox $filename")
+    if (std.sys.stat_mode(info) & 0o7022u16) != 0 || std.os.current_euid() != .Some(std.sys.stat_uid(info)) {
+        fail invalid("unsafe Vfox $filename")
+    }
+    let content = state_bytes(dir, filename, false, 262144) ?? fail invalid("invalid Vfox $filename")
+    let text = (content ?? fail invalid("missing Vfox $filename")).to_str() ?? fail invalid("invalid Vfox encoding")
+    if text.is_empty() || text.contains("\0") { fail invalid("expected Vfox Lua source") }
+    text
+}
+
+priv fn plugin_kind(root: str) -> str needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if status_stat("$root/metadata.lua")?.is_some() {
+        let _ = vfox_script(root, "metadata.lua")?
+        if status_stat("$root/bin/list-all")?.is_some() || status_stat("$root/bin/install")?.is_some() {
+            fail invalid("ambiguous Vfox and asdf plugin")
+        }
+        return "vfox"
+    }
+    let _ = shim_executable("$root/bin/list-all") ?? fail invalid("expected an executable asdf bin/list-all")
+    let _ = shim_executable("$root/bin/install") ?? fail invalid("expected an executable asdf bin/install")
+    "asdf"
+}
+
+priv struct VfoxContext {
+    version: str = "",
+    install: str = "",
+}
+
+// Each call gets a fresh constrained VM. No host functions, filesystem,
+// inherited environment, external Lua interpreter or network access.
+priv fn vfox_hook(root: str, hook: str, context: VfoxContext = VfoxContext {}) -> lua.Value
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let limits = lua.Limits { max_steps: 2000000, max_mem_bytes: 16777216, max_tables: 16384, max_depth: 64 }
+    let vm = lua.Vm.with_limits(limits) ?? fail invalid("cannot initialize Vfox interpreter")
+    vm.set_global("provider_root", lua.Value.from_str(root)) ?? fail invalid("invalid Vfox provider path")
+    vm.set_global("requested_version", lua.Value.from_str(context.version)) ?? fail invalid("invalid Vfox version")
+    vm.set_global("version_path", lua.Value.from_str(context.install)) ?? fail invalid("invalid Vfox version directory")
+    let runtime = """
+OS_TYPE = "linux"
+ARCH_TYPE = "amd64"
+RUNTIME = { osType = OS_TYPE, archType = ARCH_TYPE, version = "0.6.0", pluginDirPath = provider_root }
+os = { getenv = function(_) return nil end }
+"""
+    let _ = vm.eval(runtime) ?? fail invalid("invalid Vfox runtime")
+    let metadata = vfox_script(root, "metadata.lua")?
+    let _ = vm.eval(metadata) ?? fail invalid("unsupported or invalid Vfox metadata")
+    let path = "$root/hooks/$hook.lua"
+    if status_stat(path)?.is_some() {
+        let source = vfox_script("$root/hooks", "$hook.lua")?
+        let _ = vm.eval(source) ?? fail invalid("unsupported or invalid Vfox $hook hook")
+    }
+    let call = match hook {
+        "available" => "return PLUGIN:Available({})"
+        "pre_install" => """
+if PLUGIN.PostInstall or PLUGIN.PreUse or PLUGIN.PreUninstall or PLUGIN.systemDependencies
+    or (PLUGIN.downloads ~= nil and PLUGIN.downloads ~= true) then error("unsupported Vfox actions") end
+return PLUGIN:PreInstall({ version = requested_version, args = {} })
+"""
+        "env_keys" => """
+if not PLUGIN.EnvKeys then return {{key = "PATH", value = version_path .. "/bin"}} end
+local entry = { version = requested_version, path = version_path }
+return PLUGIN:EnvKeys({ version = requested_version, path = version_path, sdkInfo = { [PLUGIN.name] = entry } })
+"""
+        _ => fail invalid("unknown Vfox hook")
+    }
+    vm.eval(call) ?? fail invalid("Vfox $hook failed or requires unsupported host APIs")
+}
+
+priv fn vfox_items(value: lua.Value) -> Vec<lua.Value> fails { Problem } {
+    let .Table(entries) = value else { fail invalid("expected a Vfox list") }
+    if entries.len() > 8192 { fail invalid("too many Vfox records") }
+    let items = Vec.filled<lua.Value>(entries.len(), .Nil)
+    for entry in entries {
+        let index = entry.key.as_i64() ?? fail invalid("expected a Vfox list index")
+        if index < 1 || index.to_u64() > entries.len() || !(entry.value is .Table(_)) {
+            fail invalid("invalid Vfox list")
+        }
+        items[index.to_u64() - 1] = entry.value.clone()
+    }
+    items
+}
+
+priv fn vfox_field(item: lua.Value, key: str) -> str fails { Problem } {
+    let .Some(field) = item.get_view(key) else { fail invalid("missing Vfox $key") }
+    field.to_str() ?? fail invalid("invalid Vfox $key")
+}
+
+priv fn vfox_versions(slot: PluginSlot, prerelease: bool) -> Vec<PluginRelease>
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let available = vfox_hook(slot.record.identity.path, "available")?
+    let versions: Vec<PluginRelease> = []
+    for item in vfox_items(available)? {
+        let version = vfox_field(item, "version")?
+        if !release_label(version) { fail invalid("invalid Vfox release version") }
+        let pre = plugin_prerelease(version)
+        if !pre || prerelease {
+            versions.push(PluginRelease { version, prerelease: if pre { .Some(true) } else { .None } })
+        }
+    }
+    versions.reverse()
+    versions
+}
+
+// The supported profile has one download, a strong digest and one PATH
+// entry. Reject additional requests, headers and verification steps.
+priv fn vfox_download(root: str, v: mbl.tools.Version) -> mbl.tools.Release
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    for hook in ["post_install", "pre_use", "pre_uninstall"] {
+        if status_stat("$root/hooks/$hook.lua")?.is_some() { fail unsupported("Vfox $hook hooks") }
+    }
+    let context = VfoxContext { version: v.version.clone(), install: v.install_path.clone() }
+    let info = vfox_hook(root, "pre_install", context)?
+    let .Table(fields) = info else { fail invalid("invalid Vfox download record") }
+    for field in fields {
+        let key = field.key.to_str() ?? fail invalid("expected Vfox download fields")
+        if key != "url" && key != "version" && key != "sha256" && key != "note" {
+            fail unsupported("additional Vfox download settings")
+        }
+    }
+    if vfox_field(info, "version")? != v.version { fail invalid("Vfox returned a different tool version") }
+    let keys = vfox_items(vfox_hook(root, "env_keys", context)?)?
+    if keys.len() != 1 || vfox_field(keys[0], "key")? != "PATH" ||
+        vfox_field(keys[0], "value")? != "${v.install_path}/bin" {
+        fail unsupported("Vfox environment other than the tool bin directory")
+    }
+    if keys[0] is .Table(entry) && entry.len() != 2 { fail unsupported("Vfox PATH modifiers") }
+    let digest = if info.get_view("sha256").is_none() && v.release is .Some(pin) {
+        pin.sha256.clone()
+    } else { vfox_field(info, "sha256")? }
+    mbl.tools.Release { url: vfox_field(info, "url")?, sha256: digest }
+}

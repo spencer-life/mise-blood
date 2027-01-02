@@ -8,6 +8,9 @@ priv struct Cli {
     explicit_profile: bool = false,
     rest: Vec<str> = [],
     quiet: bool = false,
+    yes: bool = false,
+    locked: bool = false,
+    no_hooks: bool = false,
     verbose: bool = false,
     offline: bool = false,
     timeout: Option<str> = .None,
@@ -30,6 +33,9 @@ priv struct Cli {
     output_mode: str = "",
     shell: str = "",
     task_dir: str = "",
+    task_tags: Vec<str> = [],
+    task_cache: Option<str> = .None,
+    retry: Option<u64> = .None,
     tools: Vec<str> = [],
 }
 
@@ -75,13 +81,11 @@ priv fn task_settings(mut cli: Cli, p: Project)
         if settings.get_bool("no_env") ?? false { cli.no_env = true }
         if settings.get_bool("silent") ?? false { cli.silent = true }
         if settings.get_bool("quiet") ?? false { cli.quiet = true }
-        if (settings.get_str("task_output") ?? "") == "silent" { cli.silent = true }
         if !cli.timings_set && settings.get_bool("task_timings") is .Some(enabled) {
             cli.timings = .Some(enabled)
         }
         if settings.get_table("task") is .Some(task) {
             if !cli.timings_set && task.get_bool("timings") is .Some(enabled) { cli.timings = .Some(enabled) }
-            if (task.get_str("output") ?? "") == "silent" { cli.silent = true }
         }
     }
 }
@@ -89,15 +93,9 @@ priv fn task_settings(mut cli: Cli, p: Project)
 priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
     let c = Cli {}
     let profiles: Vec<str> = []
+    c.yes = flag_env("MISE_YES")?
     c.no_env = flag_env("MISE_NO_ENV")?
     c.no_config = flag_env("MISE_NO_CONFIG")?
-    // These two flags affect discovery even after a task name. Only the
-    // first standalone delimiter makes later arguments entirely literal.
-    for value in a {
-        if value == "--" { break }
-        if value == "--no-config" { c.no_config = true }
-        if value == "--no-env" { c.no_env = true }
-    }
     c.quiet = flag_env("MISE_QUIET")?
     c.silent = flag_env("MISE_SILENT")?
     c.output_mode = std.sys.Env.var_non_empty("MISE_TASK_OUTPUT") ?? ""
@@ -120,6 +118,12 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
         }
         match s {
             "-C" | "--cd" => c.dir = option_value(a, mut i)?
+            _ if s.starts_with("--cd=") => c.dir = s[5..].clone()
+            _ if s.starts_with("-C=") => c.dir = s[3..].clone()
+            _ if s.starts_with("-C") => c.dir = s[2..].clone()
+            "-y" | "--yes" => c.yes = true
+            "--locked" => c.locked = true
+            "--no-hooks" => c.no_hooks = true
             "-E" | "--env" | "-P" | "--profile" => profiles.push(option_value(a, mut i)?)
             _ if s.starts_with("--env=") => profiles.push(s[6..].clone())
             _ if s.starts_with("--profile=") => profiles.push(s[10..].clone())
@@ -143,18 +147,16 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
             }
             "-v" if a.len() == 1 => {
                 c.verb = "version"
+                i += 1
                 break
             }
             "-v" | "-vv" | "--verbose" | "--debug" | "--trace" => c.verbose = true
             "-V" | "--version" if c.verb.is_empty() => {
                 if i + 1 == a.len() {
                     c.verb = "version"
+                    i += 1
                     break
                 }
-            }
-            "version" if c.verb.is_empty() => {
-                c.verb = "version"
-                break
             }
             "--no-env" => c.no_env = true
             "--no-config" => c.no_config = true
@@ -171,11 +173,18 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
                 c.timings = .Some(!s.starts_with("--no-"))
                 c.timings_set = true
             }
+            "--tag" if c.verb == "run" => c.task_tags.push(option_value(a, mut i)?)
+            _ if c.verb == "run" && s.starts_with("--tag=") => c.task_tags.push(s[6..].clone())
+            "--task-cache" if c.verb == "run" => c.task_cache = .Some(option_value(a, mut i)?)
+            _ if c.verb == "run" && s.starts_with("--task-cache=") => c.task_cache = .Some(s[13..].clone())
+            "--retry" if c.verb == "run" => c.retry = .Some(numeric(option_value(a, mut i)?)?)
+            _ if c.verb == "run" && s.starts_with("--retry=") => c.retry = .Some(numeric(s[8..].clone())?)
             "--skip-deps" if c.verb == "run" => c.skip_deps = true
             "--timeout" if c.verb == "run" => c.timeout = .Some(option_value(a, mut i)?)
             _ if c.verb == "run" && s.starts_with("--timeout=") => c.timeout = .Some(s[10..].clone())
             "--skip-tools" if c.verb == "run" => c.skip_tools = true
             "-o" | "--output" if c.verb == "run" => c.output_mode = option_value(a, mut i)?
+            _ if c.verb == "run" && s.starts_with("--output=") => c.output_mode = s[9..].clone()
             "-d" | "--dir" if c.verb == "run" => c.task_dir = option_value(a, mut i)?
             _ if c.verb == "run" && s.starts_with("--tool=") => c.tools.push(s[7..].clone())
             "-t" | "--tool" if c.verb == "run" => c.tools.push(option_value(a, mut i)?)
@@ -188,9 +197,17 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
                     "r" => "run"
                     "x" => "exec"
                     "e" => "env"
-                    "task" => "tasks"
+                    "task" | "t" => "tasks"
+                    "env-vars" | "ev" => "set"
+                    "v" => "version"
+                    "rm" | "remove" => "unuse"
+                    "u" => "use"
                     "cfg" | "toml" => "config"
                     _ => s.clone()
+                }
+                if c.verb == "tasks" && (a.get_cloned(i + 1) ?? "") == "run" {
+                    i += 1
+                    c.verb = "run"
                 }
                 if c.verb != "run" {
                     i += 1
@@ -200,6 +217,7 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
         }
         i += 1
     }
+    if c.dir.is_empty() { fail invalid("expected a directory") }
     let selected: Vec<str> = []
     for flags in profiles {
         for name in flags.split(",") { if !name.is_empty() { selected.push(name.clone()) } }
@@ -212,8 +230,17 @@ priv fn options(a: Vec<str>) -> Cli needs { std.sys.Env } fails { Problem } {
     }
     c.profile = std.text.join(selected, ",")
     c.rest = a.slice(i, a.len())
+    if c.verb == "tasks" { normalize_list_scope(mut c.rest) }
     if c.plan_json && !c.dry { fail invalid("run --json requires --dry-run (-n)") }
     if c.verb.is_empty() { c.verb = "help" }
+    // Scope flags after the verb affect discovery until a delimiter, except
+    // for stubs, which forward everything after the file path literally.
+    if c.verb == "tool-stub" && c.rest.len() > 1 { return c }
+    for value in a {
+        if value == "--" { break }
+        if value == "--no-config" { c.no_config = true }
+        if value == "--no-env" { c.no_env = true }
+    }
     // Once a task name is present the task's usage schema owns its flags.
     // A child's arguments after -- are always literal, including --help.
     if c.verb != "help" && c.verb != "run" {
@@ -263,6 +290,8 @@ priv fn reserved(verb: str) -> bool {
         "shell" | "sh" | "shell-alias" | "skills" | "skill" | "sponsors" | "ssh" | "status" |
         "sync" | "test-tool" | "token" | "tool-alias" | "tool-stub" | "trust" | "untrust" |
         "uninstall" | "unset" | "unuse" | "upgrade" | "use" | "vars" | "watch" | "hook-env" |
+        "global" | "local" | "l" | "direnv" | "asdf" | "github" | "usage" |
+        "__tool-update" | "__publish-system-install" | "w" | "alias" | "aliases" |
         "hook-not-found" | "exec-remote" | "cache-clear" => true
         _ => verb.starts_with("-")
     }

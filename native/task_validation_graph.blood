@@ -1,0 +1,113 @@
+namespace mbl
+
+// Static run references are edges only for cycle detection. The live
+// scheduler releases them at the right step, after the parent's guards.
+priv fn validation_edges(mut plan: Plan, b: Book, t: Task, id: u64) fails { Problem } {
+    for index in 0..t.run.len() {
+        let .Some(entry) = t.entries.get_view(index) else { continue }
+        for spec in entry_specs(entry)? {
+            let words = std.text.split_whitespace(spec)
+            if words.is_empty() { continue }
+            // Missing names get individual diagnostics under the task.
+            for name in expand_names(b, words[0]) ?? [] {
+                let child = add_call(mut plan, name, [])
+                edge(mut plan, id, child)
+            }
+        }
+    }
+}
+
+// Use an explicit stack so even a very long dependency chain is safe.
+// Keep the active path separate from the finished nodes of a diamond.
+priv fn cycle_path(plan: Plan) -> Vec<str> {
+    let n = plan.calls.len()
+    let at: Vec<u64> = Vec.filled(n, n)
+    let next: Vec<u64> = Vec.filled(n, 0)
+    let seen: Vec<bool> = Vec.filled(n, false)
+    let stack: Vec<u64> = []
+    for root in 0..n {
+        if seen[root] { continue }
+        stack.push(root)
+        while !stack.is_empty() {
+            let id = stack[stack.len() - 1]
+            at[id] = stack.len() - 1
+            seen[id] = true
+            let deps = plan.calls[id].deps
+            if next[id] == deps.len() {
+                at[id] = n
+                let _ = stack.pop() ?? break
+                continue
+            }
+            let child = deps[next[id]]
+            next[id] += 1
+            if at[child] < n {
+                let path: Vec<str> = []
+                for i in at[child]..stack.len() { path.push(plan.calls[stack[i]].name.clone()) }
+                path.push(plan.calls[child].name.clone())
+                return path
+            }
+            if !seen[child] { stack.push(child) }
+        }
+    }
+    []
+}
+
+priv fn all_roots_trusted(p: Project, b: Book, roots: Vec<Call>) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let checked: Set<str> = Set.new()
+    for call in roots {
+        let .Some(t) = b.tasks.get_view(call.name) else { return false }
+        if checked.insert(t.source.clone()) && !authorized(p, t.source)? { return false }
+    }
+    true
+}
+
+priv fn graph_issue(p: Project, b: Book, roots: Vec<Call>, brief: bool, mut reported: Set<str>) -> Option<TaskIssue>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let plan = build_plan(p, b, roots, false, true) catch {
+        Problem { message } => {
+            if brief && !all_roots_trusted(p, b, roots)? { fail invalid(message) }
+            let task = if roots.len() == 1 { roots[0].name.clone() } else { "task graph" }
+            let details = if message.starts_with("unknown task: ") {
+                "task not found: ${message[14..]}"
+            } else { message.clone() }
+            return .Some(TaskIssue {
+                task, category: "dependency-graph-error",
+                message: "Failed to build task dependency graph", details: .Some(details),
+            })
+        }
+        _ => ?
+    }
+    let path = cycle_path(plan)
+    if path.is_empty() { return .None }
+    if brief && !all_roots_trusted(p, b, roots)? { fail invalid("dependency cycle at ${path[0]}") }
+    // Match rotations of the same cycle without conflating different paths.
+    let count = path.len() - 1
+    let first: u64 = 0
+    for i in 1..count { if path[i] < path[first] { first = i } }
+    let canonical: Vec<str> = []
+    for i in 0..count { canonical.push(path[(first + i) % count].clone()) }
+    if !reported.insert(std.json.encode(canonical)) { return .None }
+    .Some(TaskIssue {
+        task: path[0].clone(), category: "circular-dependency", message: "Circular dependency detected",
+        details: .Some("circular dependency detected: ${std.text.join(path, " -> ")}"),
+    })
+}
+
+priv fn check_task_graph(
+    p: Project, b: Book, selected: Vec<str>, brief: bool, mut report: TaskValidation,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let requests: Vec<Call> = []
+    for name in selected { requests.push(Call { name: name.clone() }) }
+    let whole: Set<str> = Set.new()
+    let .Some(issue) = graph_issue(p, b, requests, brief, mut whole)? else { return }
+    if requests.len() == 1 { report.issues.push(issue); return }
+    let reported: Set<str> = Set.new()
+    for request in requests {
+        let .Some(local) = graph_issue(p, b, [request.clone()], false, mut reported)? else { continue }
+        report.issues.push(local)
+    }
+    // wait_for and multiple selected roots can create a cycle that no
+    // individual root introduces alone.
+    if report.issues.is_empty() { report.issues.push(issue) }
+}

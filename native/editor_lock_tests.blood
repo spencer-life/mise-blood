@@ -1,0 +1,74 @@
+namespace mbl.editor
+
+test "lock snapshots serialize both files and reject competing changes" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-pair-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cwd = dir.path()
+        let src = dir.join("mise.toml")?
+        let lock = dir.join("mise.lock")?
+        let text = "[tools]\npython = '3.12'\n"
+        let next = "[tools]\npython = '3.13'\n"
+        let pinned = "lockfile_version = 5\n"
+        let roots: Vec<str> = [cwd.clone()]
+        std.sys.write_text(src, text)?
+        {
+            let fd = std.sys.Fs.open(src, .ReadNonBlockNoFollow)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.set_file_mode(fd, 0o640)?
+        }
+        assert (try read_lock_pair(cwd, [])).is_err()
+        assert (try read_lock_pair(cwd, [src.clone()])).is_err()
+        assert (try read_lock_pair(cwd, roots, false, "../mise.toml")).is_err()
+        let pair = read_lock_pair(cwd, roots)?
+        assert pair.lock_stat.is_none() && pair.config_text == text
+        assert (try write_lock_pair(pair, "[bad", next)).is_err()
+        assert std.sys.Fs.read_text(src)? == text && !std.sys.Fs.exists(lock)?
+        {
+            let competing = std.sys.Fs.open(cwd, .ReadNonBlockNoFollow)?
+            defer std.sys.Fs.close_quiet(move competing)
+            std.sys.Fs.lock(competing, .ExclusiveNonBlocking)?
+            assert (try write_lock_pair(pair, pinned, next)).is_err()
+        }
+        write_lock_pair(pair, pinned, next)?
+        assert std.sys.Fs.read_text(lock)? == pinned && std.sys.Fs.read_text(src)? == next
+        assert (std.sys.Fs.stat(src)?.mode & 0o777u16) == 0o640u16
+        assert (std.sys.Fs.stat(lock)?.mode & 0o077u16) == 0
+        assert (try write_lock_pair(pair, pinned, text)).is_err()
+        let before = read_lock_pair(cwd, roots)?
+        write_lock_pair(before, pinned, next)?
+        assert before == read_lock_pair(cwd, roots)?
+        std.sys.write_text(lock, "# other writer\n")?
+        assert (try write_lock_pair(before, pinned, text)).is_err()
+        assert std.sys.Fs.read_text(lock)? == "# other writer\n" && std.sys.Fs.read_text(src)? == next
+        let newer = read_lock_pair(cwd, roots)?
+        std.sys.write_text(src, text)?
+        assert (try write_lock_pair(newer, pinned, next)).is_err()
+        assert std.sys.Fs.read_text(lock)? == "# other writer\n" && std.sys.Fs.read_text(src)? == text
+    }
+}
+
+test "lock writes reject symlinks and never leave staging files on a failed second rename" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-pair-refuse-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cwd = dir.path()
+        let src = dir.join("mise.toml")?
+        let target = dir.join("mise.lock")?
+        std.sys.write_text(src, "original")?
+        std.sys.Fs.symlink(src, target)?
+        assert (try read_lock_pair(cwd, [cwd.clone()])).is_err()
+        let blocked = dir.join("not-a-file")?
+        std.sys.Fs.make_dir_all(blocked)?
+        let config = lock_stage(src, "change", .None)?
+        let lock = lock_stage(blocked, "failed", .None) catch {
+            err => { std.sys.AtomicFile.abort(move config); fail err }
+        }
+        let restore = lock_stage(src, "original", .None) catch {
+            err => { std.sys.AtomicFile.abort(move config); std.sys.AtomicFile.abort(move lock); fail err }
+        }
+        assert (try publish_pair(move config, move lock, move restore)).is_err()
+        assert std.sys.Fs.read_text(src)? == "original"
+        assert std.sys.Fs.list(cwd)?.len() == 3
+    }
+}

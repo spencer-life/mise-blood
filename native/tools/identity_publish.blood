@@ -1,0 +1,178 @@
+namespace mbl.tools
+
+// Only an existing link to another variant of this same logical request
+// can change. Never replace a directory, a user link or an unrelated file.
+priv fn identity_link(root: str, path: str, item: IdentityEntry) -> bool needs { std.sys.Fs } fails { std.os.Errno } {
+    if absent(path) { return false }
+    let value = std.sys.Fs.read_link(path) ?? fail bad_archive()
+    let base = std.path.parent(path) ?? fail bad_archive()
+    let dest = std.path.normalize(std.path.join(base, value))
+    let child = std.path.file_name(dest) ?? fail bad_archive()
+    if dest != "$root/$child" || (value != dest && value != "../$child") { fail bad_archive() }
+    let prior = identity_entry(root, child) ?? fail bad_archive()
+    if identity_id(unbound_identity(prior.key)) != identity_id(unbound_identity(item.key)) ||
+        prior.view.requested_as != item.view.requested_as { fail bad_archive() }
+    true
+}
+
+// Publish the receipt and indexes before the directory. Inventory requires
+// both, so no resolver can activate a partly extracted release. Every new
+// publication uses a no-replace operation. A failure undoes only our files.
+priv fn publish_identity(item: IdentityEntry, stage: str, payload: str, legacy: Option<std.sys.Stat>)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, Publish } fails { std.os.Errno } {
+    let dirs = roots()
+    let root = dirs.installs
+    let name = item.view.requested_as.clone() ?? fail bad_archive()
+    let tool = folder(name)
+    let version = item.key.version
+    let slot = item.view.name
+    let path = "$root/$tool/$version"
+    let lock = slot_lock(dirs, tool, version)?
+    defer std.os.close_quiet(move lock)
+    let store = mbl.store_directory(root, true)?
+    defer std.os.DirFd.close_quiet(move store)
+    owned_dir(store)?
+    let meta = identity_child(store, ".mise")?
+    defer std.os.DirFd.close_quiet(move meta)
+    let catalog = catalog_lock(meta)?
+    defer std.os.close_quiet(move catalog)
+    if !absent(item.view.dir) || !clean_slot(dirs, tool, version) || !compatible_slot(root, tool,
+        InstalledTool { name: name.clone(), backend: item.key.backend.clone() }) { fail bad_archive() }
+    let links = identity_child(store, tool)?
+    defer std.os.DirFd.close_quiet(move links)
+    let link = false
+    if legacy is .Some(snapshot) {
+        if (std.sys.Fs.lstat(path) ?? fail bad_archive()) != snapshot || running_in(path) { fail bad_archive() }
+        identity_payload(path, name, item.key, item.view.checksum.clone() ?? "")?
+    } else {
+        identity_payload("$stage/$payload", name, item.key, item.view.checksum.clone() ?? "")?
+        link = !identity_link(root, path, item)?
+    }
+    let receipts = identity_child(store, ".mise-receipts")?
+    defer std.os.DirFd.close_quiet(move receipts)
+    let names = identity_child(meta, "names")?
+    defer std.os.DirFd.close_quiet(move names)
+    let records = identity_child(meta, "identities")?
+    defer std.os.DirFd.close_quiet(move records)
+    let bucket = identity_child(records, identity_bucket(item.key.backend))?
+    defer std.os.DirFd.close_quiet(move bucket)
+    let selections = identity_child(meta, "selections")?
+    defer std.os.DirFd.close_quiet(move selections)
+    let record = "${item.id}.toml"
+    let choice = "${identity_id(unbound_identity(item.key))}.toml"
+    let allocation = identity_file(names, slot, item.id)?
+    errdefer { discard_identity_file(names, slot, allocation) }
+    let index = identity_file(bucket, record, identity_metadata(item, false))?
+    errdefer { discard_identity_file(bucket, record, index) }
+    let receipt = identity_file(receipts, slot, identity_metadata(item, true))?
+    errdefer { discard_identity_file(receipts, slot, receipt) }
+    let selection: Option<std.sys.Stat> = if item.view.selected {
+        .Some(identity_file(selections, choice, identity_choice(item))?)
+    } else { .None }
+    errdefer { if selection is .Some(st) { discard_identity_file(selections, choice, st) } }
+    if legacy is .Some(snapshot) {
+        // A self-link in the still-empty hash slot becomes the conventional
+        // version link in one atomic Linux exchange. There is never a gap at
+        // the original tool path, even for an interrupted migration.
+        let actual = std.sys.stat_meta(links.fstatat(version, std.os.AT_SYMLINK_NOFOLLOW)?)
+        if actual.file_id().is_none() || actual.file_id() != snapshot.file_id() ||
+            snapshot != (std.sys.Fs.lstat(path) ?? fail bad_archive()) || running_in(path) { fail bad_archive() }
+        std.os.symlinkat(item.view.dir, store, slot)?
+        let bridge = identity_stat(store, slot)?
+        if !(bridge.kind is .Symlink) { fail bad_archive() }
+        errdefer { discard_identity_file(store, slot, bridge) }
+        exchange_checked(store, slot, bridge, links, version, snapshot)?
+    } else {
+        let source = pinned_root(stage)?
+        defer std.os.DirFd.close_quiet(move source)
+        owned_dir(source)?
+        let alias: Option<std.sys.Stat> = .None
+        if link {
+            std.os.symlinkat("../$slot", links, version)?
+            let st = identity_stat(links, version)?
+            if !(st.kind is .Symlink) { fail bad_archive() }
+            alias = .Some(st)
+        }
+        errdefer { if alias is .Some(st) { discard_identity_file(links, version, st) } }
+        move_slot(source, payload, store, slot)?
+    }
+}
+
+priv fn commit_identity_selection(dirs: Roots, expected: IdentityEntry)
+    needs { std.sys.Fs, std.os.Libc, Publish } fails { std.os.Errno } {
+    let root = dirs.installs
+    let name = expected.view.requested_as.clone() ?? fail bad_archive()
+    let version = expected.key.version
+    let tool = folder(name)
+    let lock = slot_lock(dirs, tool, version)?
+    defer std.os.close_quiet(move lock)
+    let store = mbl.store_directory(root, true)?
+    defer std.os.DirFd.close_quiet(move store)
+    owned_dir(store)?
+    let meta = identity_child(store, ".mise")?
+    defer std.os.DirFd.close_quiet(move meta)
+    let catalog = catalog_lock(meta)?
+    defer std.os.close_quiet(move catalog)
+    let item = identity_entry(root, expected.view.name) ?? fail bad_archive()
+    if item.id != expected.id || item.view.requested_as != expected.view.requested_as ||
+        item.view.checksum != expected.view.checksum || absent(identity_record(root, item.key, item.id)) ||
+        !compatible_slot(root, tool, InstalledTool { name: name.clone(), backend: item.key.backend.clone() }) {
+        fail bad_archive()
+    }
+    identity_payload(item.view.dir, name, item.key, item.view.checksum.clone() ?? "")?
+    let links = identity_child(store, tool)?
+    defer std.os.DirFd.close_quiet(move links)
+    let selections = identity_child(meta, "selections")?
+    defer std.os.DirFd.close_quiet(move selections)
+    let alias = "$root/$tool/$version"
+    let exists = identity_link(root, alias, item)?
+    let old_link: Option<std.sys.Stat> = .None
+    if exists {
+        let st = identity_stat(links, version)?
+        if !(st.kind is .Symlink) || !identity_link(root, alias, item)? { fail bad_archive() }
+        old_link = .Some(st)
+    }
+    let choice = "${identity_id(unbound_identity(item.key))}.toml"
+    let replacing = !absent(identity_selection(root, item.key))
+    let old_choice: Option<std.sys.Stat> = .None
+    if replacing {
+        let previous = owned_regular(selections, choice, false)?
+        defer std.os.close_quiet(move previous)
+        let _ = selected_identity(root, item.key) ?? fail bad_archive()
+        old_choice = .Some(std.sys.stat_meta(previous.fstat()?))
+    }
+    let temp = ".choice-${std.os.current_pid()}"
+    let next = identity_file(selections, temp, identity_choice(item))?
+    errdefer { discard_identity_file(selections, temp, next) }
+    std.os.symlinkat("../${item.view.name}", links, temp)?
+    let bridge = identity_stat(links, temp)?
+    if !(bridge.kind is .Symlink) { fail bad_archive() }
+    errdefer { discard_identity_file(links, temp, bridge) }
+    if old_link is .Some(old) { exchange_checked(links, temp, bridge, links, version, old)? }
+    else { move_slot(links, temp, links, version)? }
+    errdefer {
+        if old_link is .Some(old) { let _ = try exchange_checked(links, temp, old, links, version, bridge) }
+        else { discard_identity_file(links, version, bridge) }
+    }
+    if old_choice is .Some(old) { exchange_checked(selections, temp, next, selections, choice, old)? }
+    else { move_slot(selections, temp, selections, choice)? }
+    if old_link is .Some(old) { discard_identity_file(links, temp, old) }
+    if old_choice is .Some(old) { discard_identity_file(selections, temp, old) }
+}
+
+pub fn select_identity(path: str, cwd: str, sources: Vec<str>, disabled: Vec<str>) -> str
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, Publish } fails { std.sys.IoError } {
+    let dirs = roots()
+    let name = std.path.file_name(path) ?? fail std.sys.io(.Invalid, "invalid installation")
+    let message = "expected a complete native installation name or path"
+    if path != name && (path.split("/").contains("..") ||
+        std.path.normalize(std.path.join(cwd, path)) != "${dirs.installs}/$name") { fail std.sys.io(.Invalid, message) }
+    let item = identity_entry(dirs.installs, name) ?? fail std.sys.io(.Invalid, message)
+    let tool = item.view.requested_as.clone() ?? fail std.sys.io(.Invalid, message)
+    let blocked = disabled_names(disabled)
+    if blocked.contains(tool) || blocked.contains(item.key.backend) { fail std.sys.io(.Denied, "tool disabled") }
+    let _ = identity_physical(dirs, item, tool, item.key.version, "")?
+    identity_destinations(sources, true)?
+    commit_identity_selection(dirs, item) ?? fail std.sys.io(.Denied, "cannot safely change the identity selection")
+    "selected ${item.view.dir} for $tool@${item.key.version} (${item.key.platform})\n"
+}

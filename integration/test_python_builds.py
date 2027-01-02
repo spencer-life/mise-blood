@@ -15,6 +15,33 @@ BINARY = Path(os.getenv("MISEBLOOD_BIN", ROOT / "build/miseblood")).resolve()
 
 
 class PythonBuilds(unittest.TestCase):
+    def test_platform_lock_pins_require_the_signed_and_published_digest(self):
+        statements = {
+            version: [{"verificationResult": {"statement": {"subject": []}}}]
+            for version in builds.VERSIONS
+        }
+        assets = []
+        for version, triple, digest in builds.lock_pins():
+            target = f"{triple}-install_only_stripped"
+            name = f"cpython-{version}-{target}-{builds.BUILD}.tar.gz"
+            rows = statements[version][0]["verificationResult"]["statement"]["subject"]
+            rows.append({"name": name, "digest": {"sha256": digest}})
+            assets.append(
+                {
+                    "name": f"cpython-{version}+{builds.TAG}-{target}.tar.gz",
+                    "digest": f"sha256:{digest}",
+                }
+            )
+        self.assertEqual(len(assets), 35)
+        builds.check_lock_builds(statements, assets)
+        with self.assertRaisesRegex(ValueError, "publisher digest"):
+            builds.check_lock_builds(statements, assets + [assets[0]])
+        with self.assertRaisesRegex(ValueError, "publisher digest"):
+            builds.check_lock_builds(statements, assets[1:])
+        statements[version][0]["verificationResult"]["statement"]["subject"].pop()
+        with self.assertRaisesRegex(ValueError, "signed subject"):
+            builds.check_lock_builds(statements, assets)
+
     def test_release_pins_require_the_matching_signed_subject(self):
         pins = builds.pins()
         self.assertEqual(len(pins), 5)

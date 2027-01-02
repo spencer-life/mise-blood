@@ -7,6 +7,7 @@ pub enum Outcome {
     NotStarted,
     Running,
     Skipped,
+    Cached,
     Ok,
     Failed,
     Cancelled,
@@ -23,7 +24,7 @@ pub struct Observation {
 
 priv fn observe_start(mut records: Vec<Observation>, id: u64, job: Job) needs { std.sys.Clock } {
     if records.is_empty() || job.group { return }
-    if !job.skip && (job.commands.is_empty() || (job.condition && job.commands.len() == 1)) { return }
+    if !job.skip && job.stages.is_empty() && (job.commands.is_empty() || (job.condition && job.commands.len() == 1)) { return }
     records[id] = Observation {
         started_at: std.sys.Clock.wall(), start_ns: std.sys.Clock.now(), status: .Running,
     }
@@ -38,7 +39,7 @@ priv fn observe_end(mut records: Vec<Observation>, id: u64, status: Outcome, cod
 
 /// Collect only the jobs actually reached. A dry run has no observations.
 pub fn run_recorded(jobs: Vec<Job>, opts: Options) -> (u8, Vec<Observation>) needs {
-    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals,
+    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals, std.sys.Env,
     std.os.EpollSys, std.os.Libc, std.sys.Clock,
 } {
     let records: Vec<Observation> = if opts.dry_run { [] } else { Vec.filled(jobs.len(), Observation {}) }
@@ -47,7 +48,7 @@ pub fn run_recorded(jobs: Vec<Job>, opts: Options) -> (u8, Vec<Observation>) nee
 }
 
 pub fn run(jobs: Vec<Job>, opts: Options) -> u8 needs {
-    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals,
+    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals, std.sys.Env,
     std.os.EpollSys, std.os.Libc, std.sys.Clock,
 } {
     let records: Vec<Observation> = []

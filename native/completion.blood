@@ -1,66 +1,119 @@
 namespace mbl
 
-// Keep command names and their aliases together. No registry queries, remote
-// versions, command execution, environment expansion or argument completers.
+// Built-in names, flags and aliases. Dynamic suggestions are limited to the
+// bundled registry, local installation metadata and trusted declarations.
 priv const COMPLETE_COMMANDS: str = """
-activate backends backend backend-list b bin-paths capabilities completion completions config cfg toml
-current deactivate dirs doctor dr env e exec x fmt help hook-env install i latest link ln
-list ls list-all list-remote ls-remote outdated registry reshim run r search set settings shell sh status tasks task
-tool trust untrust uninstall upgrade up unuse unset use vars version where which
+activate backends backend backend-list b bin-paths capabilities skills skill complete completion completions config cfg toml
+current deactivate dirs doctor dr en env e exec x fmt help hook-env install i latest link ln sync
+list ls list-all list-remote ls-remote outdated registry reshim run r search set ev env-vars settings shell sh status tasks task t
+tool tool-alias alias aliases trust untrust uninstall upgrade up unuse rm remove unset use u vars version v where which plugins p plugin plugin-list shell-alias lock prune cache generate gen g tool-stub install-into installs watch test-tool sbom bootstrap bs packages pkg deps dep prepare
 """
 
 priv const COMPLETE_GLOBALS: str = """
--C --cd -E --env -P --profile -j --jobs -g --global -l --local --no-config --no-env
+-C --cd -E --env -P --profile -j --jobs -g --global -l --local --no-config --no-env --no-hooks --locked -y --yes
 --offline --no-color --quiet -q --verbose -v --silent -S --help -h --version -V
 """
 
 priv const COMPLETE_RUN: str = """
 -C --cd -E --env -P --profile -j --jobs -g --global --no-global --no-config --no-env
 --offline --verbose --quiet -q --silent -S --dry-run -n --json --force -f --continue-on-error -c
---timings --no-timings --skip-deps --skip-tools --timeout --output -o --shell -s
+--timings --no-timings --skip-deps --skip-tools --tag --task-cache --retry --timeout --output -o --shell -s
 --dir -d --tool -t --help -h
 """
 
 priv const COMPLETE_LIST: str = """
 --json --name-only --extended -x --global -g --local -l --no-global --include-global
---hidden --tag --no-header
+--usage --hidden --tag --no-header --sort --sort-order --all -a -J
 """
 
 priv fn completion_flags(verb: str, sub: str) -> str {
     match verb {
+        "watch" => "-g --glob -t --task-flag -w --watch -W --watch-non-recursive -F --watch-file -c --clear -o --on-busy-update -r --restart -s --signal -d --debounce -p --postpone -N --notify -e --exts -f --filter -J --filter-prog -i --ignore --force-poll --poll --project-origin --stop-signal --stop-timeout --map-signal --delay-run --shell --emit-events-to --watchexec-env --wrap-process --color --filter-file --ignore-file --fs-events --once --manual --skip-deps --stdin-quit --exit-on-error --no-vcs-ignore --no-project-ignore --no-global-ignore --no-default-ignore --no-discover-ignore --ignore-nothing -n --only-emit-events --timings --watchexec-quiet --bell --no-meta --print-events"
         "tasks" => match sub {
-            "info" => "--json"
+            "info" | "plan" => "--json -J"
             "deps" => "--dot"
             "history" => "--summary -s --json -J --source"
+            "log" => "--path"
             "validate" => ""
+            "add" => "--file -f --description --depends --env-var --global --path --dry-run --json"
+            "set" => "--description --depends --env-var --global --path --dry-run --json"
+            "rm" | "remove" => "--global --path --dry-run --json --yes"
             _ => COMPLETE_LIST
         }
-        "config" if sub == "" || sub == "ls" || sub == "list" => "--json --no-header"
-        "settings" if sub == "get" || sub == "set" || sub == "unset" => "--local -l"
-        "settings" => "--local -l --json -J"
-        "vars" => "--json --json-extended"
+        "config" if sub == "" || sub == "ls" || sub == "list" => "--json -J --no-header"
+        "config" if sub == "explain" => "--json -J --file -f --path --global -g --system --override"
+        "config" if sub == "get" => "--file -f --path --global -g --system --override"
+        "config" | "unset" => "--file -f --path --global -g --override"
+        "set" => "--file -f --path --global -g --override --env -E --stdin --prompt --complete --remove --rm --unset"
+        "settings" if sub == "get" => "--local -l"
+        "settings" if sub == "" || sub == "ls" || sub == "list" => "--local -l --all -a --json -J --json-extended --toml -T"
+        "settings" => "--local -l --override"
+        "vars" => "--json -J --json-extended --no-header"
+        "plugins" | "plugin" | "plugin-list" | "p" => match sub {
+            "ls-remote" | "list-remote" | "list-all" => "--only-names -u --urls"
+            "link" | "ln" => "-f --force"
+            "install" | "i" | "a" | "add" => "-f --force -a --all -j --jobs"
+            "update" | "up" | "upgrade" => "-j --jobs"
+            "uninstall" | "remove" | "rm" => "-a --all"
+            _ => "-c --core --user -a --all -u --urls --refs -o --outdated"
+        }
         "trust" => "--show --json --untrust"
-        "activate" => "--shims"
+        "bootstrap" | "bs" => "--json -J --missing --last-applied --dry-run -n --yes -y --detailed-exitcode --unprivileged --only --skip"
+        "activate" => "--shims --no-hook-env --status --quiet -q --shell -s"
+        "sbom" => "--monorepo --no-global --json -J"
+        "lock" => "--check --sidecars --json --platform -p --dry-run -n --bump --upgrade --minimum-release-age --before --offline --local --global -g"
+        "packages" | "pkg" => "--task --json -J"
+        "deps" | "dep" | "prepare" => "--list --explain --dry-run -n --monorepo --force -f --skip --only --json -J"
         "reshim" | "uninstall" => "--dry-run -n"
+        "shell-alias" if sub == "" || sub == "ls" || sub == "list" => "--no-header --json"
+        "generate" | "gen" | "g" => match sub {
+            "config" => "--global -g --dry-run -n --force -f --tool-versions -t"
+            "tool-stub" => "--tool --bin -b --version --platform-bin --url -u --platform-url --skip-download --bootstrap --bootstrap-version --dry-run"
+            "task-docs" => "--output -o --inject -i --multi -m --index -I --style -s --dry-run"
+            "task-stubs" => "--dir -d --mise-bin -m --dry-run"
+            "git-pre-commit" => "--write -w --task -t --hook"
+            "github-action" => "--write -w --task -t --name"
+            "devcontainer" => "--write -w --mount-mise-data -m --image -i --name -n"
+            "install-script" | "bootstrap" => "--write -w --localize -l --localized-dir --version -V"
+            _ => ""
+        }
         "shell" | "sh" => "--unset -u --all --offline"
-        "hook-env" => "--shell -s --shell-pid --force -f --quiet -q"
-        "completion" | "completions" => "--no-config"
-        "env" => "--json --paths --dotenv --shell -s"
-        "exec" => "--"
+        "hook-env" => "--shell -s --shell-pid --reason --status --force -f --quiet -q"
+        "complete" | "completion" | "completions" => "--no-config --install --force --shell -s --tool"
+        "env" => "--json -J --json-extended --paths --dotenv -D --values --shell -s"
+        "exec" => "-c --command --"
+        "en" => "-s --shell"
+        "test-tool" => "--all -a --all-config --include-non-defined --raw --jobs -j"
         "ls" | "list" => "--json -J --current -c --installed -i --missing -m --backend -b --prefix --no-header --offline --global -g --local -l --no-global --project"
         "which" => "--tool -t --version --plugin --complete"
+        "tool-alias" | "alias" | "aliases" => "--no-header"
         "tool" => "--json -J --backend --installed --active --requested --config-source --description --url --tool-options"
         "bin-paths" => "--json -J --bin-names"
-        "install" | "i" => "--locked --archive --dry-run -n --dry-run-code --json -J --offline --quiet -q --silent -S"
+        "install" | "i" | "install-into" => "--locked --archive --dry-run -n --dry-run-code --json -J --offline --quiet -q --silent -S"
+        "installs" if sub == "ls" || sub == "list" => "--json -J --no-header"
+        "installs" if sub == "migrate" => "--dry-run -n"
+        "sync" if sub == "node" => "--brew --nvm --nodenv --dry-run -n --dry-run-code --json -J"
+        "sync" if sub == "python" => "--pyenv --dry-run -n --dry-run-code --json -J"
+        "sync" if sub == "ruby" => "--brew --dry-run -n --dry-run-code --json -J"
         "use" => "--global -g --pin --fuzzy --offline --dry-run -n --dry-run-code --quiet -q"
         "unuse" => "--global -g --no-prune --quiet -q"
         "registry" => "--json -J --backend -b --hide-aliased --complete"
         "search" => "--all -a --match-type -m --no-header --complete --complete-ids"
         "latest" => "--installed -i --offline --minimum-release-age --before"
         "ls-remote" | "list-remote" | "list-all" => "--json -J --prerelease --offline --minimum-release-age --before --no-versions-host"
-        "outdated" => "--json -J --bump -b --installed --offline --global -g --no-global --local"
-        "upgrade" | "up" => "--dry-run -n --dry-run-code --bump --pin --prune --no-prune --exclude -x --installed --global --local --no-global --offline"
+        "outdated" => "--json -J --bump -b --installed --inactive --offline --global -g --no-global --local --jobs -j"
+        "upgrade" | "up" => "--dry-run -n --dry-run-code --json -J --bump -b --pin --prune --no-prune --exclude -x --installed --inactive --global --local --no-global --offline --minimum-release-age --before --jobs -j"
+        "skills" | "skill" => match sub {
+            "add" => "--all --name --ref --path -p --env -e --minimum-release-age --global -g --dry-run -n --json -J"
+            "remove" | "rm" => "--path -p --env -e --global -g --dry-run -n --json -J"
+            "upgrade" | "up" => "--bump -b --minimum-release-age --global -g --dry-run -n --json -J"
+            "sync" => "--json -J --global -g --dir --prune --agents-md -n --dry-run"
+            _ => "--json -J --global -g"
+        }
+        "cache" => "--verbose -v --dry-run -n --json -J --outdate"
+        "prune" => "--dry-run -n --dry-run-code --json -J --tools --configs --scheduled --quiet -q"
         "fmt" => "--check -c --stdin -s"
+        "version" => "--json -J"
         "capabilities" | "dirs" => "--json"
         "status" | "doctor" | "dr" => "--json -J"
         _ => ""
@@ -70,11 +123,23 @@ priv fn completion_flags(verb: str, sub: str) -> str {
 priv fn completion_words(verb: str) -> str {
     match verb {
         "help" | "capabilities" => COMPLETE_COMMANDS
-        "tasks" => "ls list info deps history validate"
-        "config" => "ls list get set unset"
-        "settings" => "ls list get set unset"
-        "vars" | "backends" | "backend" | "backend-list" | "b" => "ls list"
-        "activate" | "deactivate" | "completion" | "completions" => "bash zsh"
+        "packages" | "pkg" => "ls list why"
+        "deps" | "dep" | "prepare" => "install"
+        "skills" | "skill" => "ls list sync add remove rm upgrade up"
+        "cache" => "path dir clear clean c prune p"
+        "bootstrap" | "bs" => "plan status files mise-shell-activate shell linux systemd"
+        "generate" | "gen" | "g" => "config task-docs task-stubs tool-stub git-pre-commit github-action devcontainer install-script"
+        "tool-alias" | "alias" | "aliases" => "ls list get set add create unset rm remove del delete"
+        "shell-alias" => "ls list get set add create unset rm remove del delete"
+        "tasks" => "ls list info deps history log plan validate run add edit set rm remove"
+        "plugins" | "plugin" | "plugin-list" | "p" => "ls list ls-remote list-remote list-all link ln install i add a uninstall remove rm update up upgrade"
+        "installs" => "ls list select migrate"
+        "sync" => "node python ruby"
+        "config" => "ls list get set unset explain"
+        "settings" => "ls list get set add create unset rm remove del delete"
+        "vars" => "ls list prompt unset"
+        "backends" | "backend" | "backend-list" | "b" => "ls list"
+        "activate" | "deactivate" | "complete" | "completion" | "completions" => "bash fish zsh"
         _ => ""
     }
 }
@@ -83,6 +148,8 @@ priv struct Suggestions {
     words: str = "",
     tasks: bool = false,
     top: bool = false,
+    arguments: bool = false,
+    tools: CompletionTools = .None,
 }
 
 // The sentinel is appended only after splitting the line. The ordinary CLI
@@ -98,18 +165,46 @@ priv fn completion_context(mut cli: Cli, prefix: str) -> Suggestions {
     if cli.verb == "run" && cli.output_mode == COMPLETION_CURSOR {
         return Suggestions { words: "interleave silent" }
     }
+    if cli.verb == "run" && cli.tools.contains(COMPLETION_CURSOR) { return Suggestions { tools: .Installed } }
     if (cli.rest.pop() ?? "") != COMPLETION_CURSOR { return Suggestions {} }
     let last = if cli.rest.is_empty() { "" } else { cli.rest[cli.rest.len() - 1].clone() }
     if cli.verb == "run" {
         if cli.rest.is_empty() {
+            if prefix.starts_with("--tool=") { return Suggestions { tools: .Installed } }
             return if flag { Suggestions { words: COMPLETE_RUN } } else { Suggestions { tasks: true } }
         }
-        return Suggestions { tasks: last == ":::" && !flag }
+        return Suggestions { tasks: last == ":::" && !flag, arguments: last != ":::" }
+    }
+    if !reserved(cli.verb) && !std.text.split_whitespace(COMPLETE_COMMANDS).contains(cli.verb) {
+        return Suggestions { arguments: true }
     }
     let sub = cli.rest.get_cloned(0) ?? ""
-    if (cli.verb == "hook-env" || cli.verb == "env") && (last == "-s" || last == "--shell") {
-        return Suggestions { words: if cli.verb == "env" { "bash sh zsh" } else { "bash zsh" } }
+    let completing = cli.verb == "complete" || cli.verb == "completion" || cli.verb == "completions"
+    if (completing || sub == "tool-stub") && (last == "--tool" || prefix.starts_with("--tool=")) {
+        return Suggestions { tools: .Installed }
     }
+    if completing || cli.verb == "hook-env" || cli.verb == "activate" || cli.verb == "env" {
+        let shells = if cli.verb == "env" { "bash fish sh zsh" } else { "bash fish zsh" }
+        if last == "-s" || last == "--shell" { return Suggestions { words: shells } }
+        if prefix.starts_with("--shell=") { return attached_completions("--shell=", shells) }
+    }
+    if (cli.verb == "bootstrap" || cli.verb == "bs") && !flag {
+        if last == "--only" || last == "--skip" { return Suggestions { words: "files mise-shell-activate shell tools task linux-systemd-units" } }
+        if last == "linux" { return Suggestions { words: "systemd-units systemd" } }
+        if last == "files" || last == "systemd" || last == "systemd-units" { return Suggestions { words: "status apply" } }
+        if last == "mise-shell-activate" || last == "shell" { return Suggestions { words: "status apply remove" } }
+    }
+    if cli.verb == "hook-env" && prefix.starts_with("--reason=") {
+        return attached_completions("--reason=", "precmd chpwd")
+    }
+    if cli.verb == "registry" || cli.verb == "ls" || cli.verb == "list" {
+        if last == "-b" || last == "--backend" { return Suggestions { words: mbl.registry.backend_names() } }
+    }
+    if cli.verb == "generate" || cli.verb == "gen" || cli.verb == "g" {
+        if sub == "task-docs" && (last == "-s" || last == "--style") { return Suggestions { words: "simple detailed" } }
+        if (sub == "git-pre-commit" || sub == "github-action") && (last == "-t" || last == "--task") { return Suggestions { tasks: true } }
+    }
+    if cli.verb == "hook-env" && last == "--reason" { return Suggestions { words: "precmd chpwd" } }
     if cli.verb == "search" && (last == "-m" || last == "--match-type") {
         return Suggestions { words: "contains equal fuzzy" }
     }
@@ -117,6 +212,9 @@ priv fn completion_context(mut cli: Cli, prefix: str) -> Suggestions {
         return Suggestions { words: "native upstream" }
     }
     if flag { return Suggestions { words: completion_flags(cli.verb, sub) } }
+    if cli.verb == "watch" && cli.rest.is_empty() { return Suggestions { tasks: true } }
+    let tools = completion_tool_context(cli, last)
+    if !(tools is .None) { return Suggestions { tools } }
     if cli.verb == "tasks" && (sub == "info" || sub == "deps" || sub == "history") {
         for i in 1..cli.rest.len() {
             if sub != "deps" && !cli.rest[i].starts_with("-") { return Suggestions {} }
@@ -124,7 +222,7 @@ priv fn completion_context(mut cli: Cli, prefix: str) -> Suggestions {
         return Suggestions { tasks: true }
     }
     if cli.rest.is_empty() || (cli.verb == "activate" && cli.rest == ["--shims"]) ||
-        ((cli.verb == "completion" || cli.verb == "completions") && cli.rest == ["--no-config"]) {
+        (completing && !(cli.rest.any { item => !item.starts_with("-") })) {
         return Suggestions { words: completion_words(cli.verb) }
     }
     Suggestions {}
@@ -155,6 +253,14 @@ priv fn candidates(line: str, disabled: bool, colon: bool) -> Vec<str>
         let tasks = completion_tasks(cli, context.top, prefix) ?? []
         for task in tasks { values.push(task.clone()) }
     }
+    if !(context.tools is .None) {
+        let tools = completion_tools(cli, context.tools, prefix) ?? []
+        for tool in tools { values.push(tool.clone()) }
+    }
+    if context.arguments && !cli.no_config {
+        let options = completion_arguments(cli, prefix) ?? []
+        for option in options { values.push(option.clone()) }
+    }
     let skip: u64 = 0
     if colon && (try std.text.rfind(prefix, ":")).ok() is .Some(pos) { skip = pos + 1 }
     let out: Vec<str> = []
@@ -169,14 +275,19 @@ priv fn candidates(line: str, disabled: bool, colon: bool) -> Vec<str>
 priv fn complete_line(args: Vec<str>) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
     let shell = args.get_cloned(1) ?? ""
-    if shell != "bash" && shell != "zsh" { return 2 }
+    if shell != "bash" && shell != "fish" && shell != "zsh" { return 2 }
     for i in 2..args.len() {
-        if args[i] != "--no-config" && !(shell == "bash" && args[i] == "--colon") { return 2 }
+        if args[i] != "--no-config" && !(shell == "bash" && (args[i] == "--colon" || args[i] == "--equals")) { return 2 }
     }
     if std.sys.Stdio.is_tty(0) { return 2 }
     let bytes = std.sys.Stdio.read_all_bytes(16 * 1024) ?? return 0
     let line = bytes.into_str() ?? return 0
     let matches = candidates(line, args.contains("--no-config"), args.contains("--colon"))
+    if args.contains("--equals") {
+        for i in 0..matches.len() {
+            if matches[i].contains("=") { matches[i] = std.text.splitn(matches[i], "=", 2)[1].clone() }
+        }
+    }
     if !matches.is_empty() { output("${std.text.join(matches, "\n")}\n")? }
     0
 }

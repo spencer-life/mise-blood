@@ -10,6 +10,7 @@ function __miseblood_complete {
     local -a __mb_flags=()
     COMPREPLY=()
     if [[ "${COMP_WORDBREAKS-}" == *:* ]]; then __mb_flags+=(--colon); fi
+    if [[ "${COMP_WORDBREAKS-}" == *"="* ]]; then __mb_flags+=(--equals); fi
     if [[ -n "$__mb_point" ]]; then
         case "$__mb_point" in *[!0-9]*|???????*) return 0 ;; esac
         __mb_line="${__mb_line:0:10#$__mb_point}"
@@ -48,17 +49,29 @@ else
 fi
 "#
 
-priv fn completion_script(cli: Cli) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
-    let args = cli.rest.filter { word => word != "--no-config" }
-    if args.len() != 1 { fail invalid("expected completion bash|zsh") }
-    let script = match args[0] {
+// Fish handles escaping the resulting candidates. Keep the raw command
+// line on standard input, just like the Bash and Zsh backends.
+priv const COMPLETE_FISH: str = r#"function __miseblood_complete
+    builtin printf '%s' (builtin commandline -cp) | command @EXE@ --complete-line fish@MODE@ 2>/dev/null
+end
+builtin complete --command miseblood --no-files --arguments '(__miseblood_complete)'
+"#
+
+priv fn completion_script(cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let opts = completion_options(cli)?
+    let script = match opts.shell {
         "bash" => COMPLETE_BASH
+        "fish" => COMPLETE_FISH
         "zsh" => COMPLETE_ZSH
-        _ => fail invalid("expected completion bash|zsh")
+        _ => fail invalid("expected completion bash|fish|zsh")
     }
+    if !opts.tool.is_empty() { return vendor_completion(cli, opts)? }
     let exe = std.sys.Fs.read_link("/proc/self/exe")?
     if !mbl.shell.safe_path(exe) || exe.ends_with(" (deleted)") { fail invalid("invalid completion binary") }
     let mode = if cli.no_config { " --no-config" } else { "" }
-    output(script.replace("@MODE@", mode).replace("@EXE@", std.os.shell_quote(exe)))?
+    let body = script.replace("@MODE@", mode).replace("@EXE@", mbl.shell.word(opts.shell, exe))
+    if opts.install { install_completion(opts, body)? } else { output(body)? }
     0
 }

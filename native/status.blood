@@ -33,8 +33,12 @@ priv struct StatusReport {
 }
 
 priv fn status_paths(mut list: Vec<str>, value: toml.Value) fails { Problem } {
-    for path in as_list(value, "environment path")? {
-        if !list.contains(path) { list.push(path.clone()) }
+    let items: Vec<toml.Value> = if value is .Array(group) { group.clone() } else { [value.clone()] }
+    for item in items {
+        let raw = item.get("path") ?? item.get("paths") ?? item.clone()
+        for path in as_list(raw, "environment path")? {
+            if !list.contains(path) { list.push(path.clone()) }
+        }
     }
 }
 
@@ -58,9 +62,9 @@ priv fn status_environment(mut env: StatusEnv, value: toml.Value) fails { Proble
                     _ => if !env.modules.contains(field.key) { env.modules.push(field.key.clone()) }
                 }
             }
-        } else if e.value is .Bool(false) {
+        } else if e.value is .Bool(false) || e.value.get_bool("value") == .Some(false) {
             env.names = env.names.filter { key => key != e.key }
-        } else if e.value.get_bool("required") ?? false {
+        } else if e.value.get_bool("required") == .Some(true) || e.value.get_str("required").is_some() {
             if !env.required.contains(e.key) { env.required.push(e.key.clone()) }
         } else if !env.names.contains(e.key) {
             env.names.push(e.key.clone())

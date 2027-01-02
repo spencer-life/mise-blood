@@ -23,15 +23,11 @@ priv fn discover_tools(p: Project, cli: Cli) -> u8
         opts.overrides.insert(key.clone(), value.clone())
     }
     if cli.verb == "registry" { return mbl.registry.list(cli.rest, opts)? }
-    for layer in p.files {
-        let .Some(.Table(entries)) = layer.doc.get("tool_alias") else { continue }
-        require_trust(p, layer.source)?
-        for e in entries {
-            let .Some(full) = e.value.get_str("backend") else { continue }
-            let backend = std.text.splitn(full, "[", 2)[0].clone()
-            if !public_backend(backend) || !release_label(e.key) { fail invalid("unsupported tool_alias") }
-            opts.aliases.insert(e.key.clone(), backend)
-        }
+    if catalog.aliases.invalid { fail invalid("unsupported tool_alias") }
+    for key in catalog.aliases.backends.keys_view() {
+        let backend = catalog.aliases.backends.lookup(key) ?? continue
+        if !public_backend(backend) || !release_label(key) { fail invalid("unsupported tool_alias") }
+        opts.aliases.insert(key.clone(), backend)
     }
     mbl.registry.search(cli.rest, opts)?
 }

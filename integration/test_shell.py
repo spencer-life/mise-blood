@@ -321,6 +321,81 @@ _.path="bin"
                     ],
                 )
 
+    def test_bash_refreshes_during_directory_changes_like_upstream(self):
+        for folder in ["first", "second"]:
+            (self.project / folder).mkdir()
+            (self.project / folder / "mise.toml").write_text(
+                f'[env]\nLABEL="{folder}"\n'
+            )
+        code = r"""
+        eval "$("$1" activate bash)"
+        cd first && printf 'cd=%s\n' "$LABEL"
+        pushd ../second >/dev/null && printf 'pushd=%s\n' "$LABEL"
+        if cd ./missing 2>/dev/null; then exit 1; fi
+        printf 'failed=%s\n' "$LABEL"
+        popd >/dev/null && printf 'popd=%s\n' "$LABEL"
+        cd .. && printf 'left=%s\n' "${LABEL-removed}"
+        eval "$("$1" deactivate)"
+        """
+        expected = [
+            "cd=first",
+            "pushd=second",
+            "failed=second",
+            "popd=first",
+            "left=removed",
+        ]
+        for binary in (self.reference, self.blood):
+            with self.subTest(binary=binary):
+                result = self.session("bash", self.env, code, binary)
+                self.assertEqual(result.stdout.splitlines(), expected)
+                self.assertEqual(result.stderr, "")
+
+    def test_bash_keeps_custom_directory_functions_and_later_replacements(self):
+        code = r"""
+        cd() { builtin cd "$@" && printf 'prior\n'; }
+        alias popd="printf 'other'"
+        shopt -s expand_aliases
+        set -a
+        eval "$("$1" activate bash)"
+        [[ "$(alias popd)" == *other* ]]
+        cd .
+        [[ "$(type -t pushd)" == function ]]
+        /bin/bash --noprofile --norc -c '[[ "$(type -t pushd)" == builtin ]]'
+        pushd() { printf 'replacement\n'; }
+        miseblood deactivate
+        [[ "$(alias popd)" == *other* ]]
+        cd .
+        pushd
+        unset -f cd pushd
+        unalias popd
+        eval "$("$1" activate bash)"
+        for key in cd pushd popd; do [[ "$(type -t "$key")" == function ]]; done
+        miseblood deactivate
+        for key in cd pushd popd; do [[ "$(type -t "$key")" == builtin ]]; done
+        """
+        result = self.session("bash", self.env, code, self.blood)
+        self.assertEqual(result.stdout.splitlines(), ["prior", "prior", "replacement"])
+        self.assertEqual(result.stderr, "")
+
+    def test_activation_restores_parent_shell_marker(self):
+        (self.project / "mise.toml").write_text('[env]\nLABEL="current"\n')
+        for shell in self.dynamic_shells():
+            with self.subTest(shell=shell):
+                result = self.session(
+                    shell,
+                    self.env | {"__MISEBLOOD_SHELL": "fish"},
+                    r"""
+                    eval "$("$1" activate "$2" --no-hook-env)"
+                    eval "$(miseblood hook-env)"
+                    printf '%s %s\n' "$__MISEBLOOD_SHELL" "$LABEL"
+                    miseblood deactivate
+                    printf '%s %s\n' "$__MISEBLOOD_SHELL" "${LABEL-removed}"
+                    """,
+                    self.blood,
+                    shell,
+                )
+                self.assertEqual(result.stdout, f"{shell} current\nfish removed\n")
+
     def test_clean_interactive_prompts_refresh_after_cd_and_keep_exit_status(self):
         first = self.project / "first"
         second = self.project / "second"
@@ -728,6 +803,72 @@ line ☂ @KEY@ @SHELL@"""
                 )
                 self.assertEqual(result.stderr, "")
 
+    def test_manual_refresh_mode_matches_upstream_without_prompt_side_effects(self):
+        (self.project / "mise.toml").write_text('[env]\nLABEL="installed"\n')
+        for shell in self.dynamic_shells():
+            for binary in (self.reference, self.blood):
+                with self.subTest(shell=shell, binary=binary):
+                    result = self.session(
+                        shell,
+                        self.env | {"SHELL": SHELLS[shell][0]},
+                        r"""
+                        setup=$("$1" activate --no-hook-env -q -s "$2")
+                        eval "$setup"
+                        [[ -z "${LABEL+x}" ]]
+                        if [[ "$2" == bash ]]; then
+                            [[ -z "${PROMPT_COMMAND+x}" ]]
+                        else
+                            [[ -z "${precmd_functions+x}${chpwd_functions+x}" ]]
+                        fi
+                        refresh=$("$1" hook-env --force --shell="$2" \
+                            --reason precmd --shell-pid $$)
+                        eval "$refresh"
+                        printf '%s\n' "$LABEL"
+                        cd "$3"
+                        printf '%s\n' "$LABEL"
+                        eval "$("$1" hook-env --reason=chpwd --shell-pid=$$)"
+                        printf '%s\n' "${LABEL-removed}"
+                        eval "$("$1" deactivate)"
+                        """,
+                        binary,
+                        shell,
+                        self.root,
+                    )
+                    self.assertEqual(
+                        result.stdout.splitlines(),
+                        ["installed", "installed", "removed"],
+                    )
+
+    def test_activation_uses_current_shell_and_respects_manual_mode(self):
+        (self.project / "mise.toml").write_text('[env]\nLABEL="project"\n')
+        for shell in self.dynamic_shells():
+            other = "bash" if shell == "zsh" else "zsh"
+            result = self.session(
+                shell,
+                self.env | {"SHELL": f"/bin/{other}", "MISEBLOOD_SHELL": shell},
+                r"""
+                setup=$("$1" activate --no-hook-env)
+                eval "$setup"
+                eval "$setup"
+                [[ -z "${LABEL+x}" && "$__MISEBLOOD_SHELL" == "$2" ]]
+                unset MISEBLOOD_SHELL
+                if eval "$("$1" activate "$2")"; then exit 3; fi
+                eval "$(miseblood hook-env --reason=precmd)"
+                printf '%s\n' "$LABEL"
+                miseblood deactivate
+                [[ -z "${LABEL+x}${__MBL_ACTIVE+x}${__MISEBLOOD_SHELL+x}" ]]
+                """,
+                self.blood,
+                shell,
+            )
+            self.assertEqual(result.stdout, "project\n")
+            self.assertIn("deactivate", result.stderr)
+            env = self.env | {"SHELL": SHELLS[shell][0]}
+            self.assertEqual(
+                self.invoke([self.blood, "activate", "--shims"], env).stdout,
+                self.invoke([self.blood, "activate", shell, "--shims"], env).stdout,
+            )
+
     def test_static_shims_and_dynamic_hooks_do_not_overlap(self):
         (self.project / "mise.toml").write_text('[env]\nLABEL="base"\n')
         for shell in self.dynamic_shells():
@@ -791,12 +932,12 @@ line ☂ @KEY@ @SHELL@"""
 
     def test_unsupported_forms_and_unsafe_paths_emit_nothing(self):
         for args in (
-            ["activate", "fish"],
-            ["activate", "zsh", "--no-hook-env"],
-            ["activate", "fish", "--shims"],
+            ["activate", "unknown"],
+            ["activate", "zsh", "--no-hook"],
+            ["activate", "unknown", "--shims"],
             ["activate", "bash", "--shims", "--status"],
-            ["deactivate", "fish"],
-            ["hook-env", "-s", "fish"],
+            ["deactivate", "unknown"],
+            ["hook-env", "-s", "unknown"],
             ["hook-env", "--unknown"],
         ):
             self.invoke([self.blood, *args], self.env, ok=False)

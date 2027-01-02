@@ -1,0 +1,86 @@
+namespace mbl.runner
+
+// Keep a bounded tail of merged, unprefixed lines. The head cursor allows
+// many short lines to be evicted without moving the tail on every append.
+priv const LOG_BUDGET: u64 = 4 * 1024 * 1024 - 128
+priv struct LogTail {
+    data: std.bytes.Bytes = std.bytes.Bytes.new(),
+    head: u64 = 0,
+    dropped: u64 = 0,
+}
+
+// Apply the same protection to command labels and child output before
+// writing either one. Look for the last @, since userinfo can contain @.
+priv fn clean_log_line(line: str) -> str {
+    if !line.contains("://") || !line.contains("@") { return line.clone() }
+    let out = ""
+    let begin: u64 = 0
+    let i: u64 = 0
+    while i + 3 < line.len() {
+        if line.byte(i) != ':' || line.byte(i + 1) != '/' || line.byte(i + 2) != '/' {
+            i += 1
+            continue
+        }
+        i += 3
+        let start = i
+        let end = i
+        while i < line.len() {
+            let c = line.byte(i)
+            if c == '/' || c == '?' || c == '#' || std.text.is_ascii_space(c) { break }
+            if c == '@' { end = i }
+            i += 1
+        }
+        if end > start {
+            out.push(line[begin..start])
+            out.push("[redacted]")
+            begin = end
+        }
+    }
+    out.push(line[begin..])
+    out
+}
+
+priv fn keep_line(mut tail: LogTail, raw: str) {
+    let line = clean_log_line(raw)
+    let start: u64 = 0
+    if line.len() + 1 > LOG_BUDGET {
+        start = line.len() + 1 - LOG_BUDGET
+        while start < line.len() && (line.byte(start) & 0xc0u8) == 0x80u8 { start += 1 }
+        tail.dropped += start
+    }
+    let need = line.len() - start + 1
+    let head = tail.head
+    while tail.data.len() - head + need > LOG_BUDGET {
+        while head < tail.data.len() && tail.data.byte(head) != '\n' { head += 1 }
+        if head < tail.data.len() { head += 1 }
+    }
+    tail.dropped += head - tail.head
+    tail.head = head
+    if head > 128 * 1024 { tail.data.consume(head); tail.head = 0 }
+    tail.data.push_str_range(line, start, line.len() - start)
+    tail.data.push_byte('\n')
+}
+
+priv fn persist_log(job: Job, record: Transcript)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc } {
+    if job.log_key.is_empty() || !record.spawned { return }
+    // Direct terminal runs cannot be logged. Remove a previous log only
+    // after the runner actually launched a command, never on a skip.
+    if !record.log_lines {
+        mbl.save_task_log(job.log_key, .None) catch { std.os.Errno { .. } => return }
+        return
+    }
+    let tail = record.tail
+    let data = tail.data.to_str_range(tail.head, tail.data.len()) ?? return
+    if tail.dropped != 0 {
+        data = "[miseblood: ${tail.dropped} earlier bytes dropped to keep the log under 4 MiB]\n$data"
+    }
+    // Log storage is best-effort. Do not turn a successful task into an
+    // error if the state directory is unavailable or unsafe.
+    mbl.save_task_log(job.log_key, .Some(data)) catch { std.os.Errno { .. } => return }
+}
+
+test "credentialed URLs in task logs do not retain userinfo" {
+    let line = "fetch https://user:p@ss@example.invalid/repo and ssh://git:password@test/path"
+    assert clean_log_line(line) == "fetch https://[redacted]@example.invalid/repo and ssh://[redacted]@test/path"
+}

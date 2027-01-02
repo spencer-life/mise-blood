@@ -8,12 +8,21 @@ pub fn select_global(args: Vec<str>, pin: Option<bool>) -> u8
     run_with_plan(mbl.layout.config_dir(), args, [], mut plan)?
 }
 
+// Settings and explicit user configuration edits share the selection
+// editor's ownership, directory identity and atomic replacement checks.
+// Parsing still has to choose the same scope before any file is opened.
+pub fn edit_user(args: Vec<str>, target: str = "") -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let plan = Selection { global: true, installed_only: true, offline: true }
+    run_with_plan(mbl.layout.config_dir(), args, [], mut plan, target)?
+}
+
 // Defaults influence neither the local selection nor installation policy.
-// Permit only an independently approved, ordinary [tools] table or empty file.
+// Allow ordinary tools and shell aliases in the independently approved file.
 pub fn plain_defaults(doc: toml.Value, source: str) -> bool
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
     let .Table(entries) = doc else { return false }
-    if (entries.any { field => field.key != "tools" }) { return false }
+    if (entries.any { field => field.key != "tools" && field.key != "shell_alias" }) { return false }
     let dir = mbl.layout.config_dir()
     if source != std.path.join(dir, "config.toml") || !simple_project(doc, source) { return false }
     global_location(dir) ?? return false
@@ -24,28 +33,30 @@ pub fn plain_defaults(doc: toml.Value, source: str) -> bool
 }
 
 priv fn ambiguous_global() -> Issue {
-    Issue { message: "global selection requires a separate, unambiguous miseblood config.toml without overrides", status: 2 }
+    Issue { message: "global edits require a separate, unambiguous miseblood configuration", status: 2 }
 }
 
 // Include inactive profiles, override files and dotted fragment names.
 // Even a dangling link can become active on the first global write.
-priv fn foreign_files(dir: str, target: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn foreign_files(dir: str, target: str, lock: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let listing = std.sys.Fs.list_lossless(dir)?
     if !listing.invalid.is_empty() { return true }
     for entry in listing.entries {
         if !entry.name.ends_with(".toml") && entry.name != "mise.lock" { continue }
-        if std.path.resolve("$dir/${entry.name}")? == target { return true }
+        let resolved = std.path.resolve("$dir/${entry.name}")?
+        if resolved == target || resolved == lock { return true }
     }
     false
 }
 
-priv fn foreign_config(cwd: str, dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn foreign_config(cwd: str, dir: str, file: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     if !std.path.is_abs(dir) { return true }
     let root = std.path.resolve(dir)?
     if cwd == root || std.path.is_under_in(.Posix, cwd, root) { return true }
     if !std.sys.Fs.exists(root)? { return false }
-    let target = "$cwd/config.toml"
-    if foreign_files(root, target)? { return true }
+    let target = "$cwd/$file"
+    let lock = "$cwd/mise.lock"
+    if foreign_files(root, target, lock)? { return true }
     // Check the fixed fragment depth without parsing or following directories.
     let fragments = "$root/conf.d"
     if !std.sys.Fs.exists(fragments)? { return false }
@@ -56,10 +67,10 @@ priv fn foreign_config(cwd: str, dir: str) -> bool needs { std.sys.Fs } fails { 
         let path = "$fragments/${entry.name}"
         if entry.kind is .Symlink {
             let resolved = std.path.resolve(path)?
-            if !entry.name.ends_with(".toml") || resolved == target ||
+            if !entry.name.ends_with(".toml") || resolved == target || resolved == lock ||
                 (std.sys.Fs.exists(resolved)? && !(std.sys.Fs.lstat(resolved)?.kind is .File)) { return true }
         } else if entry.kind is .Dir {
-            if foreign_files(path, target)? { return true }
+            if foreign_files(path, target, lock)? { return true }
         }
     }
     false
@@ -94,7 +105,7 @@ priv fn store_target(cwd: str, home: str) -> bool
     false
 }
 
-priv fn global_location(cwd: str)
+priv fn global_location(cwd: str, file: str = "config.toml")
     needs { std.sys.Env, std.sys.Fs } fails { Issue, std.sys.IoError } {
     let project = std.path.resolve(".")?
     if (std.sys.Env.var("MISEBLOOD_USE_MISE_DIRS") ?? "0") != "0" || cwd != mbl.layout.config_dir() ||
@@ -106,7 +117,7 @@ priv fn global_location(cwd: str)
     for key in ["MISE_CONFIG_FILE", "MISE_GLOBAL_CONFIG_FILE", "MISE_GLOBAL_CONFIG_ROOT", "MISE_SYSTEM_CONFIG_FILE",
         "MISEBLOOD_CONFIG_FILE", "MISEBLOOD_GLOBAL_CONFIG_FILE", "MISEBLOOD_GLOBAL_CONFIG_ROOT",
         "MISEBLOOD_SYSTEM_CONFIG_FILE", "MISEBLOOD_OVERRIDE_CONFIG_FILE", "MISEBLOOD_INSTALLS_DIR",
-        "MISEBLOOD_WRITE_TARGETS_TOOLS", "MISEBLOOD_OVERRIDE_CONFIG_FILENAMES", "MISEBLOOD_DEFAULT_CONFIG_FILENAME",
+        "MISEBLOOD_WRITE_TARGETS_TOOLS", "MISEBLOOD_WRITE_TARGETS_ENV", "MISEBLOOD_OVERRIDE_CONFIG_FILENAMES", "MISEBLOOD_DEFAULT_CONFIG_FILENAME",
         "MISE_WRITE_TARGETS_ENV", "MISE_WRITE_TARGETS_TOOLS", "MISE_OVERRIDE_CONFIG_FILENAMES",
         "MISE_DEFAULT_CONFIG_FILENAME"] {
         if std.sys.Env.var_bytes(key).is_some() { fail ambiguous_global() }
@@ -130,14 +141,14 @@ priv fn global_location(cwd: str)
     }
     let xdg = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config"
     if cwd == xdg || cwd == "$home/.config" || store_target(cwd, home)? ||
-        std.path.resolve("$home/.tool-versions")? == "$cwd/config.toml" { fail ambiguous_global() }
+        std.path.resolve("$home/.tool-versions")? == "$cwd/$file" { fail ambiguous_global() }
     let foreign: Vec<str> = ["$home/.config/mise", "/etc/mise"]
     if xdg != "$home/.config" { foreign.push("$xdg/mise") }
     for key in ["MISE_CONFIG_DIR", "MISE_SYSTEM_CONFIG_DIR", "MISE_SYSTEM_DIR"] {
         if std.sys.Env.var_non_empty(key) is .Some(root) && !foreign.contains(root) { foreign.push(root.clone()) }
     }
     for root in foreign {
-        if foreign_config(cwd, root)? { fail ambiguous_global() }
+        if foreign_config(cwd, root, file)? { fail ambiguous_global() }
     }
     if mbl.layout.value("MISE_SYSTEM_CONFIG_DIR").is_some() && mbl.layout.value("MISE_SYSTEM_DIR").is_some() {
         fail ambiguous_global()
@@ -151,22 +162,27 @@ priv fn global_location(cwd: str)
     }
 }
 
-priv fn check_layers(dir: str, target: bool) needs { std.sys.Fs } fails { Issue, std.sys.IoError } {
+priv fn check_layers(dir: str, target: bool, allow_lock: bool = false, allow_override: bool = false) needs { std.sys.Fs } fails { Issue, std.sys.IoError } {
     let listing = std.sys.Fs.list_lossless(dir)?
     if !listing.invalid.is_empty() { fail ambiguous_global() }
     for entry in listing.entries {
         let name = entry.name
-        if target && name == "config.toml" { continue }
+        if target && (name == "config.toml" || (allow_lock && name == "mise.lock") ||
+            (allow_override && name == "config.override.toml")) { continue }
         if name == "conf.d" || name == "miserc.toml" || name == "mise.lock" || name == ".tool-versions" ||
             (name.ends_with(".toml") && (name.starts_with("config.") || name.starts_with("mise.") ||
             name.starts_with(".mise."))) { fail ambiguous_global() }
     }
 }
 
-priv fn global_guard(cwd: str, dir: std.os.Fd, pinned: str)
+priv fn global_guard(cwd: str, dir: std.os.Fd, pinned: str, allow_lock: bool = false, allow_override: bool = false)
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Issue, std.sys.IoError } {
     if !mbl.global_approved(cwd, std.sys.Fs.stat_fd(dir)?) {
         fail Issue { message: "review and approve the exact, user-owned miseblood configuration directory with miseblood trust DIR" }
     }
-    check_layers(pinned, true)?
+    check_layers(pinned, true, allow_lock, allow_override)?
+    if allow_override {
+        let _ = snapshot("$pinned/config.toml", true, true)?
+        let _ = snapshot("$pinned/config.override.toml", true, true)?
+    }
 }

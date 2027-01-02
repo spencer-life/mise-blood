@@ -17,11 +17,11 @@ priv struct TaskInfo {
     description: str,
     source: str,
     config_sources: Vec<str>,
-    depends: Vec<str>,
+    depends: Vec<std.json.Value>,
     daemons: Option<str> = .None,
     secrets: Vec<str> = [],
-    depends_post: Vec<str>,
-    wait_for: Vec<str>,
+    depends_post: Vec<std.json.Value>,
+    wait_for: Vec<std.json.Value>,
     env: Vec<str>,
     dir: str,
     hide: bool,
@@ -29,7 +29,7 @@ priv struct TaskInfo {
     raw: bool,
     interactive: bool,
     sources: Vec<str>,
-    outputs: Vec<str>,
+    outputs: std.json.Value,
     cache: CacheInfo = CacheInfo {},
     shell: Option<str>,
     skip_if: Option<str>,
@@ -37,11 +37,11 @@ priv struct TaskInfo {
     lock: Option<str>,
     retry: Option<u64> = .None,
     quiet: bool,
-    silent: bool,
+    silent: std.json.Value,
     tools: Map<str, str>,
     usage: str,
     timeout: Option<str>,
-    run: Vec<str>,
+    run: Vec<std.json.Value>,
     args: Vec<str> = [],
     file: Option<str>,
     history: Option<RunSummary> = .None,
@@ -52,7 +52,16 @@ priv fn root_tokens(s: str, root: str, cwd: str) -> str {
         .replace("{{cwd}}", cwd).replace("{{ cwd }}", cwd)
 }
 
-priv fn info(t: Task, cwd: str) -> TaskInfo {
+// Task metadata preserves the spelling of configured paths, including a
+// trailing slash or dot. The runner still resolves the working directory.
+priv fn task_display_dir(dir: str, root: str, home: str) -> str {
+    if std.path.is_abs(dir) { return dir.clone() }
+    if !home.is_empty() && (dir == "~" || dir.starts_with("~/")) { return "$home${dir[1..]}" }
+    if root.ends_with("/") { return "$root$dir" }
+    "$root/$dir"
+}
+
+priv fn info(t: Task, cwd: str, home: str = "") -> TaskInfo fails { Problem } {
     let doc = t.spec
     let entries: Vec<str> = []
     if doc.get_table("env") is .Some(env) {
@@ -76,15 +85,17 @@ priv fn info(t: Task, cwd: str) -> TaskInfo {
     TaskInfo {
         name: task_label(t), aliases: t.aliases.clone(), tags: t.tags.clone(),
         description: t.description.clone(), source: t.source.clone(), config_sources: sources,
-        depends: t.depends.clone(), depends_post: t.post.clone(), wait_for: t.wait_for.clone(),
-        env: entries, dir: std.path.normalize(std.path.join(t.root, dir)),
+        depends: dependency_json(t.depends)?, depends_post: dependency_json(t.post)?, wait_for: dependency_json(t.wait_for)?,
+        env: entries, dir: task_display_dir(dir, t.root, home),
         hide: t.hidden, global: t.global, raw: doc.get_bool("raw") ?? false,
         interactive: doc.get_bool("interactive") ?? false, sources: t.sources.clone(),
-        outputs: t.outputs.clone(), shell: doc.get_str("shell"), skip_if: doc.get_str("skip_if"),
+        cache: t.cache.clone(), outputs: output_metadata(t)?, shell: doc.get_str("shell"), skip_if: doc.get_str("skip_if"),
         mise_env: doc.get_str("mise_env"), lock: doc.get_str("lock"),
-        quiet: doc.get_bool("quiet") ?? false, silent: doc.get_bool("silent") ?? false,
-        tools: requested, usage: t.usage.clone(), timeout: doc.get_str("timeout"),
-        run: t.run.clone(), file: if t.file.is_empty() { .None } else { .Some(t.file.clone()) },
+        quiet: doc.get_bool("quiet") ?? false,
+        silent: if doc.get_str("silent") is .Some(value) { .Str(value.clone()) }
+            else { .Bool(doc.get_bool("silent") ?? false) },
+        tools: requested, usage: t.usage.clone(), timeout: doc.get_str("timeout"), retry: t.retry,
+        run: run_json(t)?, file: if t.file.is_empty() { .None } else { .Some(t.file.clone()) },
     }
 }
 
@@ -132,23 +143,6 @@ priv struct Usage {
     unknown_flags: Option<bool> = .None,
 }
 
-// The JSON schema uses strings for bare dependencies and arrays for calls
-// with arguments. The help line flattens each call without shell quoting.
-priv fn detail_dependencies(mut detail: Map<str, std.json.Value>, key: str, deps: Vec<str>) -> Vec<str> fails { Problem } {
-    let labels: Vec<str> = []
-    if deps.is_empty() { return labels }
-    let values: Vec<std.json.Value> = []
-    for dep in deps {
-        let words = split_words(dep)?
-        if words.is_empty() { fail invalid("empty task dependency") }
-        labels.push(std.text.join(words, " "))
-        if words.len() == 1 { values.push(.Str(words[0].clone())) }
-        else { values.push(std.json.Value.parse(std.json.encode(words)) ?? fail invalid("invalid dependency")) }
-    }
-    detail.insert(key.clone(), std.json.Value.parse(std.json.encode(values)) ?? fail invalid("invalid dependencies"))
-    labels
-}
-
 // Describe the configuration without opening dotenv files or resolving values.
 priv fn detail_env(raw: toml.Value) -> Vec<str> fails { Problem } {
     let .Table(entries) = raw else { fail unsupported("task environment metadata") }
@@ -168,17 +162,14 @@ priv fn detail_env(raw: toml.Value) -> Vec<str> fails { Problem } {
     values
 }
 
-priv fn detail_json(row: TaskInfo) -> str fails { Problem } {
-    detail_with_usage(row, declaration_metadata(row)?)?
+priv fn detail_json(row: TaskInfo, before: Vec<str> = []) -> str fails { Problem } {
+    detail_with_usage(row, declaration_metadata(row)?, before)?
 }
 
-priv fn detail_with_usage(row: TaskInfo, schema: Usage) -> str fails { Problem } {
+priv fn detail_with_usage(row: TaskInfo, schema: Usage, before: Vec<str>) -> str fails { Problem } {
     let usage = schema.clone()
     let detail: Map<str, std.json.Value> = std.json.decode(std.json.encode(row)) ?? fail invalid("invalid task metadata")
     for key in ["usage", "args", "global", "timeout"] { let _ = detail.shift_remove(key) }
-    let before = detail_dependencies(mut detail, "depends", row.depends)?
-    let _ = detail_dependencies(mut detail, "depends_post", row.depends_post)?
-    let _ = detail_dependencies(mut detail, "wait_for", row.wait_for)?
     if !before.is_empty() { usage.cmd.before_help_long = .Some("- Depends: ${std.text.join(before, ", ")}") }
     let spec = std.json.Value.parse(std.json.encode(usage)) ?? fail invalid("invalid task schema")
     detail.insert("usage_spec", spec)
@@ -188,15 +179,15 @@ priv fn detail_with_usage(row: TaskInfo, schema: Usage) -> str fails { Problem }
 priv fn print_info(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let name: str = ""
     for i in 1..args.len() {
-        if args[i] == "--json" { continue }
+        if args[i] == "--json" || args[i] == "-J" { continue }
         if !name.is_empty() || args[i].starts_with("-") { fail unsupported("tasks info ${args[i]}") }
         name = args[i].clone()
     }
     if name.is_empty() { fail invalid("tasks info expects a task name") }
     let .Some(t) = b.tasks.get_view(canonical_name(b, name)) else { fail invalid("unknown task: $name") }
-    if args.contains("--json") {
+    if args.contains("--json") || args.contains("-J") {
         let root = history_root(p)
-        let item = info(t, p.cwd)
+        let item = info(t, p.cwd, std.sys.home_dir() ?? "")?
         // A file reference is stored as written in the metadata. Check its
         // resolved target before reading any additional usage declarations.
         if !t.file.is_empty() && t.file != t.source {
@@ -210,9 +201,9 @@ priv fn print_info(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, s
         if !item.usage.is_empty() && !t.blocked.is_empty() { fail unsupported(t.blocked) }
         if t.spec.get("env") is .Some(raw) { item.env = detail_env(raw)? }
         item.history = history_index(root, [t.name.clone()], "").get_cloned(t.name)
-        if has_declarations(item.run) && declarations_disabled(p)? {
-            output(detail_with_usage(item, usage_metadata(item)?)?)?
-        } else { output(detail_json(item)?)? }
+        if has_declarations(run_scripts(item)) && declarations_disabled(p)? {
+            output(detail_with_usage(item, usage_metadata(item)?, dependency_labels(t.depends))?)?
+        } else { output(detail_json(item, dependency_labels(t.depends))?)? }
         output("\n")?
         return
     }
@@ -223,7 +214,7 @@ priv fn print_info(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, s
         result.push("Aliases: ${std.text.escape_term_hazards(std.text.join(t.aliases, ", "))}\n")
     }
     if !t.depends.is_empty() {
-        result.push("Depends on: ${std.text.escape_term_hazards(std.text.join(t.depends, ", "))}\n")
+        result.push("Depends on: ${std.text.escape_term_hazards(std.text.join(dependency_labels(t.depends), ", "))}\n")
     }
     if !t.run.is_empty() { result.push("\nRun:\n  ${terminal_block(std.text.join(t.run, "\n  "))}\n") }
     if !t.file.is_empty() { result.push("File: ${std.text.escape_term_hazards(t.file)}\n") }
@@ -237,31 +228,23 @@ priv fn pad(text: str, width: u64) -> str {
 
 priv fn list_tasks(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
     let cwd = p.cwd
-    let tags: Vec<str> = []
-    let i: u64 = 0
-    while i < args.len() {
-        match args[i] {
-            "ls" | "list" | "--name-only" | "--json" | "--global" | "--local" | "--no-global" |
-            "-g" | "-l" | "--include-global" | "--hidden" | "--no-header" | "--no-headers" |
-            "-x" | "--extended" => {}
-            "--tag" => tags.push(option_value(args, mut i)?)
-            _ => fail unsupported("tasks ${args[i]}")
-        }
-        i += 1
+    let opts = task_list_options(args)?
+    if !opts.task.is_empty() && (opts.task != "list" || b.tasks.contains(canonical_name(b, "list"))) {
+        if opts.custom || opts.ls { fail invalid("task list options cannot be used with task info") }
+        let detail: Vec<str> = ["info", opts.task.clone()]
+        if opts.json { detail.push("--json") }
+        print_info(b, detail, p)?
+        return
     }
-    let json = args.contains("--json")
-    let extended = args.contains("--extended") || args.contains("-x")
-    let names_only = args.contains("--name-only")
-    if names_only && (extended || json) { fail invalid("--name-only conflicts with --json and --extended") }
-    let names: Vec<str> = []
-    for t in b.tasks.values_view() {
-        if t.hidden && !args.contains("--hidden") { continue }
-        let matched = tags.is_empty()
-        for tag in tags { if t.tags.contains(tag) { matched = true } }
-        if !matched { continue }
-        names.push(t.name.clone())
+    let names = selected_tasks(b, opts, p)?
+    if opts.complete {
+        print_task_candidates(b, names, opts.word)?
+        return
     }
-    names.sort()
+    if opts.usage { export_task_usage(b, names, p)?; return }
+    let names_only = opts.names_only
+    let extended = opts.extended
+    let json = opts.json
     if names_only {
         let text = ""
         for name in names {
@@ -280,9 +263,10 @@ priv fn list_tasks(b: Book, args: Vec<str>, p: Project) needs { std.sys.Stdio, s
     let records: std.BTreeMap<str, RunSummary> = if !names.is_empty() {
         history_index(history_root(p), names, "")
     } else { std.BTreeMap.new() }
+    let home = std.sys.home_dir() ?? ""
     for name in names {
         let .Some(t) = b.tasks.get_view(name) else { continue }
-        let item = info(t, cwd)
+        let item = info(t, cwd, home)?
         item.history = records.get_cloned(t.name)
         rows.push(item)
     }
@@ -297,9 +281,10 @@ priv struct SourceInfo {
     override: bool = false,
 }
 
-priv fn show_sources(p: Project, args: Vec<str>) needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+priv fn show_sources(p: Project, args: Vec<str>) needs { std.sys.Stdio, std.sys.Env } fails { Problem, std.sys.IoError } {
     for arg in args {
-        if arg != "ls" && arg != "list" && arg != "--json" && arg != "--no-header" {
+        if arg != "ls" && arg != "list" && arg != "--json" && arg != "-J" && arg != "--no-header" &&
+            arg != "--no-headers" && arg != "--truncate" && arg != "--no-truncate" {
             fail unsupported("config $arg")
         }
     }
@@ -315,16 +300,30 @@ priv fn show_sources(p: Project, args: Vec<str>) needs { std.sys.Stdio } fails {
                 for entry in entries { names.push(entry.key.clone()) }
             }
         }
-        rows.push(SourceInfo { path: f.source.clone(), tools: names })
+        rows.push(SourceInfo { path: f.source.clone(), tools: names, override: override_layer(f) })
     }
-    rows.reverse()
-    if args.contains("--json") {
+    if args.contains("--json") || args.contains("-J") {
+        rows.reverse()
         output(std.json.encode_pretty(rows))?
         output("\n")?
     } else {
+        let home = std.sys.Env.var_non_empty("HOME") ?? ""
+        let paths: Vec<str> = []
+        let tools: Vec<str> = []
+        let width: u64 = 0
+        let names_width: u64 = 0
         for row in rows {
+            let path = if !home.is_empty() && row.path.starts_with("$home/") { "~${row.path[home.len()..]}" }
+                else { row.path.clone() }
             let names = if row.tools.is_empty() { "(none)" } else { std.text.join(row.tools, ", ") }
-            output("${row.path}  $names\n")?
+            width = std.num.max(width, path.len())
+            names_width = std.num.max(names_width, names.len())
+            paths.push(path)
+            tools.push(names)
+        }
+        for i in 0..rows.len() {
+            let names = if rows[i].override { "${pad(tools[i], names_width)}override" } else { tools[i].clone() }
+            output("${pad(paths[i], width)}$names\n")?
         }
     }
 }

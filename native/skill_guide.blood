@@ -1,0 +1,33 @@
+namespace mbl
+
+priv const SKILL_INTRO: str = "This project uses miseblood for tools, environment variables and tasks. Run `miseblood status` to inspect the project before changing its setup."
+
+// Accept only the two project guides. A link between the guides is safe when
+// its destination is the single regular file verified by generation_read.
+priv fn skill_guide(base: str) -> Option<GeneratedFile>
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    for name in ["AGENTS.md", "CLAUDE.md"] {
+        let path = std.path.join(base, name)
+        let .Some(info) = status_stat(path)? else { continue }
+        if info.kind is .Symlink {
+            let target = std.sys.Fs.read_link(path)?
+            let other = if name == "AGENTS.md" { "CLAUDE.md" } else { "AGENTS.md" }
+            if target != other && target != "./$other" { fail invalid("unexpected guide symlink") }
+            path = std.path.join(base, other)
+        }
+        let text = generation_read(path)?
+        if text.contains("miseblood status") { return .None }
+        let sep = if text.is_empty() || text.ends_with("\n\n") { "" } else if text.ends_with("\n") { "\n" } else { "\n\n" }
+        return .Some(GeneratedFile { path, body: "$text$sep$SKILL_INTRO\n", expected: .Some(text) })
+    }
+    .Some(GeneratedFile { path: "$base/AGENTS.md", body: "$SKILL_INTRO\n" })
+}
+
+priv fn alias_skills(base: str) needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let dir = open_store_directory("$base/.claude", .Create)?
+    defer std.os.DirFd.close_quiet(move dir)
+    std.os.symlinkat("../.agents/skills", dir, "skills") catch {
+        std.os.Errno { code } if code == std.os.EEXIST => return,
+        e => fail e,
+    }
+}

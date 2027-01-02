@@ -1,0 +1,136 @@
+namespace mbl
+
+priv struct LockPlan {
+    target: LockTarget,
+    pair: mbl.editor.LockPair,
+    original: toml.Value,
+    text: str,
+    config: str,
+    work: Vec<LockResolution>,
+}
+
+priv struct LockDraft {
+    target: LockTarget,
+    pair: mbl.editor.LockPair,
+    text: str,
+    config: str,
+    changes: Vec<LockChange>,
+    preview: str,
+}
+
+priv fn lock_plan(p: Project, target: LockTarget, o: LockOptions) -> Option<LockPlan>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    if target.requests.is_empty() { return .None }
+    let pair = editable_pair(p, target, o)?
+    let original = parsed(pair.lock_text, target.path)?
+    let _ = lock_revision_number(original)?
+    if original.get("tools").is_some() && original.get_table("tools").is_none() { fail invalid("invalid tools table") }
+    let keys = generation_platforms(original, o, target.requests)?
+    let text = if o.upgrade { upgrade_lock_format(pair.lock_text, target)? } else { pair.lock_text.clone() }
+    let doc = parsed(text, target.path)?
+    let ops: Vec<toml.EditOp> = []
+    let work: Vec<LockResolution> = []
+    let active = target.clone()
+    active.requests.clear()
+    for request in target.requests {
+        if !(keys.any { key => supports_platform(request, key) }) { continue }
+        let req = request.clone()
+        let version = o.selectors.lookup(req.name) ?? ""
+        if !version.is_empty() {
+            let siblings = target.requests.filter { other => other.name == req.name }
+            if siblings.len() != 1 { fail invalid("an explicit version needs a single configured request") }
+            req.spec = lock_override(pair, request, version, mut ops)?
+        }
+        let next = lock_resolution(p, o, target, req, request.spec, doc, keys)?
+        if next is .Some(item) { work.push(item.clone()) }
+        active.requests.push(req)
+    }
+    if active.requests.is_empty() { return .None }
+    let config = lock_edit(pair.config_text, ops)?
+    let changed = parsed(config, pair.config_file)?
+    for req in active.requests {
+        if !req.editable { continue }
+        let tools = changed.get_table("tools") ?? fail invalid("missing tools table")
+        if tools.get_str(req.key) != .Some(req.spec.clone()) { fail invalid("unexpected tool request after editing") }
+    }
+    .Some(LockPlan { target: active, pair, original, text, config, work })
+}
+
+priv fn lock_draft(p: Project, plan: LockPlan, o: LockOptions) -> LockDraft
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Clock, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let updates = resolve_lock_updates(p, o, plan.work)?
+    let generated = updated_lock(plan.text, updates)?
+    let text = record_exclusions(generated, plan.target, o)?
+    let doc = parsed(text, plan.target.path)?
+    let checks = check_lock_target(plan.target, .Some(doc.clone()), o)?
+    for check in checks {
+        if !check.problems.is_empty() { fail invalid(check.problems[0]) }
+    }
+    let changes = lock_changes(plan.original, doc, plan.target)?
+    let preview = if o.dry && !o.quiet && !o.json {
+        preview_lock(plan, doc, text != plan.pair.lock_text, o)?
+    } else { "" }
+    LockDraft { target: plan.target.clone(), pair: plan.pair.clone(), text, config: plan.config.clone(), changes, preview }
+}
+
+priv fn lock_changed(draft: LockDraft) -> bool {
+    draft.text != draft.pair.lock_text || draft.config != draft.pair.config_text
+}
+
+priv fn describe_lock(draft: LockDraft, o: LockOptions) -> str {
+    if o.dry { return draft.preview.clone() }
+    let path = std.text.escape_term_hazards(draft.target.path)
+    if !lock_changed(draft) { return "✓ $path is up to date\n" }
+    let summary = "Updated $path\n"
+    if draft.config != draft.pair.config_text {
+        let config = std.text.escape_term_hazards(std.path.join(draft.pair.cwd, draft.pair.config_file))
+        summary.push("Updated $config\n")
+    }
+    for change in draft.changes {
+        let old = if change.old_versions.is_empty() { "" } else { "${std.text.join(change.old_versions, ", ")} → " }
+        summary.push("  ${change.name} $old${std.text.join(change.new_versions, ", ")}\n")
+    }
+    if draft.changes.is_empty() { summary.push("  Refresh lockfile metadata\n") }
+    summary
+}
+
+priv fn generate_locks(p: Project, targets: Vec<LockTarget>, o: LockOptions) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Stdio }
+    fails { Problem, std.sys.IoError } {
+    check_lock_policy(p, o)?
+    // Refuse unsupported inputs before consulting any public feed.
+    let plans: Vec<LockPlan> = []
+    for target in targets {
+        let .Some(plan) = lock_plan(p, target, o)? else { continue }
+        plans.push(plan)
+    }
+    for name in o.selectors.keys_view() {
+        if (o.selectors.lookup(name) ?? "").is_empty() { continue }
+        let count: u64 = 0
+        for plan in plans {
+            if (plan.target.requests.any { req => req.name == name }) { count += 1 }
+        }
+        if count != 1 { fail invalid("select one lockfile and platform for an explicit tool version") }
+    }
+    let drafts: Vec<LockDraft> = []
+    let changes: Vec<LockChange> = []
+    let summary = ""
+    for plan in plans {
+        let draft = lock_draft(p, plan, o)?
+        if !o.json && !o.quiet { summary.push(describe_lock(draft, o)) }
+        for row in draft.changes { changes.push(row.clone()) }
+        if lock_changed(draft) { drafts.push(draft) }
+    }
+    // One directory lock guards one config/lockfile pair. Resolve the full
+    // scope before publishing anything, and refuse a cross-directory split.
+    if !o.dry {
+        if drafts.len() > 1 { fail invalid("lock one changed scope at a time using --local or a tool selector") }
+        for draft in drafts {
+            check_lock_snapshots(draft.target)?
+            mbl.editor.write_lock_pair(draft.pair, draft.text, draft.config)?
+        }
+    }
+    if o.json { output("${std.json.encode_pretty(changes)}\n")? }
+    else if !o.quiet { output(if summary.is_empty() { "! No tools configured to lock\n" } else { summary })? }
+    0
+}

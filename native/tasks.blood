@@ -11,16 +11,20 @@ priv struct Task {
     file: str = "",
     description: str = "",
     aliases: Vec<str> = [],
-    depends: Vec<str> = [],
-    post: Vec<str> = [],
-    wait_for: Vec<str> = [],
+    depends: Vec<Dependency> = [],
+    post: Vec<Dependency> = [],
+    wait_for: Vec<Dependency> = [],
     run: Vec<str> = [],
+    entries: Map<u64, toml.Value> = Map.new(),
     sources: Vec<str> = [],
     outputs: Vec<str> = [],
     tags: Vec<str> = [],
     hidden: bool = false,
     usage: str = "",
     blocked: str = "",
+    cache: CacheInfo = CacheInfo {},
+    retry: Option<u64> = .None,
+    global_env: Vec<str> = [],
     extra_sources: Vec<str> = [],
     from_script: bool = false,
 }
@@ -68,8 +72,14 @@ priv fn task_spec(name: str, raw: toml.Value, root: str, source: str, global: bo
         t.post = dependency_list(raw, "depends_post")?
         t.wait_for = dependency_list(raw, "wait_for")?
         t.sources = field_list(raw, "sources")?
-        t.outputs = field_list(raw, "outputs")?
-        t.run = field_list(raw, "run")?
+        if raw.get("outputs") is .Some(.Table(options)) {
+            for option in options {
+                if option.key != "auto" || !(option.value is .Bool(_)) {
+                    fail invalid("expected outputs.auto to be a boolean")
+                }
+            }
+        } else { t.outputs = field_list(raw, "outputs")? }
+        if raw.get("run") is .Some(value) { task_run(mut t, value)? }
         t.usage = raw.get_str("usage") ?? ""
         if raw.get_str("file") is .Some(path) {
             t.file = std.path.join(root, path)
@@ -79,19 +89,42 @@ priv fn task_spec(name: str, raw: toml.Value, root: str, source: str, global: bo
                 "description" | "dir" | "file" | "shell" | "usage" | "timeout" | "skip_if" => {
                     if !(e.value is .Str(_)) { fail invalid("expected text for $name.${e.key}") }
                 }
-                "raw" | "quiet" | "silent" | "interactive" | "raw_args" | "hide" => {
+                "output" => {
+                    let .Str(mode) = e.value else { fail invalid("expected a task output style") }
+                    let _ = task_style(mode)?
+                }
+                "silent" => {
+                    if !(e.value is .Bool(_)) && !(e.value is .Str("stdout")) && !(e.value is .Str("stderr")) {
+                        fail invalid("expected a boolean, stdout or stderr for $name.silent")
+                    }
+                }
+                "raw" | "quiet" | "interactive" | "raw_args" | "hide" => {
                     if !(e.value is .Bool(_)) { fail invalid("expected a boolean for $name.${e.key}") }
                 }
                 "env" | "tools" | "vars" => {
                     if !(e.value is .Table(_)) { fail invalid("expected a table for $name.${e.key}") }
                 }
                 "alias" | "tags" | "depends" | "depends_post" | "wait_for" | "sources" | "outputs" | "run" => {}
+                "cache" => t.cache = cache_info(e.value)?
+                "retry" => {
+                    let .Int(count) = e.value else { fail invalid("expected integer task retries") }
+                    if count < 0 || count > 4294967295 { fail invalid("task retry is out of range") }
+                    t.retry = .Some(count.to_u64())
+                }
+                "watch" => {
+                    let .Table(options) = e.value else { fail invalid("expected task watch settings") }
+                    for field in options {
+                        if field.key != "no_vcs_ignore" || !(field.value is .Bool(_)) {
+                            fail invalid("expected watch.no_vcs_ignore to be a boolean")
+                        }
+                    }
+                }
                 "run_windows" if e.value is .Array(a) && a.is_empty() => {}
                 _ => t.blocked = "task $name uses ${e.key}"
             }
         }
     } else {
-        t.run = as_list(raw, "run")?
+        task_run(mut t, raw)?
     }
     t
 }
@@ -295,6 +328,7 @@ priv fn tasks_at(mut b: Book, p: Project, root: str, global: bool) needs { std.s
     }
     while b.excluded.len() > boundary { let _ = b.excluded.pop() ?? break }
     merge_scope(mut b, p, root, global, selected)?
+    task_defaults(mut b, p, root, global)?
 }
 
 // The short spelling selects all remaining siblings in lexical order.
@@ -328,6 +362,7 @@ priv fn task_book(p: Project, cli: Cli) -> Book needs { std.sys.Fs, std.sys.Rand
     }
     for root in p.roots { tasks_at(mut b, p, root, false)? }
     if !b.scripts.is_empty() { index_scripts(mut b) }
+    task_cache_defaults(mut b, p)?
     for t in b.tasks.values_view() {
         for alias in t.aliases { b.aliases.insert(alias.clone(), t.name.clone()) }
     }
@@ -344,7 +379,7 @@ priv fn canonical_name(b: Book, name: str) -> str {
 test "short and long task definitions" {
     let doc = parsed("alias = ['b']\nrun = ['one', 'two']\ndepends = 'fetch'", "test")?
     let t = task_spec("build", doc, "/p", "/p/mise.toml", false)?
-    assert t.aliases == ["b"] && t.run == ["one", "two"] && t.depends == ["fetch"]
+    assert t.aliases == ["b"] && t.run == ["one", "two"] && dependency_labels(t.depends) == ["fetch"]
     assert file_name("lint.sh") == "lint"
     assert file_name("test.unit") == "test.unit"
     assert task_spec("a", .Str("true"), "/", "/mise.toml", false)?.run == ["true"]

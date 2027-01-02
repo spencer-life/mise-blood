@@ -1,0 +1,159 @@
+namespace mbl
+
+priv fn bom_root(cwd: str) -> str needs { std.sys.Fs } {
+    let path = cwd.clone()
+    while true {
+        if (try std.sys.Fs.lstat(std.path.join(path, ".git"))).is_ok() { return path }
+        let parent = std.path.parent(path) ?? break
+        if parent == path || parent.is_empty() { break }
+        path = parent
+    }
+    cwd.clone()
+}
+
+priv fn bom_path(value: str, root: str = "") -> str needs { std.sys.Env } {
+    if !root.is_empty() && below(value, root) {
+        return std.text.strip_prefix(value, if root == "/" { "/" } else { "$root/" }) ?? value.clone()
+    }
+    let home = std.sys.Env.var_non_empty("MISE_TILDE_HOME") ?? std.sys.home_dir() ?? ""
+    if !home.is_empty() && below(value, home) { return "~${value[home.len()..]}" }
+    value.clone()
+}
+
+priv fn bom_version(value: str) -> str needs { std.sys.Env } fails { Problem } {
+    if value.starts_with("path:") {
+        if value.contains("://") || value.contains("?") || value.contains("{{") ||
+            std.text.escape_term_hazards(value) != value { fail invalid("invalid SBOM path") }
+        return "path:${bom_path(value[5..].clone())}"
+    }
+    let label = std.text.strip_prefix(value, "prefix:") ?? value.clone()
+    if !value.is_empty() && label != "*" && !release_label(label) && mbl.tools.node_alias(value).is_none() {
+        fail invalid("invalid SBOM version label")
+    }
+    value.clone()
+}
+
+priv fn bom_options(p: Project, req: mbl.tools.BomRequest, mut item: BomComponent) {
+    let .Some(layer) = p.files.find { f => f.source == req.source } else { return }
+    let .Some(tools) = layer.doc.get_table("tools") else { return }
+    let .Some(data) = tools.get_table(req.name) else { return }
+    for name in ["api_url", "channel", "index", "registry", "registry_url", "source", "url"] {
+        let .Some(raw) = data.get_str(name) else { continue }
+        let cleaned = if release_label(raw) { raw.clone() } else { bom_url(raw) }
+        if !cleaned.is_empty() { bom_property(mut item, "option:$name", cleaned) }
+    }
+}
+
+priv fn bom_key_options(item: BomComponent) -> Vec<BomProperty> {
+    item.properties.filter { p => p.name.starts_with("mise:option:") }
+}
+
+priv fn bom_merge(mut list: Vec<BomComponent>, next: BomComponent) {
+    let options = bom_key_options(next)
+    for old in mut list {
+        if old.backend != next.backend || old.version != next.version || old.identity.purl != next.identity.purl { continue }
+        if bom_key_options(old) != options { continue }
+        for entry in next.properties {
+            if !old.properties.contains(entry) { old.properties.push(entry.clone()) }
+        }
+        for reference in next.references { bom_reference(mut old, reference) }
+        return
+    }
+    list.push(next.clone())
+}
+
+priv fn bom_add(p: Project, root: str, req: mbl.tools.BomRequest, doc: toml.Value, mut bom: Bom)
+    needs { std.sys.Fs, std.sys.Env } fails { Problem, std.sys.IoError } {
+    let original = bom_version(req.requested)?
+    let pins = lock_records(doc, req.name)?
+    let slot: Option<u64> = if req.requested == "system" || req.requested.starts_with("path:") {
+        .None
+    } else { lock_slot(pins, req.requested)? }
+    let backend = req.backend.clone()
+    let row = toml.Value.Table([])
+    let version = ""
+    if slot is .Some(index) {
+        row = lock_row(doc, req.name, index)?
+        version = pins[index].version.clone()
+        if !pins[index].backend.is_empty() { backend = pins[index].backend.clone() }
+    } else { version = bom_version(mbl.tools.bom_local_version(req)?)? }
+    if backend.is_empty() { backend = req.name.clone() }
+    let (_, extra) = mbl.tools.lock_selector(backend) ?? fail invalid("unsupported SBOM backend")
+    if !extra.is_empty() { fail invalid("invalid SBOM backend label") }
+    let platforms = bom_platforms(row)?
+    let urls: Vec<str> = []
+    for key in platforms {
+        let .Some(info) = lock_platform(row, key)? else { continue }
+        if info.get_str("url") is .Some(value) { urls.push(bom_url(value)) }
+    }
+    let identity = bom_identity(backend, version, urls)
+    let item = BomComponent { name: req.name.clone(), backend: backend.clone(), version: version.clone(), identity }
+    bom_property(mut item, "backend", backend)
+    bom_property(mut item, "requested", original)
+    bom_property(mut item, "source", bom_path(req.source, root))
+    if version.is_empty() {
+        bom_property(mut item, "resolved", "false")
+        bom_merge(mut bom.pending, item)
+        return
+    }
+    bom_property(mut item, "locked", if slot.is_some() { "true" } else { "false" })
+    bom_options(p, req, mut item)
+    let vcs = item.identity.vcs.clone()
+    if !vcs.is_empty() { bom_reference(mut item, BomReference { r#type: "vcs", url: vcs }) }
+    for key in platforms {
+        let .Some(info) = lock_platform(row, key)? else { continue }
+        bom_platform(mut item, key, info)?
+    }
+    for key in field_list(row, "unsupported_platforms")? {
+        if !release_label(key) { fail invalid("invalid lock platform name") }
+        bom_property(mut item, "unsupported_platform", key)
+    }
+    bom_merge(mut bom.components, item)
+}
+
+priv fn bom_collect(p: Project, root: str, local: bool, mut bom: Bom)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let scope = p.clone()
+    if local { scope.files = p.files.filter { layer => !layer.global } }
+    let requests = mbl.tools.bom_requests(tool_catalog(scope)?, local)?
+    let locks: Map<str, toml.Value> = Map.new()
+    for req in requests {
+        let file = req.lockfile.clone()
+        if !locks.contains(file) {
+            let data = toml.Value.Table([])
+            if !file.is_empty() {
+                require_trust(p, file)?
+                data = lock_document(LockTarget { path: file.clone(), root: p.cwd.clone() })? ?? toml.Value.Table([])
+            }
+            locks.insert(file.clone(), data)
+        }
+        let doc = locks.get_view(file) ?? fail invalid("missing SBOM input")
+        bom_add(scope, root, req, doc, mut bom)?
+    }
+}
+
+priv fn sbom_command(p: Project, cli: Cli) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { Problem, std.sys.IoError } {
+    let local = cli.local_only
+    let mono = flag_env("MISE_MONOREPO")?
+    for arg in cli.rest {
+        match arg {
+            "--no-global" => local = true
+            "--monorepo" => mono = true
+            "--json" | "-J" | "--quiet" | "-q" => {}
+            _ => fail invalid("usage: miseblood sbom [--no-global] [--monorepo]")
+        }
+    }
+    let projects = inventory_projects(p, cli, mono)?
+    let root = bom_root(p.cwd)
+    let project = root.clone()
+    for layer in projects[0].files { if !layer.global { project = layer.root.clone() } }
+    let bom = Bom { project: std.path.file_name(project) ?? "project" }
+    for child in projects { bom_collect(child, root, local, mut bom)? }
+    output("${bom_document(bom)?}\n")?
+    if bom.pending.is_empty() { return 0 }
+    let names = bom.pending.map { entry => entry.name.clone() }
+    std.sys.Stdio.write_err_bytes("miseblood: listed without a resolved version: ${std.text.join(names, ", ")}\n")?
+    1
+}

@@ -1,0 +1,85 @@
+namespace mbl.tools
+
+priv struct AliasRow {
+    name: str,
+    key: str,
+    version: str,
+}
+
+priv fn alias_table(aliases: ToolAliases, filter: str, header: bool)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let known = aliases.versions.clone()
+    for name in ["java", "node"] {
+        let entries = known.lookup(name) ?? Map.new()
+        let names: Vec<str> = ["lts"]
+        if name == "node" {
+            for code in node_codenames() { names.push("lts-$code") }
+        }
+        for key in names {
+            if entries.contains(key) { continue }
+            if version_alias(aliases, name, key) is .Some(version) { entries.insert(key.clone(), version) }
+        }
+        known.insert(name.clone(), entries)
+    }
+    let tools = known.keys()
+    tools.sort()
+    let rows: Vec<AliasRow> = []
+    if header && std.sys.Stdio.is_tty(1) { rows.push(AliasRow { name: "tool", key: "alias", version: "version" }) }
+    for name in tools {
+        if !filter.is_empty() && filter != name { continue }
+        let .Some(entries) = known.get_view(name) else { continue }
+        for key in entries.keys_view() {
+            if name == "node" && key.starts_with("lts/") { continue }
+            let version = entries.lookup(key) ?? continue
+            rows.push(AliasRow { name: name.clone(), key: key.clone(), version })
+        }
+    }
+    let left: u64 = 0
+    let middle: u64 = 0
+    for row in rows {
+        left = std.num.max(left, row.name.len())
+        middle = std.num.max(middle, row.key.len())
+    }
+    let lines: Vec<str> = []
+    for row in rows {
+        let space = std.text.repeat(" ", left + 2 - row.name.len())
+        let gap = std.text.repeat(" ", middle + 1 - row.key.len())
+        lines.push("${row.name}$space${row.key}$gap${row.version}")
+    }
+    std.sys.Stdio.write_out("${std.text.join(lines, "\n")}\n")?
+}
+
+pub fn query_aliases(aliases: ToolAliases, args: Vec<str>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if aliases.invalid { return reject("unsupported tool alias") }
+    let first = args.get(0) ?? ""
+    if first == "get" {
+        if args.len() != 3 { return misuse("expected tool-alias get TOOL ALIAS") }
+        let name = alias_tool(args[1]) ?? return misuse("invalid tool name")
+        let value = version_alias(aliases, name, args[2]) ?? return reject("unknown tool or version alias")
+        std.sys.Stdio.write_out("$value\n")?
+        return 0
+    }
+    let listing = first == "ls" || first == "list"
+    let i: u64 = if listing { 1 } else { 0 }
+    let filter = ""
+    let header = true
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--no-header" && header { header = false; i += 1; continue }
+        if !filter.is_empty() { return misuse("expected one tool filter") }
+        let tool = ""
+        if listing && !arg.starts_with("-") { tool = arg.clone() }
+        else if !listing && (arg == "-p" || arg == "--plugin" || arg == "--tool") {
+            i += 1
+            tool = args.get(i) ?? return misuse("missing tool filter")
+        } else if !listing && (arg.starts_with("--plugin=") || arg.starts_with("--tool=") || arg.starts_with("-p=")) {
+            let pair = std.text.split_once(arg, "=") ?? return misuse("missing tool filter")
+            tool = pair.after
+        } else if !listing && arg.starts_with("-p") { tool = arg[2..].clone() }
+        else { return misuse("expected tool-alias ls [TOOL] or get TOOL ALIAS") }
+        filter = alias_tool(tool) ?? return misuse("invalid tool name")
+        i += 1
+    }
+    alias_table(aliases, filter, header)?
+    0
+}

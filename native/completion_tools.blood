@@ -1,0 +1,89 @@
+namespace mbl
+
+@derive(Copy)
+priv enum CompletionTools { None, Project, Installed, Catalog, Overrides, Aliases }
+
+priv fn attached_completions(option: str, words: str) -> Suggestions {
+    let values: Vec<str> = []
+    for word in std.text.split_whitespace(words) { values.push("$option$word") }
+    Suggestions { words: std.text.join(values, " ") }
+}
+
+priv fn completion_tool_context(cli: Cli, last: str) -> CompletionTools {
+    let options: Vec<str> = ["--archive", "-j", "--jobs", "--minimum-release-age", "--before", "--dir", "--prefix"]
+    if options.contains(last) { return .None }
+    match cli.verb {
+        "shell-alias" if last == "get" || last == "unset" || last == "remove" || last == "rm" || last == "del" || last == "delete" => .Aliases
+        "current" | "unuse" | "upgrade" | "up" | "outdated" => .Project
+        "shell" | "sh" if cli.rest.contains("--unset") || cli.rest.contains("-u") => .Overrides
+        "shell" | "sh" | "where" | "env" | "exec" | "ls" | "list" | "uninstall" => .Installed
+        "install" | "i" | "use" | "tool" | "latest" | "registry" | "search" |
+        "ls-remote" | "list-remote" | "list-all" => .Catalog
+        _ => .None
+    }
+}
+
+priv fn completion_requests(cli: Cli, prefix: str) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let project = discover(cli)?
+    if project.trusted.is_empty() { return [] }
+    check_policy(project)?
+    let catalog = tool_catalog(project)?
+    let out: Vec<str> = []
+    for key in catalog.requests.keys_view() {
+        if key.starts_with(prefix) { out.push(key.clone()) }
+    }
+    out
+}
+
+priv fn completion_aliases(cli: Cli) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if cli.no_config { return [] }
+    let project = shell_project(cli)?
+    let names: Vec<str> = []
+    for layer in project.files {
+        let .Some(.Table(entries)) = layer.doc.get("shell_alias") else { continue }
+        for entry in entries {
+            if mbl.shell.alias_name(entry.key) { names.push(entry.key.clone()) }
+        }
+    }
+    names
+}
+
+// Avoid ambient values, backend URLs, executable lookups and remote
+// metadata. A malformed or untrusted project contributes no requests.
+priv fn completion_tools(cli: Cli, source: CompletionTools, word: str) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    check_policy(Project { cwd: "", config_dir: "" })?
+    if source is .Aliases { return completion_aliases(cli) ?? [] }
+    let prefix = std.text.strip_prefix(word, "--tool=") ?? word.clone()
+    let attach = if prefix == word { "" } else { "--tool=" }
+    let values: Vec<str> = []
+    if source is .Overrides {
+        for (key, _) in std.sys.Env.vars() {
+            if mbl.tools.override_tool(key) is .Some(name) { values.push(name.clone()) }
+        }
+    } else {
+        if !(source is .Project) {
+            let installed = mbl.tools.completion_installs(prefix) ?? []
+            for name in installed { values.push(name.clone()) }
+        }
+        if !cli.no_config {
+            let requested = completion_requests(cli, prefix) ?? []
+            for name in requested { values.push(name.clone()) }
+        }
+        if source is .Catalog {
+            for name in mbl.registry.completion_names(prefix) { values.push(name.clone()) }
+        }
+    }
+    let out: Vec<str> = []
+    for value in values {
+        if !completion_name(value) || value.contains("..") || value.contains("//") { continue }
+        if value.contains(":") && !public_backend(value) {
+            let pair = std.text.rsplit_once(value, "@") ?? continue
+            if !public_backend(pair.before) || !release_label(pair.after) { continue }
+        }
+        out.push("$attach$value")
+    }
+    out
+}

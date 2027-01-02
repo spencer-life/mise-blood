@@ -1,0 +1,49 @@
+namespace mbl
+
+// Fish aliases are functions. Listing names avoids autoloading an existing
+// user function on discovery. Defer parsing the reviewed command until the
+// user invokes it. Arguments expand through Fish's argv, never as source.
+priv const FISH_ALIAS: str = r#"        if not builtin contains -- @KEY@ $__names
+            function @KEY@
+                @PREFIX@builtin eval @COMMAND@ '$argv'
+            end
+            builtin set -gu --unpath __MBL_ALIAS_@N@ (builtin functions @KEY@ | builtin string collect)
+        end
+"#
+
+priv const FISH_ALIAS_UNDO: str = r#"            if builtin set -qg __MBL_ALIAS_@N@
+                if builtin contains -- @KEY@ (builtin functions --all --names); and builtin test "$__MBL_ALIAS_@N@" = (builtin functions @KEY@ | builtin string collect)
+                    builtin functions --erase @KEY@
+                end
+                builtin set -eg __MBL_ALIAS_@N@
+            end
+"#
+
+priv fn fish_alias_frame(mut code: str, mut undo: str, aliases: Map<str, str>) fails { Problem } {
+    if aliases.is_empty() { return }
+    let keys = aliases.keys_view()
+    code.push("        builtin set -l __names (builtin functions --all --names)\n")
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if key.starts_with("fish_") || key == "not" || key == "time" || key == "status" {
+            fail invalid("reserved Fish alias")
+        }
+        let value = aliases.lookup(key) ?? continue
+        let command = mbl.shell.fish_quote(value)
+        // A self-wrapping alias such as ls='ls -l' needs the underlying
+        // command or builtin, otherwise the new function calls itself.
+        let prefix = if value.trim() == key || value.trim().starts_with("$key ") {
+            let body = r#"$__mb_prefix "#
+            body.push(command)
+            command = body
+            r#"builtin set -l __mb_prefix command
+                if builtin --query @KEY@
+                    builtin set __mb_prefix builtin
+                end
+                "#
+        } else { "" }
+        code.push(FISH_ALIAS.replace("@PREFIX@", prefix).replace("@KEY@", key).replace("@N@", "$i")
+            .replace("@COMMAND@", command))
+        undo.push(FISH_ALIAS_UNDO.replace("@KEY@", key).replace("@N@", "$i"))
+    }
+}

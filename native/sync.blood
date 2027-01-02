@@ -1,0 +1,89 @@
+namespace mbl
+
+// Resolve the provider paths without invoking a shell, Homebrew, or the
+// external manager. A project may change Node paths only after trust checks.
+priv fn sync_path(p: Project, key: str, fallback: str, setting: str = "") -> str
+    needs { std.sys.Env } fails { Problem } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? fail invalid("sync requires HOME")
+    let value = fallback.clone()
+    if !setting.is_empty() {
+        for layer in settings_layers(p) {
+            let .Some(settings) = layer.doc.get_table("settings") else { continue }
+            let .Some(node) = settings.get_table("node") else { continue }
+            if node.get(setting).is_some() {
+                value = node.get_str(setting) ?? fail invalid("expected a Node provider directory")
+            }
+        }
+    }
+    let raw = (std.sys.Env.var_strict(key) ?? fail invalid("invalid provider environment")) ?? value
+    let path = if raw.starts_with("~/") { std.path.join(home, raw[2..raw.len()].clone()) } else { raw.clone() }
+    if !mbl.shell.safe_path(path) || path == "/" || !std.path.is_normalized(path) {
+        fail invalid("sync requires an absolute normalized $key")
+    }
+    path
+}
+
+priv fn sync_command(p: Project, cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    if cli.no_config || cli.global_only || cli.local_only || !p.unfiltered.is_empty() || !cli.profile.is_empty() {
+        fail invalid("sync needs the complete configuration")
+    }
+    let tool = cli.rest.get_cloned(0) ?? ""
+    if tool != "node" && tool != "python" && tool != "ruby" {
+        fail invalid("expected sync node, sync python or sync ruby")
+    }
+    let dry = false
+    let status = false
+    let json = false
+    let providers: Vec<str> = []
+    for i in 1..cli.rest.len() {
+        let arg = cli.rest[i]
+        match arg {
+            "-n" | "--dry-run" => dry = true
+            "--dry-run-code" => { status = true; dry = true }
+            "-J" | "--json" => json = true
+            "--brew" if tool == "node" || tool == "ruby" => providers.push(arg.clone())
+            "--nvm" | "--nodenv" if tool == "node" => providers.push(arg.clone())
+            "--pyenv" if tool == "python" => providers.push(arg.clone())
+            _ => fail invalid("unsupported provider or option for sync $tool")
+        }
+    }
+    if providers.is_empty() && tool != "python" { fail invalid("choose a provider for sync $tool") }
+    for layer in p.files { require_trust(p, layer.source)? }
+    check_tree_policy(p)?
+    let c = tool_catalog(p, true)?
+    if cli.locked || flag_env("MISE_LOCKED")? || c.locked || c.management_unsupported ||
+        !c.unsupported.is_empty() || mbl.tools.disabled_names(c.disabled).contains(tool) ||
+        mbl.tools.identity_layout(c) || mbl.tools.custom_identity_store() {
+        fail invalid("sync requires an enabled core tool, unlocked private store and supported configuration")
+    }
+    // Provider priority is fixed, independent of option order.
+    let roots: Vec<mbl.tools.SyncSource> = []
+    if providers.contains("--brew") {
+        let prefix = sync_path(p, "HOMEBREW_PREFIX", "/home/linuxbrew/.linuxbrew")?
+        roots.push(mbl.tools.SyncSource { provider: "Homebrew", root: "$prefix/opt" })
+    }
+    if providers.contains("--nvm") {
+        let dir = sync_path(p, "NVM_DIR", "~/.nvm", "nvm_dir")?
+        roots.push(mbl.tools.SyncSource { provider: "nvm", root: "$dir/versions/node" })
+    }
+    if providers.contains("--nodenv") {
+        let dir = sync_path(p, "NODENV_ROOT", "~/.nodenv", "nodenv_root")?
+        roots.push(mbl.tools.SyncSource { provider: "nodenv", root: "$dir/versions" })
+    }
+    if providers.contains("--pyenv") {
+        let dir = sync_path(p, "PYENV_ROOT", "~/.pyenv")?
+        roots.push(mbl.tools.SyncSource { provider: "pyenv", root: "$dir/versions" })
+    }
+    let sources = p.files.map { layer => layer.source.clone() }
+    let plan = mbl.tools.sync_versions(c, tool, roots, sources, dry)?
+    if json { output("${std.json.encode_pretty(plan)}\n")? }
+    else if !cli.quiet && !cli.silent {
+        for item in plan {
+            if dry { output("Would ${item.action} $tool@${item.version} from ${item.provider}\n")? }
+            else if item.action != "unlink" { output("Synced $tool@${item.version} from ${item.provider}\n")? }
+        }
+    }
+    if status && !plan.is_empty() { 1 } else { 0 }
+}

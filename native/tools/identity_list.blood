@@ -1,0 +1,159 @@
+namespace mbl.tools
+
+pub fn identity_layout(c: Catalog) -> bool needs { std.sys.Env } {
+    if std.sys.Env.var("MISE_INSTALL_LAYOUT") is .Some(layout) { return layout == "identity" }
+    c.identity
+}
+
+pub fn identity_enabled(c: Catalog) -> bool needs { std.sys.Env } {
+    if !identity_layout(c) { return false }
+    let .Some(raw) = std.sys.Env.var("MISE_EXPERIMENTAL") else { return c.experimental }
+    match std.text.ascii_lower_str(raw) {
+        "true" | "on" | "1" | "yes" | "y" => true
+        _ => false
+    }
+}
+
+pub fn custom_identity_store() -> bool needs { std.sys.Env } {
+    mbl.layout.value("MISE_INSTALL_STORE_DIR").is_some() ||
+        mbl.layout.value("MISE_SHARED_INSTALL_DIRS").is_some()
+}
+
+@derive(std.Json)
+priv struct IdentityView {
+    name: str,
+    dir: str,
+    backend: str,
+    version: str,
+    platform: str,
+    mode: str,
+    options: Map<str, str>,
+    requested_as: Option<str>,
+    checksum: Option<str>,
+    pinned: bool,
+    selected: bool,
+    shared: bool = false,
+}
+
+priv struct IdentityEntry {
+    key: InstallKey,
+    id: str,
+    view: IdentityView,
+}
+
+priv fn identity_suffix(name: str) -> Option<str> {
+    if !asset_label(name) || !name.contains("-") { return .None }
+    let parts = name.split("-")
+    let suffix = parts[parts.len() - 1]
+    if suffix.len() < 8 || suffix.len() > 52 { return .None }
+    for i in 0..suffix.len() {
+        let b = suffix.byte(i)
+        if !(b >= 'a' && b <= 'z') && !(b >= '2' && b <= '7') { return .None }
+    }
+    .Some(suffix.clone())
+}
+
+// Receipts are the inventory. A catalog may add provenance but cannot
+// silently identify the same directory as a different installation.
+priv fn identity_entry(root: str, name: str) -> Option<IdentityEntry> needs { std.sys.Fs } {
+    let suffix = identity_suffix(name) ?? return .None
+    let dir = "$root/$name"
+    if !canonical(dir) { return .None }
+    let external = "$root/.mise-receipts/$name"
+    let internal = "$dir/.mise-install.toml"
+    let path = if absent(external) { internal.clone() } else { external.clone() }
+    let doc = identity_document(path) ?? return .None
+    let key = identity_key(doc.get("identity") ?? return .None) ?? return .None
+    let id = identity_id(key)
+    if !id.starts_with(suffix) || !identity_matches(doc, name, id) { return .None }
+    if path == external && !absent(internal) {
+        if !identity_matches(identity_document(internal) ?? return .None, name, id) { return .None }
+    }
+    let requested_as = doc.get_str("requested_as")
+    if requested_as is .Some(short) && !valid_name(short) { return .None }
+    let metadata = identity_record(root, key, id)
+    let record = if absent(metadata) { doc.clone() } else {
+        let item = identity_document(metadata) ?? return .None
+        if !identity_matches(item, name, id) { return .None }
+        item
+    }
+    let checksum = key.inputs.lookup("artifact.checksum")
+    let pinned = false
+    if record.get_table("provenance") is .Some(p) {
+        if p.get_array("pinned_by") is .Some(pins) { pinned = !pins.is_empty() }
+        if checksum.is_none() && p.get_table("artifacts") is .Some(table) { checksum = table.get_str("checksum") }
+    }
+    if checksum is .Some(value) && !identity_text(value) { return .None }
+    let selected = selected_identity(root, key) == .Some(id.clone())
+    let view = IdentityView {
+        name: name.clone(), dir, backend: key.backend.clone(), version: key.version.clone(),
+        platform: key.platform.clone(), mode: key.mode.clone(), options: key.options.clone(),
+        requested_as, checksum, pinned, selected,
+    }
+    .Some(IdentityEntry { key, id, view })
+}
+
+priv fn identity_entries(root: str) -> Vec<IdentityEntry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries: Vec<IdentityEntry> = []
+    if absent(root) { return entries }
+    if !canonical(root) { fail std.sys.io(.Denied, "expected a canonical installation root") }
+    for child in std.sys.Fs.list(root)? {
+        if !(child.kind is .Dir) { continue }
+        if identity_entry(root, child.name) is .Some(item) { entries.push(item) }
+    }
+    entries.sort_by { a, b => std.text.cmp(a.view.name, b.view.name) }
+    entries
+}
+
+priv fn identity_belongs(item: IdentityView, name: str) -> bool {
+    if item.backend == name || item.requested_as == .Some(name.clone()) || guess_backend(name) == item.backend { return true }
+    if mbl.registry.lookup(name) is .Some(tool) && tool.backends.contains(item.backend) { return true }
+    false
+}
+
+priv fn identity_table(views: Vec<IdentityView>) -> str {
+    let rows: Vec<Vec<str>> = []
+    for item in views {
+        let label = item.requested_as.clone() ?? item.backend.clone()
+        let keys = item.options.keys()
+        keys.sort()
+        if !keys.is_empty() {
+            let options: Vec<str> = []
+            for key in keys { options.push("$key=${item.options.lookup(key) ?? ""}") }
+            label.push("[${std.text.join(options, ",")}]")
+        }
+        let status: Vec<str> = []
+        if item.selected { status.push("selected") }
+        if item.pinned { status.push("pinned") }
+        if item.shared { status.push("shared") }
+        rows.push([item.name.clone(), label, item.version.clone(), item.platform.clone(), std.text.join(status, ", ")])
+    }
+    let out = ""
+    let widths = std.text.column_widths(rows)
+    for row in rows {
+        let last: u64 = if row[4].is_empty() { 3 } else { 4 }
+        for i in 0..last { std.text.push_pad_end(mut out, row[i], widths[i] + 2, std.text.Char(32)) }
+        out.push("${row[last]}\n")
+    }
+    out
+}
+
+pub fn list_identities(args: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    let json = false
+    for arg in args {
+        match arg {
+            "--json" | "-J" => json = true
+            "--no-header" => {}
+            _ if valid_name(arg) => names.push(unalias(arg))
+            _ => fail std.sys.io(.Invalid, "usage: installs ls [--json] [--no-header] [TOOL...]")
+        }
+    }
+    let views: Vec<IdentityView> = []
+    for item in identity_entries(roots().installs)? {
+        if names.is_empty() || (names.any { name => identity_belongs(item.view, name) }) {
+            views.push(item.view.clone())
+        }
+    }
+    if json { "${std.json.encode_pretty(views)}\n" } else { identity_table(views) }
+}

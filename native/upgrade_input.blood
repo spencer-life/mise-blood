@@ -1,0 +1,154 @@
+namespace mbl
+
+// Capture both files before looking up versions. A project cannot authorize
+// a global edit, even if the active request came from the user configuration.
+priv struct UpgradeInput {
+    install: Installation,
+    pair: Option<mbl.editor.LockPair> = .None,
+    write_lock: bool = false,
+    lock_options: LockOptions = LockOptions {},
+    strict: bool = false,
+    sources: Vec<str> = [],
+}
+
+priv fn upgrade_policy(p: Project, cli: Cli, catalog: mbl.tools.Catalog)
+    needs { std.sys.Env } fails { Problem } {
+    if cli.no_config || !cli.profile.is_empty() || !std.os.linux() || catalog.identity ||
+        !catalog.unsupported.is_empty() || !p.unfiltered.is_empty() ||
+        (std.sys.Env.var("MISE_INSTALL_LAYOUT") ?? "legacy") != "legacy" {
+        fail invalid("upgrade requires normal configuration discovery and the legacy install layout")
+    }
+    for key in ["MISE_OVERRIDE_CONFIG_FILENAMES", "MISE_WRITE_TARGETS_TOOLS", "MISEBLOOD_WRITE_TARGETS_TOOLS",
+        "MISEBLOOD_OVERRIDE_CONFIG_FILE", "MISEBLOOD_OVERRIDE_CONFIG_FILENAMES", "MISEBLOOD_DEFAULT_CONFIG_FILENAME"] {
+        if std.sys.Env.var_bytes(key).is_some() { fail unsupported("upgrade with $key") }
+    }
+    for f in p.files {
+        for key in ["plugins", "hooks", "alias", "packages", "skills", "bootstrap", "flake"] {
+            if f.doc.get(key).is_some() { fail unsupported("upgrade with [$key]") }
+        }
+        let .Some(settings) = f.doc.get_table("settings") else { continue }
+        if settings.get("write_targets").is_some() || (settings.get_str("install_layout") ?? "legacy") != "legacy" {
+            fail unsupported("upgrade with custom write targets or installation layout")
+        }
+    }
+}
+
+priv fn upgrade_input(p: Project, cli: Cli, o: UpdateOptions, catalog: mbl.tools.Catalog) -> UpgradeInput
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    upgrade_policy(p, cli, catalog)?
+    let install = install_options(p, Cli { verb: "install", offline: o.offline || o.installed, quiet: o.quiet })?
+    let input = UpgradeInput { install, sources: p.files.map { f => f.source.clone() } }
+    if !separate_stores(mbl.layout.data_dir(), true, input.sources) {
+        fail invalid("upgrade requires separate miseblood installation, state and cache directories")
+    }
+    let dir = if o.global { p.config_dir.clone() } else { p.cwd.clone() }
+    let name = if o.global { "config.toml" } else { "mise.toml" }
+    let target = std.path.join(dir, name)
+    input.strict = if std.sys.Env.var_non_empty("MISE_LOCKED").is_some() { flag_env("MISE_LOCKED")? } else { catalog.locked }
+    input.strict = input.strict || catalog.locked_roots.contains(dir)
+    for f in p.files {
+        if f.source != target { continue }
+        require_trust(p, target)?
+        let pair = mbl.editor.read_lock_pair(dir, p.trusted, o.global, name)?
+        if toml.encode_json(parsed(pair.config_text, target)?, true) != toml.encode_json(f.doc, true) {
+            fail invalid("configuration changed during upgrade discovery")
+        }
+        let enabled = catalog.use_lockfile
+        let create = settings_layers(p).any { layer =>
+            layer.doc.get_table("settings") is .Some(s) && (s.get_bool("lockfile") ?? false)
+        }
+        if std.sys.Env.var_non_empty("MISE_LOCKFILE").is_some() {
+            enabled = flag_env("MISE_LOCKFILE")?
+            create = enabled
+        }
+        if !enabled && pair.lock_stat.is_some() { fail invalid("upgrade cannot ignore an existing lockfile") }
+        input.write_lock = enabled && (create || pair.lock_stat.is_some())
+        input.pair = .Some(pair)
+        break
+    }
+    if input.write_lock {
+        let lock = LockOptions { global: o.global, local: o.local, offline: input.install.offline }
+        lock_settings(p, mut lock)?
+        input.lock_options = lock
+    }
+    check_download_policy(p, input.write_lock)?
+    input
+}
+
+// Version values may be strings or inline tables. Replace only the selector
+// itself so that comments, OS filters, release ages and bump policy survive.
+priv fn upgrade_key(doc: toml.Value, name: str, previous: str, next: str) -> toml.EditOp fails { Problem } {
+    let .Some(table) = doc.get("tools") else { fail invalid("missing [tools]") }
+    let .Table(entries) = table else { fail invalid("expected a tools table") }
+    let key = ""
+    let value = next.clone()
+    for entry in entries {
+        let .Some((canonical, _)) = mbl.tools.release_request(entry.key, "") else { continue }
+        if canonical != name { continue }
+        if !key.is_empty() { fail invalid("ambiguous $name declarations") }
+        key = "tools.${lock_key(entry.key)}"
+        if entry.value is .Str(old) {
+            if old != previous { fail invalid("unexpected request for $name") }
+            continue
+        }
+        let .Table(options) = entry.value else { fail invalid("expected one request for $name") }
+        let allowed: Vec<str> = ["version", "prefix", "os", "bump", "minimum_release_age", "prerelease", "auto_update"]
+        for option in options {
+            if !allowed.contains(option.key) { fail unsupported("upgrade with $name.${option.key}") }
+        }
+        if entry.value.get_str("prefix") is .Some(prefix) {
+            if "prefix:$prefix" != previous { fail invalid("unexpected prefix for $name") }
+            value = std.text.strip_prefix(next, "prefix:") ?? fail invalid("cannot change prefix selector type")
+            key.push(".prefix")
+        } else {
+            if entry.value.get_str("version") != .Some(previous.clone()) { fail invalid("unexpected version for $name") }
+            key.push(".version")
+        }
+    }
+    if key.is_empty() { fail invalid("missing declaration for $name") }
+    .Set { path: key, raw_value: value, as_string: true }
+}
+
+priv fn upgrade_request(row: Change) -> str {
+    row.write_request.clone() ?? upgrade_prior(row)
+}
+
+priv fn upgrade_prior(row: Change) -> str {
+    if row.prior.is_empty() { row.info.requested.clone() } else { row.prior.clone() }
+}
+
+priv fn upgrade_config(input: UpgradeInput, rows: Vec<Change>) -> str fails { Problem } {
+    let ops: Vec<toml.EditOp> = []
+    let text = if input.pair is .Some(pair) { pair.config_text.clone() } else { "" }
+    let doc = parsed(text, "upgrade configuration")?
+    let seen: Set<str> = Set.new()
+    for row in rows {
+        let name = row.info.name
+        if row.source.is_empty() || row.source == "unknown" {
+            if input.strict || row.write_request.is_some() { fail invalid("missing lock owner for $name") }
+            continue
+        }
+        if !seen.insert(name.clone()) { fail invalid("upgrade one version per tool at a time") }
+        let .Some(pair) = input.pair else { fail invalid("run upgrade in the owning project or use --global") }
+        if row.source != std.path.join(pair.cwd, pair.config_file) {
+            fail invalid("upgrade affects another file. Use -C in its project or --global")
+        }
+        let previous = upgrade_prior(row)
+        let next = upgrade_request(row)
+        let op = upgrade_key(doc, name, previous, next)?
+        if next != previous { ops.push(op) }
+    }
+    let result = lock_edit(text, ops)?
+    // Read the edited data back with the production request parser.
+    if !ops.is_empty() {
+        let catalog = mbl.tools.Catalog {}
+        mbl.tools.load(mut catalog, parsed(result, "edited configuration")?, "")
+        if !catalog.unsupported.is_empty() { fail invalid("invalid edited configuration") }
+        for row in rows {
+            if row.write_request.is_none() { continue }
+            let .Some(req) = catalog.requests.lookup(row.info.name) else { fail invalid("lost tool after editing") }
+            if req.versions != [upgrade_request(row)] { fail invalid("selector changed unexpectedly while editing") }
+        }
+    }
+    result
+}

@@ -1,0 +1,135 @@
+namespace mbl
+
+// An explicit local apply is limited to ordinary user files. A trusted
+// project cannot use a generic file resource to replace a startup script,
+// edit the selected configuration, or alter either client's private stores.
+priv fn bootstrap_destination(p: Project, file: BootstrapFile, sources: Vec<str>)
+    needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let path = file.resource.id.name
+    let home = std.sys.Env.var_non_empty("HOME") ?? fail invalid("bootstrap apply requires HOME")
+    let root = file.resource.origin.config_root
+    if !mbl.shell.safe_path(home) || home == "/" || root == "/" || path == root || path == home ||
+        (!below(path, home) && !below(path, root)) || (std.sys.Fs.resolve(path) ?? "") != path {
+        fail invalid("bootstrap apply requires a target under HOME or its declaring project without symlinks")
+    }
+    if path.starts_with("$home/.") && !below(path, root) {
+        fail invalid("bootstrap file resources cannot edit hidden home configuration")
+    }
+    if sources.contains(path) { fail invalid("bootstrap cannot replace one of its own inputs") }
+    for layer in p.files {
+        if layer.source == path { fail invalid("bootstrap cannot replace a configuration file") }
+    }
+    for protected in [mbl.layout.config_dir(), mbl.layout.data_dir(), mbl.layout.cache_dir(), mbl.layout.state_dir(),
+        "$home/.config/mise", "$home/.local/share/mise", "$home/.cache/mise", "$home/.local/state/mise",
+        "$home/.config/fish", "$home/.ssh", "$home/.gnupg", "$home/.aws", "$home/.codex", "$home/.agents"] {
+        if below(path, protected) || below(protected, path) { fail invalid("protected bootstrap target") }
+    }
+    for key in ["MISE_CONFIG_DIR", "MISE_DATA_DIR", "MISE_CACHE_DIR", "MISE_STATE_DIR", "MISE_INSTALLS_DIR",
+        "MISE_SHIMS_DIR", "MISEBLOOD_INSTALLS_DIR", "MISEBLOOD_SHIMS_DIR"] {
+        let .Some(other) = std.sys.Env.var_non_empty(key) else { continue }
+        if below(path, other) || below(other, path) { fail invalid("protected tool directory") }
+    }
+    for part in path.split("/") {
+        match part {
+            ".git" | ".bashrc" | ".bash_profile" | ".profile" | ".zshenv" | ".zprofile" | ".zshrc" |
+            ".zlogin" | ".zlogout" | ".bash_logout" | ".bash_login" | "config.fish" | "mise.toml" |
+            ".mise.toml" | ".tool-versions" | "mise.lock" => fail invalid("protected bootstrap path")
+            _ => {}
+        }
+    }
+}
+
+priv fn bootstrap_file_preflight(p: Project, file: BootstrapFile, sources: Vec<str>)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem } {
+    let item = file.resource
+    if item.action == "noop" { return }
+    if item.action == "unknown" { fail invalid("cannot apply bootstrap files with unknown state") }
+    if item.action == "remove" { fail invalid("bootstrap will not remove an existing file or directory") }
+    bootstrap_destination(p, file, sources)?
+    let uid = std.os.current_euid() ?? fail invalid("cannot determine bootstrap user")
+    let gid = std.os.current_egid() ?? fail invalid("cannot determine bootstrap group")
+    if (!file.owner.is_empty() && file.owner != "$uid") || (!file.group.is_empty() && file.group != "$gid") {
+        fail invalid("bootstrap apply cannot change user or group")
+    }
+    let required: u64 = if item.id.kind == "directory" { 0o700 } else { 0o600 }
+    if (file.mode & 0o022) != 0 || (file.mode & required) != required {
+        fail invalid("bootstrap apply requires owner access and refuses shared write permissions")
+    }
+    if item.action == "update" && (!file.owned || (file.before_mode & 0o7022u16) != 0 ||
+        (file.before_mode & 0o200u16) == 0) {
+        fail invalid("unsafe bootstrap target owner or permissions")
+    }
+    let parent = std.path.parent(item.id.name) ?? fail invalid("missing bootstrap parent")
+    while !(std.sys.Fs.exists(parent) ?? fail invalid("cannot inspect bootstrap parent")) {
+        parent = std.path.parent(parent) ?? fail invalid("missing bootstrap parent")
+    }
+    let dir = store_directory(parent, false) ?? fail invalid("unsafe bootstrap parent")
+    defer std.os.DirFd.close_quiet(move dir)
+    let parent_info = dir.borrow().fstat() ?? fail invalid("cannot inspect bootstrap parent")
+    if std.sys.stat_uid(parent_info) != uid || (std.sys.stat_mode(parent_info) & 0o300u16) != 0o300u16 {
+        fail invalid("bootstrap apply requires a writable, user-owned parent")
+    }
+}
+
+priv fn bootstrap_publish(file: BootstrapFile)
+    needs { std.sys.Fs, std.os.Libc, std.sys.Clock, mbl.tools.Publish } fails { std.os.Errno } {
+    let path = file.resource.id.name
+    let parent = std.path.parent(path) ?? fail std.os.Errno { code: std.os.EINVAL }
+    let name = std.path.file_name(path) ?? fail std.os.Errno { code: std.os.EINVAL }
+    let dir = open_store_directory(parent, .Create)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let lock = lock_state(dir, false)?
+    defer std.os.close_quiet(move lock)
+    let uid = std.os.current_euid() ?? fail std.os.Errno { code: std.os.EPERM }
+    if std.sys.stat_uid(dir.borrow().fstat()?) != uid { fail std.os.Errno { code: std.os.EPERM } }
+    let creating = file.resource.action == "create"
+    if !creating {
+        let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if std.sys.stat_uid(raw) != uid || (std.sys.stat_mode(raw) & 0o7777u16) != file.before_mode {
+            fail std.os.Errno { code: std.os.EAGAIN }
+        }
+    }
+    if file.resource.id.kind == "directory" {
+        if creating { dir.mkdir_at_bytes(name, 0o700)? }
+        let child = dir.open_dir_at_nofollow(name)?
+        defer std.os.DirFd.close_quiet(move child)
+        let raw = child.borrow().fstat()?
+        if std.sys.stat_uid(raw) != uid || (!creating && (std.sys.stat_mode(raw) & 0o7777u16) != file.before_mode) {
+            fail std.os.Errno { code: std.os.EAGAIN }
+        }
+        std.os.fchmod(child.raw_fd(), file.mode.to_u32())?
+        child.sync()?
+        dir.sync()?
+    } else {
+        if generated_existing(dir, name)? != file.previous { fail std.os.Errno { code: std.os.EAGAIN } }
+        let output = GeneratedFile { path: path.clone(), body: file.body.clone() }
+        generated_publish(dir, name, output, file.previous, .Some(file.mode.to_u32()))?
+    }
+}
+
+priv fn bootstrap_apply_files(p: Project, files: Vec<BootstrapFile>, request: BootstrapRequest)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Clock, std.sys.Stdio, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let plan = bootstrap_plan(files)?
+    if request.preview {
+        if !request.quiet { output(bootstrap_files_preview(files))? }
+        return
+    }
+    if !request.yes { fail invalid("review bootstrap files apply --dry-run first, then approve the file changes with --yes") }
+    let sources: Vec<str> = []
+    let indices: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..files.len() {
+        let item = files[i].resource
+        indices.insert(item.id.name.clone(), i)
+        if item.origin.source is .Some(path) { sources.push(std.path.normalize(path)) }
+    }
+    for file in files { bootstrap_file_preflight(p, file, sources)? }
+    for item in plan.resources {
+        if item.action == "noop" { continue }
+        let index = indices.get_cloned(item.id.name) ?? fail invalid("invalid bootstrap file plan")
+        bootstrap_publish(files[index]) catch {
+            std.os.Errno { .. } => fail invalid("cannot safely publish bootstrap ${item.id.kind} ${item.id.name}")
+        }
+        if !request.quiet { output("${item.action} ${item.id.kind} ${item.id.name}\n")? }
+    }
+}

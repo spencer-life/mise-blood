@@ -47,6 +47,11 @@ class ToolInventory(unittest.TestCase):
         self.assertEqual(json.loads(plan.stdout)["tasks"][0]["name"], "probe")
         launched = self.c.invoke(self.c.blood, "exec", "--", "fixture-app")
         self.assertEqual((launched.returncode, launched.stdout), (0, "app\n"))
+        result = self.c.invoke(
+            self.c.blood, "install", "--locked", "--dry-run", "--json"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["missing_count"], 0)
         for args in (("install", "--locked"), ("install", key), ("link", key, ".")):
             self.c.assert_refused(*args)
         for bad in (

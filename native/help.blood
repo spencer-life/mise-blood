@@ -8,22 +8,36 @@ Usage: miseblood [OPTIONS] COMMAND [ARGUMENTS]
 Tools
   search, registry, backends      Find tools and supported backend names
   latest, ls-remote               Find available versions
+  plugins                         Inspect tool plugins and registry sources
   install, link                   Install releases or link an existing tool
+  install-into                    Install a verified release in a separate directory
+  installs                        Inspect, select or migrate installation variants
+  sync                            Link installations from other version managers
+  lock                            Pin releases or check the project lockfile
+  sbom                            Export CycloneDX JSON for project tools
+  packages, pkg                   List or explain native library requirements
+  deps, dep, prepare              Inspect project dependency providers
   reshim                          Create missing launchers for active tools
+  tool-stub                       Run a tool specified in a trusted TOML stub
+  test-tool                       Check installed commands and their completions
   use, unuse                      Update project or user tool selections
   uninstall                       Move one native release to recovery
   current, ls, tool               Inspect configured and installed versions
+  tool-alias                      Manage backend and version aliases
   which, where, bin-paths         Locate executables and installation paths
-  outdated, upgrade --dry-run     Compare versions and preview updates
+  skills                          Discover local and tool-provided agent skills
+  cache                           Inspect, age and clear private cached files\n  outdated, upgrade, prune        Compare releases, upgrade and retire unused tools
 
 Projects and shells
   trust, untrust                  Review or change directory approvals
   config, settings, fmt           Read or edit project configuration
-  env, exec                       Build an environment or run a program in it
-  vars, set, unset                Read variables and edit the local environment
-  activate, hook-env, deactivate  Refresh a Bash or Zsh environment
+  en, env, exec                   Build an environment or run a program in it
+  vars, set, unset                Read or edit variables and environment values
+  activate, hook-env, deactivate  Refresh a Bash, Fish or Zsh environment
   shell, sh                      Select installed tools for this session
-  completion                      Print Bash or Zsh completion code
+  shell-alias                    Inspect aliases and edit user defaults
+  generate, gen, g               Create project files and task documentation
+  completion                      Print Bash, Fish or Zsh completion code
   capabilities                    List CLI operations and possible effects
   dirs                            Show configuration and storage directories
   status                          Inspect project files, tools, tasks and environment names
@@ -32,12 +46,16 @@ Projects and shells
 Tasks
   tasks                           List, inspect and validate tasks
   run                             Run tasks with their dependencies
+  watch                           Run tasks again when files change
 
 Options
   -C DIR        Work in a different directory
   -E PROFILE    Layer an environment profile (repeatable)
   --offline     Disable downloads
   --no-config   Skip configuration discovery
+  --no-hooks    Disable project hooks for this invocation
+  --locked      Require lockfile bindings for installs
+  -y, --yes     Confirm requests that accept noninteractive approval
   -V, --version Print the version
   -h, --help    Show help
 
@@ -46,10 +64,16 @@ Try 'miseblood help install', 'miseblood env --help' or 'miseblood run -h'.
 
 priv fn help_text(topic: str) -> str {
     let body = match topic {
+        "watch" => """
+watch [--once] [--skip-deps] [--glob PATTERN] TASK [-- ARGUMENTS...]
+Run a task through watchexec, watching its sources or the files you select.
+Use --postpone to wait for a change, --once to stop after one run, or
+--only-emit-events to inspect changes. Set --shell=none for literal arguments.
+"""
         "run" | "r" => """
 run [OPTIONS] [TASK [ARGS] ...] [::: TASK ...]
 Run a task graph. Identical dependencies run once. Use -- before literal
-arguments such as --help. Use 'run TASK --help' for a task's own usage.
+arguments shared by all selected tasks, including --help. Use 'run TASK --help' for a task's own usage.
 
   -j, --jobs N            Maximum parallel jobs
   -n, --dry-run           Print the plan without running it
@@ -61,6 +85,9 @@ arguments such as --help. Use 'run TASK --help' for a task's own usage.
   -c, --continue-on-error Continue independent work on failure
   --timings               Print elapsed time per task
   --timeout 30s           Bound the whole task graph
+  --retry N               Retry a failed sequence with experimental settings
+  --task-cache MODE       read-write, read-only, write-only, local-only or off
+  --tag NAME              Select matching roots (can repeat)
   --skip-deps             Run selected tasks only
   --skip-tools            Skip tool activation
   --global, --no-global   Select global or local task definitions
@@ -68,24 +95,77 @@ arguments such as --help. Use 'run TASK --help' for a task's own usage.
 
 Example: miseblood run -j 4 --timings lint ::: test
 """
-        "tasks" | "task" => """
+        "tasks" | "task" | "t" => """
 tasks [ls] [--json | --name-only | --extended]
 List project tasks and aliases. Filter with --tag TAG or include --hidden.
+Sort with --sort name|alias|source|description and --sort-order asc|desc.
+Use tasks NAME -J for JSON details or tasks run for the task runner.
 
   tasks info NAME [--json]       Show a task definition and usage
   tasks deps [NAME] [--dot]      Inspect dependencies
+  tasks --usage                  Export command definitions in KDL
+  tasks plan NAME --json         Inspect declared arguments and environment overrides
+                                 Requires experimental settings. Treat values as private.
   tasks validate                 Check declarations and cycles
+  tasks add NAME -- PROGRAM      Save a command in TOML
+  tasks add --file NAME -- CMD   Create an executable task
+  tasks edit NAME                Open the definition in an editor
+  tasks set NAME --depends STEP  Edit an existing declaration
+  tasks rm NAME --dry-run --json Preview removal. Apply with --yes
   tasks history --summary [--json] [--source native|upstream]
+  tasks log TASK [--path]            Show the last log when task.logs is enabled
                                  Show run counts and durations
+"""
+        "plugins" | "p" | "plugin" | "plugin-list" => """
+plugins [ls] [--core [--user] | --all]
+Show installed plugins or the built-in tools. --all includes registry names.
+
+  plugins ls-remote [--urls] [--only-names]
+      List the asdf and vfox entries in the bundled registry.
+      An asterisk marks installed plugins unless --only-names is set.
+  plugins ls [--urls | --outdated]
+      Inspect recorded sources or compare revisions with their remotes.
+  plugins install [--force] [NAME] URL[#REF] | NAME... | --all
+      Fetch an asdf or Vfox plugin from trusted local Git or public GitHub HTTPS.
+      Review and trust each new checkout before running plugin code.
+  plugins update [NAME[#REF] ...]
+      Refresh Git checkouts. Keep pinned refs and skip development links.
+  plugins link [--force] [NAME] DIR
+      Link a trusted asdf or Vfox plugin. Keep any displaced revision.
+  plugins uninstall NAME... | --all
+      Retire managed plugins without removing tools or sources.
+"""
+        "test-tool" => """
+test-tool [--jobs N] TOOL... | --all-config | --all
+Run pinned registry checks against installed tools in temporary workspaces.
+Check version output and completion scripts without removing existing tools.
+Missing installations fail. Tools without checks are skipped by default.
+
+  --all-config          Test registry tools selected by the project
+  -a, --all             Check every supported registry recipe
+  --include-non-defined Run --version and report undefined tests as failures
+  --raw                 Run one tool at a time
+"""
+        "tool-stub" => """
+tool-stub FILE [ARGUMENTS...]
+Read a trusted TOML stub and run the selected executable. The tool and bin
+default to the filename. Version defaults to latest. All arguments after
+FILE pass through literally. Add this first line to an executable stub.
+
+  #!/usr/bin/env -S miseblood tool-stub
+
+A stub uses its own project's lockfile and runs in the caller's directory.
 """
         "install" | "i" => """
 install [OPTIONS] [TOOL@VERSION ...]
 Install missing tools. Direct releases include Node, Go, Bun, Deno and
-selected CPython builds.
-Other supported tools require a trusted Linux x64 lock entry with SHA-256.
+selected CPython builds. Approved asdf plugins run install scripts in a
+separate batch. Vfox plugins can install a checksummed standalone program.
+A named, locked cargo:NAME request compiles reviewed crates and may run
+build scripts. Other tools need a trusted Linux x64 lock entry.
 
   --locked          Require a matching lock for missing installations
-  --archive FILE    Verify one local archive against its lock
+  --archive PATH    Verify one archive or a directory of locked wheels or crates
   -n, --dry-run     Check requests without downloading or writing
   --dry-run-code    Exit 1 when an installation is missing
   --json, -J        With either dry run, list selected and missing tools
@@ -95,10 +175,48 @@ Examples:
   miseblood install --locked
   miseblood --offline install --locked --archive FILE node
 """
+        "sync" => """
+sync node [--brew] [--nvm] [--nodenv]
+sync python [--pyenv]
+sync ruby --brew
+
+Preview changes with --dry-run --json. Use --dry-run-code for exit code 1
+when changes are pending. Trust the provider directory and its resolved
+targets first. HOMEBREW_PREFIX selects a nonstandard Homebrew installation.
+Managed versions, runtime aliases and unselected providers are preserved.
+"""
+        "installs" => """
+installs [ls [--json|-J] [--no-header] [TOOL...]]
+installs select INSTALLATION
+installs migrate [-n|--dry-run] [TOOL[@X.Y.Z]...]
+
+List every complete installation in the identity layout. Each variant
+has a distinct name, including variants of the same tool and version.
+Requires experimental = true and install_layout = "identity".
+
+Select by directory name or full path. Unlocked requests for this tool
+and version use that installation. Project pins still take precedence.
+Migration moves supported native archives intact and leaves a version
+link at each original path. Stop processes using the tool first.
+"""
+        "install-into" => """
+install-into [OPTIONS] TOOL@VERSION PATH
+Install a standalone release into a new or empty directory. The destination
+stays outside the managed store and never replaces user files, even with -y.
+
+  --locked          Require a matching trusted release lock
+  --archive FILE    Verify a local archive against the lock for offline use
+  -n, --dry-run     Inspect the selection and destination without writing
+  --dry-run-code    Exit 1 for a pending installation
+  --json, -J        Show the dry run without exposing local paths
+
+  miseblood install-into node@24 ./tools/node
+  miseblood --offline install-into --archive FILE node@24 ./tools/node
+"""
         "uninstall" => """
 uninstall [--dry-run|-n] TOOL@X.Y.Z
-Move one exact native Node, Go, Bun, Deno or supported Aqua/GitHub release
-into the private recovery directory. Prints the destination. No permanent
+Move one exact native Node, Go, Bun, Deno, supported Aqua/GitHub release or
+plugin installation into private recovery. Prints the destination. No permanent
 deletion, dependency pruning or edits to configuration. Requires the
 original native install receipt and separate stores.
 """
@@ -107,10 +225,11 @@ link TOOL@VERSION PATH
 Register a trusted directory in an unused local slot. Set MISEBLOOD_DATA_DIR
 and MISEBLOOD_CACHE_DIR explicitly. Existing installations are never replaced.
 """
-        "use" => """
+        "use" | "u" => """
 use [OPTIONS] TOOL[@VERSION] ...
-Select stable core versions in the local mise.toml. Supported missing releases
-can be installed. Bare names prefer the newest installed version.
+Select stable core or installed plugin versions in the local mise.toml.
+Supported missing core releases can be installed. Bare names prefer the newest
+installed version.
 
   -g, --global   Select an installed version in your approved config.toml
   --pin          Save the exact version
@@ -120,10 +239,10 @@ can be installed. Bare names prefer the newest installed version.
 
 Example: miseblood use --pin node@26
 """
-        "unuse" => """
-unuse [--global|-g] --no-prune TOOL ...
-Remove selections from the project or your approved global config.toml.
-Installed files are preserved.
+        "unuse" | "rm" | "remove" => """
+unuse [--no-prune] TOOL[@VERSION] ...
+Remove project selections and move unused native versions into recovery.
+--no-prune keeps installations. Global edits require --global --no-prune.
 """
         "current" => "current [TOOL]\nPrint active versions. For JSON use 'ls --current --json'.\n"
         "ls" | "list" => """
@@ -152,21 +271,52 @@ Search bundled tool names. Registry coverage exceeds installer coverage.
         "backends" | "backend" | "backend-list" | "b" => "backends [ls]\nList known backend identifiers.\n"
         "latest" => """
 latest TOOL[@PREFIX] [--installed] [--before DATE]
-Find a release or restrict the search to local installations with -i.
+Find a release. Approved plugins can run bin/list-all or Vfox Available.
+Restrict the search to local installations with -i.
 Example: miseblood latest -i node
 """
         "ls-remote" | "list-remote" | "list-all" => """
 ls-remote TOOL[@PREFIX] [--json] [--prerelease] [--before DATE]
-List known public releases. Use --offline to restrict metadata access.
+List releases. Approved plugins can run bin/list-all or Vfox Available.
+Use --offline to avoid remote access and plugin execution.
 """
         "outdated" => """
-outdated [TOOL ...] [--json] [--bump] [--installed]
-Compare current tools to available versions. --installed limits the choice
-to versions already on disk.
+outdated [TOOL ...] [--json] [--bump] [--installed] [--inactive]
+Compare requests to eligible releases. --installed uses only versions on disk.
+--bump checks newer ranges. --global ignores the project.
+Set --jobs N to limit concurrent public lookups. The maximum is 16.
 """
         "upgrade" | "up" => """
-upgrade --dry-run [TOOL ...] [--bump] [--pin] [--no-prune]
-Preview updates only. Use --dry-run-code to report pending changes by exit code.
+upgrade [TOOL ...] [--dry-run] [--bump] [--pin] [--no-prune | --prune]
+Install eligible releases. --bump updates version selectors in mise.toml.
+Use --global for the independently approved user configuration.
+Preview with --dry-run --json. --dry-run-code exits 1 for pending installs.
+--installed uses only local versions. --no-prune keeps the old installation.
+Set --jobs N to limit concurrent public lookups. The maximum is 16.
+"""
+        "skills" | "skill" => """
+skills [ls] [--json] [--global]
+skills add [--all | --name NAME] [--ref REF] SOURCE [PATH...] [--dry-run]
+skills remove NAME... [--global]
+skills upgrade [NAME...] [--dry-run]
+skills sync [--dir DIR | --global] [--prune] [--agents-md] [--dry-run] [--json]
+View skills supplied by tools and the CLI. Enable settings.experimental for [skills].
+Add from github:OWNER/REPO, a public GitHub tree URL, or git::file:///PATH.
+Use --dry-run to preview updates and --json for machine-readable results.
+"""
+        "cache" => """
+cache [path|dir] [--json]
+cache prune [TOOL ...] [--dry-run] [--verbose] [--json]
+cache clear [TOOL ...] [--outdate] [--dry-run] [--json]
+Prune files by last access. The default is 30 days. Set cache_prune_age to 0s to keep them.
+Only the private cache is eligible. Installation state and links are kept.
+"""
+        "prune" => """
+prune [--tools] [TOOL ...] [--scheduled] [--dry-run | --dry-run-code] [--json]
+Move unused native versions into the private .miseblood-removed directory.
+--scheduled limits the move to upgrades whose grace period has elapsed.
+--dry-run-code exits 1 for pending moves. --json requires a dry run.
+prune --configs [--dry-run] forgets grants for missing directories only.
 """
         "trust" | "untrust" => """
 trust [--show [--json] | --untrust] [DIRECTORY]
@@ -180,9 +330,24 @@ A trusted parent still applies. MISEBLOOD_TRUSTED_CONFIG_PATHS replaces all save
 approvals for the current process. Rust mise trust records remain separate.
 """
         "env" | "e" => """
-env [--json | --dotenv | --paths | --shell bash|sh|zsh]
-Print project environment changes. Output can contain sensitive values.
+env [OPTIONS] [TOOL@VERSION ...]
+Print project environment changes for installed tools. Output can contain
+sensitive values.
+
+  -J, --json           Print the applied environment changes as JSON
+      --json-extended  Include source paths and tool-provided values
+  -D, --dotenv         Write assignments in dotenv format
+      --paths          List managed PATH entries
+      --values         Print values in variable name order
+  -s, --shell SHELL    Print shell commands for bash, fish, sh or zsh
+
 Example: miseblood -E test env --json
+"""
+        "en" => """
+en [-s SHELL] [DIR]
+Open a shell with the selected directory's tools and environment.
+Use --shell 'bash --norc' or --shell 'zsh -f' to skip startup files.
+The environment stays fixed when you change directories in this shell.
 """
         "exec" | "x" => """
 exec [TOOL@VERSION ...] -- COMMAND [ARGS ...]
@@ -192,17 +357,79 @@ Replace the CLI with a program in the project environment. Arguments after
 Examples:
   miseblood exec -- python -V
   miseblood exec node@26 -- node --version
+  miseblood exec -c 'printf "%s" "hello"'
+
+Use -c or --command to run a script through the login shell.
+"""
+        "shell-alias" => """
+shell-alias [ls] [--no-header | --json]
+shell-alias get NAME
+shell-alias set NAME COMMAND
+shell-alias set NAME=COMMAND
+shell-alias unset NAME
+
+List aliases from trusted [shell_alias] tables. Set and unset edit only
+your separately approved miseblood config.toml. Aliases are shell commands.
+Review each one before using it.
 """
         "shell" | "sh" => """
 shell TOOL@VERSION [TOOL@VERSION ...]
 shell --unset TOOL [TOOL ...]
 shell --unset --all
 
-In an activated Bash or Zsh session, run 'miseblood shell node@24' to
+In an activated Bash, Fish or Zsh session, run 'miseblood shell node@24' to
 select an installed version until deactivation. Use 'miseblood sh -u node'
 to follow project configuration again. --unset --all clears Blood selectors
 such as MISEBLOOD_TOOL_NODE and leaves MISE_NODE_VERSION untouched.
 This command never installs tools or edits files.
+"""
+        "deps" | "dep" | "prepare" => """
+deps [install] --list [--monorepo] [--json]
+deps [install] --explain PROVIDER [--monorepo] [--json]
+deps [install] --dry-run [PROVIDER] [--only NAME] [--skip NAME] [--force]
+               [--monorepo] [--json]
+
+Inspect configured dependency providers without executing project commands
+or installing packages. Enable active providers with MISE_EXPERIMENTAL=1.
+An explanation exits with status 1 when freshness cannot be confirmed.
+Use --list to inspect a provider whose skip_if check would run a command.
+"""
+        "packages" | "pkg" => """
+packages [ls|list] [--task TASK] [--json]
+packages why NAME [--task TASK] [--json]
+
+List the selected project or task's native packages and their Linux x64
+lock records. Explain a direct or transitive package with why. These
+commands read the project without installing libraries or running tasks.
+Enable experimental commands with MISE_EXPERIMENTAL=1.
+"""
+        "sbom" => """
+sbom [--no-global] [--monorepo] [--json|-J]
+
+Print a CycloneDX 1.6 JSON inventory for configured tools. Include recorded
+download URLs, hashes and provenance for every locked platform. Read local
+configuration, locks and installed versions without running project tools.
+Unresolved requests stay in the document and cause an exit status of 1.
+
+--no-global skips user and system tools and environment selections.
+--monorepo includes the explicitly configured monorepo project roots.
+"""
+        "lock" => """
+lock [TOOL[@VERSION] ...] [--platform OS-ARCH] [--dry-run] [--json]
+     [--bump] [--upgrade] [--minimum-release-age AGE] [--local|--global]
+lock --check [TOOL ...] [--platform OS-ARCH] [--json] [--local|--global]
+lock --sidecars [--json] [--local|--global]
+
+Pin configured tools and task tools without installing them. Preview with
+-n or --dry-run. An exact TOOL@VERSION outside a scalar request also updates
+its configuration, preserving the request's precision. --bump resolves
+floating requests again. --upgrade adds versioned bindings to older locks.
+--json lists version changes, including an empty array for metadata edits.
+
+Use -p to select a platform or repeat -p to lock several. New lockfiles
+use common targets. --check reads recorded metadata without downloading
+archives or rechecking attestations. --sidecars lists graph directories.
+Both inspection commands work offline without editing files.
 """
         "reshim" => """
 reshim [--dry-run|-n]
@@ -212,40 +439,115 @@ replaced or pruned. Run activate bash --shims or activate zsh --shims
 to print the PATH setup.
 """
         "activate" => """
-activate bash|zsh [--shims]
+activate [bash|fish|zsh] [--shims | --no-hook-env] [--status] [--quiet]
 Print prompt integration for a shell. Inspect the output before evaluating
 it. --shims adds an existing shims directory without a prompt hook.
+--no-hook-env loads the command wrapper but leaves refreshes to you.
+Call hook-env to print one refresh, then evaluate its output.
+--status shows changes in tool versions, environment names and project paths.
 """
-        "deactivate" => "deactivate [bash|zsh]\nPrint shell commands to restore the prior environment.\n"
-        "hook-env" => "hook-env --shell bash|zsh\nPrint one environment refresh for the active shell.\n"
-        "completion" | "completions" => """
-completion bash|zsh [--no-config]
+        "deactivate" => "deactivate [bash|fish|zsh]\nPrint shell commands to restore the prior environment.\n"
+        "hook-env" => "hook-env --shell bash|fish|zsh [--status] [--quiet]\nPrint one environment refresh for the active shell.\n"
+        "bootstrap" | "bs" => """
+bootstrap [--only PARTS | --skip PARTS] [--dry-run | --yes]
+bootstrap status [--json] [--missing | --last-applied]
+bootstrap plan [--json] [--detailed-exitcode] [--unprivileged]
+bootstrap files status [--json] [--missing]
+bootstrap files apply [--dry-run | --yes]
+bootstrap linux systemd-units status [--json] [--missing]
+bootstrap linux systemd-units apply --dry-run
+bootstrap mise-shell-activate status [--json] [--missing]
+bootstrap mise-shell-activate apply|remove [--dry-run | --yes]
+Inspect trusted file and directory declarations without invoking hooks or sudo.
+Review --dry-run before --yes. Writes require safe, user-owned destinations.
+Plan exits 2 for changes and 1 for unknown state with --detailed-exitcode.
+"""
+        "generate" | "gen" | "g" => """
+generate config [PATH | --global] [--dry-run] [--force] [--tool-versions FILE]
+generate task-docs [--style simple|detailed] [-o FILE [--inject]]
+generate task-docs --multi [--index] -o DIR
+generate task-stubs [--dir DIR] [--mise-bin PATH] [--dry-run]
+generate tool-stub FILE --tool NAME [--version VERSION] [--bin BINARY] [--bootstrap]
+generate tool-stub FILE --url HTTPS_URL --skip-download
+generate git-pre-commit [--hook HOOK] [--task TASK] [--write] [-- FLAGS]
+generate install-script [--localize] [--localized-dir DIR] [--write [PATH]]
+generate github-action [--name NAME] [--task TASK] [--write]
+generate devcontainer [--name NAME] [--image IMAGE] [--mount-mise-data] [--write]
+The installer, container and CI templates check this binary's SHA-256.
+Supply the same build in vendor/miseblood-linux-x86_64 or via an HTTPS
+MISEBLOOD_BINARY_URL. The generated scripts never download during generation.
+Only --write installs a hook. Existing user scripts are preserved.
+"""
+        "complete" | "completion" | "completions" => """
+completion bash|fish|zsh [--no-config | --tool NAME] [--install [--force]]
 Print completion code for miseblood. --no-config disables task discovery.
-Initialize Zsh completion with compinit before loading the Zsh version.
+--install writes only the completion script. --force permits replacing
+an existing user-owned file. Initialize Zsh completion with compinit.
+--tool prints a static script from an installed tool. Inspect it before
+installing. Repeat --install after changing tool versions.
 """
         "settings" => """
 settings get [--local] KEY
-Read an effective or local value. Use 'settings ls --local --json' to list
-local declarations. Writes require --local and a trusted project.
+settings ls [KEY] [--local | --all] [--json | --json-extended | --toml]
+Read an effective value or list declarations with their source files.
+Use --all for defaults, or --local for the nearest project file.
+Writes target an approved user configuration directory by default.
+Use --local for this trusted project or --override for user overrides.
 
-  settings set --local KEY VALUE
-  settings unset --local KEY
+  settings set [--local | --override] KEY VALUE
+  settings add [--local | --override] KEY VALUE
+  settings unset [--local | --override] KEY
 
 Example: miseblood settings set --local jobs 4
 """
-        "config" | "cfg" | "toml" => """
-config ls [--json]
-List configuration sources. The following commands target the local mise.toml.
+        "tool-alias" | "alias" | "aliases" => """
+tool-alias [-p TOOL] [--no-header]
+List version aliases from trusted files and the built-in Node and Java
+backends. Run tool TOOL --backend to see a backend alias.
 
-  config get KEY
-  config set KEY VALUE
+  tool-alias ls [TOOL]
+  tool-alias get TOOL ALIAS
+  tool-alias set TOOL BACKEND
+  tool-alias set TOOL ALIAS VERSION
+  tool-alias unset TOOL [ALIAS]
+
+Changes use your approved user configuration directory.
+
+Example: miseblood tool-alias get node lts
+"""
+        "config" | "cfg" | "toml" => """
+config ls [-J | --json] [--no-header]
+List loaded configuration sources. Select one with --file, --global or
+--override. Use --system for a read-only system configuration.
+
+  config explain [KEY] [-J | --json]
+  config get [KEY]
+  config set KEY VALUE [--type TYPE] [--append | --remove]
   config unset KEY
+
+Use string, integer, bool, list or set with a compatible field.
+Local edits require a trusted file in the current directory.
 
 Example: miseblood config set env.MODE development
 """
-        "vars" => "vars [NAME ...] [--json | --json-extended]\nShow variables or values and sources.\n"
-        "set" => "set NAME=VALUE ...\nWrite environment entries in the local mise.toml.\n"
-        "unset" => "unset NAME ...\nRemove environment entries from the local mise.toml.\n"
+        "vars" => """
+vars [NAME | NAME=VALUE ...]
+vars [ls] [-J | --json | --json-extended | --no-header]
+vars prompt [NAME | NAME=VALUE ...]
+vars unset NAME...
+Save machine-specific answers privately. Project assignments override
+saved answers, which override defaults. Only vars prompt asks for input.
+"""
+        "set" | "unset" | "ev" | "env-vars" => """
+set [NAME ...]
+set [--file FILE | -E PROFILE | --global | --override] NAME=VALUE ...
+set [--stdin | --prompt] NAME
+unset [--file FILE | --global | --override] NAME ...
+
+With no arguments, list resolved environment entries. Read one assignment
+or save literal strings in a trusted project or approved user file.
+--stdin accepts multiline input. --prompt reads visible terminal input.
+"""
         "fmt" => "fmt [--check | --stdin]\nFormat local TOML. --check tests formatting without writing.\n"
         "capabilities" => """
 capabilities [COMMAND] [--json]
@@ -262,7 +564,7 @@ tasks_error before relying on the results. Paths and descriptions can be
 private. No environment values are evaluated and no task runs.
 """
         "doctor" | "dr" => "doctor [--json]\nCheck the shell, configuration and installed tools without running them.\n"
-        "version" => "version\nPrint the Blood CLI version and Rust compatibility target.\n"
+        "version" | "v" => "version [-J | --json]\nPrint the Blood CLI version and Rust compatibility target.\n"
         _ => return HELP
     }
     "Usage: miseblood $body"

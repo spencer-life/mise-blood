@@ -75,6 +75,7 @@ class ShellCompletion(unittest.TestCase):
                 for name in names
             )
             + '[tasks.worker]\nalias=["work-alias","unsafe;alias"]\nrun="touch ran"\n'
+            + """usage='flag "-o --output <format>" { choices "json" "table" }'\n"""
             + '[tasks.hidden]\nhide=true\nalias="secret"\nrun="touch hidden"\n'
         )
 
@@ -106,7 +107,7 @@ class ShellCompletion(unittest.TestCase):
         self.assertEqual(result.splitlines(), sorted(set(result.splitlines())))
         return result.splitlines()
 
-    def interactive(self, shell):
+    def interactive(self, shell, *, installed=False):
         # Use the system shell's real line editor. A harmless function named
         # miseblood prints the accepted argv instead of dispatching a task.
         binary = self.root / "tool's $(touch crossed) @MODE@ [*]" / "miseblood"
@@ -129,6 +130,8 @@ class ShellCompletion(unittest.TestCase):
             "BINARY": str(binary),
             "MISEBLOOD_FALLBACK": str(fake / "mise"),
         }
+        if installed:
+            self.call("completion", shell, "--install", "-q", binary=binary)
         shell_argv = [*SHELLS[shell], "-i"]
         pid, fd = pty.fork()
         if pid == 0:
@@ -141,20 +144,30 @@ class ShellCompletion(unittest.TestCase):
             read_prompt(fd)
             if shell == "zsh":
                 # Omit unsafe host fpath entries without accepting a prompt in CI.
+                if installed:
+                    os.write(
+                        fd, b'fpath=("$HOME/.local/share/zsh/site-functions" $fpath)\n'
+                    )
+                    read_prompt(fd)
                 os.write(fd, b"autoload -Uz compinit; compinit -D -i; unsetopt beep\n")
                 read_prompt(fd)
             setup = (
                 r"""miseblood() { builtin printf 'ARG'; """
                 r"""builtin printf '<%s>' "$@"; builtin printf '\n'; }; """
                 r"""export BASH_ENV="$HOME/startup"; """
-                f"""eval "$("$BINARY" completion {shell})"\n"""
             )
+            if installed:
+                setup += "true\n"
+            else:
+                setup += f"""eval "$("$BINARY" completion {shell})"\n"""
             os.write(fd, setup.encode())
             read_prompt(fd)
             for typed, expected in (
                 ("activa", "<activate>"),
                 ("tasks in", "<tasks><info>"),
                 ("run --dr", "<run><--dry-run>"),
+                ("activate --shell=ba", "<activate><--shell=bash>"),
+                ("run worker --output=js", "<run><worker><--output=json>"),
                 ("run spa", "<run><space task>"),
                 ("run quo", "<run><quote'word>"),
                 ("run dou", '<run><double"word>'),
@@ -191,11 +204,105 @@ class ShellCompletion(unittest.TestCase):
     def test_real_zsh_tab_insertion(self):
         self.interactive("zsh")
 
+    @unittest.skipUnless(Path("/bin/zsh").is_file(), "Zsh is not installed")
+    def test_first_zsh_tab_autoloads_installed_script(self):
+        self.interactive("zsh", installed=True)
+
+    def test_installs_only_shell_specific_files_and_refreshes_own_output(self):
+        home = Path(self.env["HOME"])
+        self.config.write_text("[not valid toml")
+        for shell, relative in (
+            ("bash", ".local/share/bash-completion/completions/miseblood"),
+            ("fish", ".config/fish/completions/miseblood.fish"),
+            ("zsh", ".local/share/zsh/site-functions/_miseblood"),
+        ):
+            with self.subTest(shell=shell):
+                target = home / relative
+                self.call("completion", "--install", "-q", "-s", shell)
+                source = self.call("completion", f"--shell={shell}")
+                self.assertIn(source, target.read_text())
+                self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+                version = target.stat().st_ino
+                self.call("complete", shell, "--install", "--quiet")
+                self.assertEqual(target.stat().st_ino, version)
+                self.call("completions", "--no-config", shell, "--install", "-q")
+                self.assertIn("--no-config", target.read_text())
+        self.assertCountEqual(
+            (p.name for p in home.rglob("*") if p.is_file()),
+            ["miseblood", "_miseblood", "miseblood.fish"],
+        )
+
+    def test_completion_install_respects_xdg_and_foreign_files(self):
+        config = self.root / "config"
+        data = self.root / "data"
+        bash = self.root / "bash"
+        env = {
+            "XDG_CONFIG_HOME": str(config),
+            "XDG_DATA_HOME": str(data),
+            "BASH_COMPLETION_USER_DIR": str(bash),
+        }
+        for shell, target in (
+            ("bash", bash / "completions/miseblood"),
+            ("fish", config / "fish/completions/miseblood.fish"),
+            ("zsh", data / "zsh/site-functions/_miseblood"),
+        ):
+            with self.subTest(shell=shell):
+                target.parent.mkdir(parents=True)
+                target.write_text("owner's previous version")
+                self.call("completion", shell, "--install", status=None, **env)
+                self.assertEqual(target.read_text(), "owner's previous version")
+                self.call("completion", shell, "--install", "--force", "-q", **env)
+                self.assertIn("generated by miseblood", target.read_text())
+
+    def test_completion_refuses_links_unsafe_paths_and_loose_directories(self):
+        base = self.root / "test-install"
+        base.mkdir()
+        original = self.root / "untouched"
+        original.write_text("keep me")
+        target = base / "completions/miseblood"
+        target.parent.mkdir()
+
+        def attempt(directory):
+            self.call(
+                "completion",
+                "bash",
+                "--install",
+                "--force",
+                status=None,
+                BASH_COMPLETION_USER_DIR=str(directory),
+            )
+            self.assertEqual(original.read_text(), "keep me")
+
+        target.symlink_to(original)
+        attempt(base)
+        target.unlink()
+        target.hardlink_to(original)
+        attempt(base)
+        target.unlink()
+        os.mkfifo(target)
+        attempt(base)
+        target.unlink()
+        target.parent.chmod(0o777)
+        attempt(base)
+        target.parent.chmod(0o700)
+        link = self.root / "link"
+        link.symlink_to(base)
+        for unsafe in [
+            link,
+            "relative",
+            f"{base}/../test-install",
+            f"{base}/newline\n",
+        ]:
+            attempt(unsafe)
+        self.assertFalse(target.exists())
+        self.assertEqual(list(target.parent.iterdir()), [])
+
     def test_scripts_are_opt_in_and_standalone(self):
         self.config.write_text("[not valid toml")
         for shell in SHELLS:
             code = self.call("completion", shell)
             self.assertEqual(self.call("completions", shell), code)
+            self.assertEqual(self.call("complete", shell), code)
             self.assertIn(str(self.blood), code)
             self.assertNotIn("source ", code)
             self.assertNotIn("eval ", code)
@@ -203,8 +310,8 @@ class ShellCompletion(unittest.TestCase):
             self.assertNotIn(str(self.project), code)
         for args in (
             ["completion"],
-            ["completions", "fish"],
-            ["completion", "bash", "--install"],
+            ["completions", "unknown"],
+            ["completion", "bash", "--force"],
             ["completion", "bash", "zsh"],
         ):
             self.call(*args, status=None)
@@ -314,6 +421,10 @@ class ShellCompletion(unittest.TestCase):
             ("run -o si", "silent"),
             ("hook-env --shell z", "zsh"),
             ("completion ba", "bash"),
+            ("complete --no-config z", "zsh"),
+            ("activate --no-", "--no-hook-env"),
+            ("activate --shell b", "bash"),
+            ("hook-env --reason ch", "chpwd"),
             ("activate --s", "--shims"),
             ("shell --u", "--unset"),
             ("sh --a", "--all"),
@@ -395,6 +506,77 @@ class ShellCompletion(unittest.TestCase):
         self.assertEqual(self.matches("run ext"), [])
         self.assertFalse((self.project / "executed").exists())
 
+    def test_trusted_usage_flags_and_choices_stay_declarative(self):
+        usage = (
+            'arg "[color]" { choices "red" "rose" "green" "bad;touch injected" }; '
+            'flag "-o --output <format>" { choices "json" "table" }; '
+            'flag "-q --quiet"'
+        )
+        self.config.write_text(
+            '[tasks.build]\nalias="compile"\nrun="touch ran"\nusage='
+            + json.dumps(usage)
+            + '\n[tasks.secret]\nhide=true\nrun="true"\nusage='
+            + json.dumps(usage)
+            + '\n[shell_alias]\nll="touch trigger"\n'
+        )
+        for typed, expected in (
+            ("run build ", ["green", "red", "rose"]),
+            ("build r", ["red", "rose"]),
+            ("compile -o t", ["table"]),
+            ("r compile -q --", ["--output"]),
+            ("r compile -q ::: build --q", ["--quiet"]),
+            ("run build --output=j", ["--output=json"]),
+            ("run build --output json -", ["--quiet", "-q"]),
+            ("run build --output ", ["json", "table"]),
+            ("run secret --", []),
+            ("run build -- --", []),
+            ("--no-config run build --", []),
+            ("shell-alias get l", ["ll"]),
+            ("shell-alias unset l", ["ll"]),
+        ):
+            with self.subTest(typed=typed):
+                self.assertEqual(self.matches(typed), expected)
+        self.assertEqual(self.matches("run build --output=j", "--equals"), ["json"])
+        self.assertEqual(
+            self.matches("run build --", MISE_TRUSTED_CONFIG_PATHS=None), []
+        )
+        self.assertEqual(self.matches("shell-alias get ", "--no-config"), [])
+        self.assertEqual(list(self.project.iterdir()), [self.config])
+
+    def test_bundled_registry_and_installed_versions_have_no_network_fallback(self):
+        self.config.write_text('[tools]\nnode="24"\npython="3.13"\n')
+        root = Path(self.env["MISE_DATA_DIR"]) / "installs/node"
+        for version in ("24.9.0", "26.15.0", "invalid;touch injected"):
+            target = root / version / "bin"
+            target.mkdir(parents=True)
+            (target / "node").symlink_to("/usr/bin/true")
+        for typed, expected in (
+            ("install nod", "node"),
+            ("install aqua:Burnt", "aqua:BurntSushi/ripgrep"),
+            ("install node@24", "node@24.9.0"),
+            ("shell core:node@26", "core:node@26.15.0"),
+            ("sh nodejs@26", "nodejs@26.15.0"),
+            ("run --tool=node@26", "--tool=node@26.15.0"),
+            ("run -t no", "node"),
+            ("where no", "node"),
+            ("current py", "python"),
+            ("registry --backend aq", "aqua"),
+            ("activate --shell=fi", "--shell=fish"),
+            ("hook-env --reason=pr", "--reason=precmd"),
+            ("env --shell=fi", "--shell=fish"),
+        ):
+            with self.subTest(typed=typed):
+                self.assertIn(expected, self.matches(typed))
+        self.assertEqual(
+            self.matches("sh --unset no", MISEBLOOD_TOOL_NODE="24"), ["node"]
+        )
+        self.assertEqual(self.matches("sh node@"), ["node@24.9.0", "node@26.15.0"])
+        self.assertEqual(self.matches("install node@9999"), [])
+        self.assertEqual(self.matches("--no-config current py"), [])
+        self.assertEqual(self.matches("current py", MISE_TRUSTED_CONFIG_PATHS=None), [])
+        self.assertEqual(self.matches("install node@", MISE_PARANOID="1"), [])
+        self.assertEqual(list(self.project.iterdir()), [self.config])
+
     def test_no_task_hooks_plugins_commands_or_remote_queries(self):
         trap = self.root / "trap"
         trap.write_text("#!/bin/sh\ntouch delegated\n")
@@ -419,7 +601,8 @@ usage = 'complete "value" run="touch expanded"'
             ("run 'unfinished", []),
             ("run " + "x" * 20000, []),
             ("run check -- $(touch bad)", []),
-            ("latest no", []),
+            ("latest nod", ["node"]),
+            ("latest node@", []),
         ):
             with self.subTest(typed=typed):
                 self.assertEqual(

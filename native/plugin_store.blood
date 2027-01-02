@@ -1,0 +1,160 @@
+namespace mbl
+
+// One private directory per revision. The active symlink names its checkout.
+// Keep approval and Git metadata outside the tree supplied by the plugin.
+priv const PLUGIN_HISTORY: str = ".miseblood-plugins"
+priv const PLUGIN_RECORD: str = "record.json"
+
+@derive(std.Json, std.Eq)
+priv struct PluginRecord {
+    version: u64 = 1,
+    name: str,
+    kind: str = "asdf",
+    identity: Grant,
+    origin: str = "",
+    reference: str = "",
+    revision: str = "",
+}
+
+@derive(std.Eq)
+priv struct PluginSlot {
+    generation: str,
+    record: PluginRecord,
+}
+
+priv fn plugin_store(p: Project, cli: Cli) -> str
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if cli.no_config || cli.global_only || cli.local_only || !p.unfiltered.is_empty() {
+        fail invalid("plugin management requires the full configuration view")
+    }
+    for layer in p.files { require_trust(p, layer.source)? }
+    let data = mbl.layout.data_dir()
+    let files = p.files.map { f => f.source.clone() }
+    if !std.path.is_normalized(data) || !separate_stores(data, false, files) ||
+        std.sys.Env.var_bytes("MISEBLOOD_PLUGINS_DIR").is_some() {
+        fail invalid("plugins require a separate miseblood data directory")
+    }
+    data
+}
+
+priv fn plugin_generation(data: str, target: str) -> Option<str> {
+    let base = "$data/$PLUGIN_HISTORY"
+    let generation = std.path.parent(target) ?? return .None
+    if target != "$generation/checkout" || (std.path.parent(generation) ?? "") != base { return .None }
+    let label = std.path.file_name(generation) ?? return .None
+    if !release_label(std.text.strip_prefix(label, ".") ?? return .None) ||
+        generation != "$base/$label" { return .None }
+    .Some(generation)
+}
+
+// Never treat a conveniently named directory, arbitrary symlink or copied
+// checkout as managed. A broken link may still be retired using its receipt.
+priv fn plugin_slot(data: str, name: str) -> Option<PluginSlot>
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if !plugin_name(name) { fail invalid("invalid plugin name") }
+    let path = "$data/plugins/$name"
+    let .Some(info) = status_stat(path)? else { return .None }
+    if !(info.kind is .Symlink) { fail invalid("unmanaged plugin directory for $name") }
+    let target = std.sys.Fs.read_link(path)?
+    let generation = plugin_generation(data, target) ?? fail invalid("unmanaged plugin link for $name")
+    let dir = store_directory(generation, false) ?? fail invalid("unsafe plugin storage for $name")
+    defer std.os.DirFd.close_quiet(move dir)
+    private_store_dir(dir) ?? fail invalid("expected a private plugin revision directory")
+    let raw = state_bytes(dir, PLUGIN_RECORD, true, 32768) ?? fail invalid("invalid plugin receipt")
+    let record: PluginRecord = std.json.decode_bytes(raw ?? fail invalid("missing plugin receipt")) ??
+        fail invalid("unreadable plugin receipt")
+    if record.version != 1 || record.name != name || (record.kind != "asdf" && record.kind != "vfox") ||
+        !mbl.shell.safe_path(record.identity.path) ||
+        !std.path.is_normalized(record.identity.path) { fail invalid("invalid plugin receipt for $name") }
+    .Some(PluginSlot { generation, record })
+}
+
+// Check existing ancestors before creating any directories. Publication
+// separately opens the store without following directory links.
+priv fn plugin_directories(data: str) needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno, std.sys.IoError } {
+    let base = data.clone()
+    while status_stat(base)?.is_none() {
+        base = std.path.parent(base) ?? fail std.os.Errno { code: std.os.EPERM }
+    }
+    let first = store_directory(base, true)?
+    defer std.os.DirFd.close_quiet(move first)
+    if std.os.current_euid() != .Some(std.sys.stat_uid(first.borrow().fstat()?)) {
+        fail std.os.Errno { code: std.os.EPERM }
+    }
+    let store = walk_directory(data, true)?
+    defer std.os.DirFd.close_quiet(move store)
+    for name in ["plugins", PLUGIN_HISTORY] {
+        let dir = state_child(store, name, true)?
+        defer std.os.DirFd.close_quiet(move dir)
+        private_store_dir(dir)?
+    }
+}
+
+priv fn plugin_stage(data: str) -> std.r#test.TempDir
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    plugin_directories(data) ?? fail invalid("expected a private user-owned plugin store")
+    std.r#test.TempDir.new_in("$data/$PLUGIN_HISTORY", "plugin")?
+}
+
+// Both directories are pinned. On replacement the old pointer stays in the
+// new revision's directory. No checkout, source or installed tool is deleted.
+priv fn plugin_move(from: std.os.DirFd, old: str, to: std.os.DirFd, new: str, replace: bool)
+    needs { mbl.tools.Publish } fails { Problem } {
+    provide { std.mem.Arena } {
+        let src = std.ffi.CStr.from_str(old) ?? fail invalid("invalid plugin source")
+        let dst = std.ffi.CStr.from_str(new) ?? fail invalid("invalid plugin name")
+        let flags = if replace { std.os.RENAME_EXCHANGE } else { std.os.RENAME_NOREPLACE }
+        if mbl.tools.Publish.put(from.raw_fd(), src, to.raw_fd(), dst, flags) != 0 {
+            fail invalid("could not publish plugin change without overwriting another revision")
+        }
+    }
+}
+
+priv fn publish_plugin(data: str, generation: str, record: PluginRecord, previous: Option<PluginSlot>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let name = record.name
+    let target = "$generation/checkout"
+    if !plugin_name(name) || plugin_generation(data, target) != .Some(generation.clone()) {
+        fail invalid("invalid plugin revision")
+    }
+    let stage = store_directory(generation, true) ?? fail invalid("unsafe plugin revision directory")
+    defer std.os.DirFd.close_quiet(move stage)
+    private_store_dir(stage) ?? fail invalid("expected a private plugin revision")
+    publish_state(stage, PLUGIN_RECORD, std.json.encode(record), 32768, true) ??
+        fail invalid("cannot write plugin receipt")
+    std.os.symlinkat(target, stage, "previous") ?? fail invalid("cannot stage plugin")
+    let dir = store_directory("$data/plugins", true) ?? fail invalid("unsafe plugin directory")
+    defer std.os.DirFd.close_quiet(move dir)
+    private_store_dir(dir) ?? fail invalid("expected a private plugin directory")
+    let lock = lock_state(dir, false) ?? fail invalid("plugin store is busy")
+    defer std.os.close_quiet(move lock)
+    if plugin_slot(data, name)? != previous || std.path.resolve(target)? != record.identity.path ||
+        (grant_identity(record.identity.path) ?? fail invalid("plugin source changed")) != record.identity {
+        fail invalid("plugin or source changed during publication")
+    }
+    plugin_move(stage, "previous", dir, name, previous.is_some())?
+}
+
+priv fn retire_plugin(data: str, slot: PluginSlot)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, mbl.tools.Publish } fails { Problem, std.sys.IoError } {
+    let dir = store_directory("$data/plugins", true) ?? fail invalid("unsafe plugin directory")
+    defer std.os.DirFd.close_quiet(move dir)
+    private_store_dir(dir) ?? fail invalid("expected a private plugin directory")
+    let lock = lock_state(dir, false) ?? fail invalid("plugin store is busy")
+    defer std.os.close_quiet(move lock)
+    let name = slot.record.name
+    if plugin_slot(data, name)? != .Some(slot.clone()) { fail invalid("plugin changed during removal") }
+    let dest = store_directory(slot.generation, true) ?? fail invalid("unsafe plugin revision directory")
+    defer std.os.DirFd.close_quiet(move dest)
+    private_store_dir(dest) ?? fail invalid("expected a private plugin revision")
+    plugin_move(dir, name, dest, "retired", false)?
+}
+
+test "plugin pointer must address a single revision under the history root" {
+    let root = "/data/.miseblood-plugins"
+    assert plugin_generation("/data", "$root/.abc/checkout") == .Some("$root/.abc")
+    for path in ["$root/.abc/../checkout", "$root/.abc/sub/checkout", "$root/.abc/other", "/other/.abc/checkout", "$root/.abc//checkout"] {
+        assert plugin_generation("/data", path).is_none()
+    }
+}

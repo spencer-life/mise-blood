@@ -1,0 +1,168 @@
+namespace mbl
+
+@derive(std.Json)
+priv struct LockCheck {
+    lockfile: str,
+    tool: Option<str> = .None,
+    version: Option<str> = .None,
+    platform: Option<str> = .None,
+    provenance: Option<str> = .None,
+    problems: Vec<str> = [],
+}
+
+priv fn lock_asset_provenance(asset: toml.Value) -> str fails { Problem } {
+    if asset.get("provenance").is_some() {
+        let kind = asset.get_str("provenance") ?? ""
+        if !release_label(kind) { fail invalid("invalid lockfile provenance") }
+        return kind
+    }
+    if asset.get("checksum").is_some() { "checksum only" } else { "none" }
+}
+
+// The report describes the contents of a lockfile. It never fetches a URL,
+// executes a backend, or assumes that a recorded attestation was reverified.
+priv fn lock_asset_problem(tool: str, platform: str, asset: toml.Value) -> str {
+    let url = asset.get_str("url") ?? ""
+    let label = "$tool on platform $platform"
+    if url.is_empty() { return "No lockfile URL found for $label (--locked mode)" }
+    let metadata_issue = mbl.tools.lock_metadata_issue(asset)
+    if !metadata_issue.is_empty() { return "$label: $metadata_issue" }
+    let address = std.text.strip_prefix(url, "https://") ?? ""
+    let parts = std.text.splitn(address, "/", 2)
+    if parts.len() < 2 || parts[0].is_empty() || parts[1].is_empty() || parts[0].contains("@") ||
+        url.contains("\\") || url.contains(" ") || std.text.escape_term_hazards(url) != url {
+        return "Invalid lockfile HTTPS URL for $label"
+    }
+    let checksum = asset.get_str("checksum") ?? ""
+    if checksum.is_empty() { return "No lockfile checksum found for $label (--locked mode)" }
+    if !mbl.tools.lock_sha256(checksum) { return "Invalid lockfile SHA-256 checksum for $label" }
+    ""
+}
+
+priv fn lock_graph_problem(path: str, name: str, pin: mbl.tools.Pin, row: toml.Value) -> str
+    needs { std.sys.Fs, std.sys.Process, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if row.get("uv").is_some() && row.get("aube").is_some() { fail invalid("ambiguous dependency graphs") }
+    for kind in ["uv", "aube"] {
+        let .Some(data) = row.get(kind) else { continue }
+        let graph = lock_graph(path, name, pin, kind, data)?
+        return check_graph(graph)?
+    }
+    ""
+}
+
+priv fn check_lock_request(mut rows: Vec<LockCheck>, path: str, doc: toml.Value, req: LockRequest,
+    platforms: Vec<str>, o: LockOptions, mut seen: Set<str>)
+    needs { std.sys.Fs, std.sys.Process, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let name = req.name.clone()
+    let pins = lock_records(doc, name)?
+    let .Some(slot) = lock_slot(pins, req.spec)? else {
+        rows.push(LockCheck { lockfile: path.clone(), tool: .Some(name.clone()), version: .Some(req.spec.clone()),
+            problems: ["$name@${req.spec} is not in the lockfile"] })
+        return
+    }
+    let row = lock_row(doc, name, slot)?
+    let version = pins[slot].version.clone()
+    let tool = "$name@$version"
+    let expected = version_only_backend(name)
+    let backend = if pins[slot].backend.is_empty() { expected.clone() } else { pins[slot].backend.clone() }
+    let kind = lock_graph_kind(backend)
+    let graph = row.get("uv").is_some() || row.get("aube").is_some()
+    if (version_only_tool(name) || !lock_graph_kind(name).is_empty()) && backend != expected {
+        fail invalid("package request differs from the locked backend")
+    }
+    if graph && (kind.is_empty() || row.get(kind).is_none()) { fail invalid("unexpected dependency graph") }
+    let missing = !kind.is_empty() && !graph && lock_revision_number(doc)? >= 2
+    if (graph || missing) && seen.insert(tool.clone()) {
+        let problem = if missing { "missing $kind dependency graph" } else {
+            lock_graph_problem(path, name, pins[slot], row)?
+        }
+        if !problem.is_empty() {
+            rows.push(LockCheck { lockfile: path.clone(), tool: .Some(name.clone()), version: .Some(version.clone()),
+                problems: ["$tool: $problem"] })
+        }
+    }
+    let unsupported = field_list(row, "unsupported_platforms")?
+    let keys = request_platforms(req, platforms, false)
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if !seen.insert("$tool $key $i") { continue }
+        let asset = lock_platform(row, key)?
+        let excluded = asset.is_none() && unsupported.contains(key)
+        if excluded && !o.platforms.contains(key) && !o.configured.contains(key) { continue }
+        let value = asset ?? toml.Value.Table([])
+        let problem = if excluded {
+            "$tool has no build for platform $key, as mise.lock records; set the tool's `os` option to skip that platform (--locked mode)"
+        } else if (!kind.is_empty() || version_only_tool(backend) || backend == "core:rust") && asset.is_none() {
+            ""
+        } else {
+            lock_asset_problem(tool, key, value)
+        }
+        rows.push(LockCheck { lockfile: path.clone(), tool: .Some(name.clone()), version: .Some(version.clone()),
+            platform: .Some(key.clone()), provenance: .Some(lock_asset_provenance(value)?),
+            problems: if problem.is_empty() { [] } else { [problem] } })
+    }
+}
+
+priv fn check_lock_target(target: LockTarget, source: Option<toml.Value>, o: LockOptions) -> Vec<LockCheck>
+    needs { std.sys.Fs, std.sys.Process, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if target.requests.is_empty() { return [] }
+    let doc = source ?? toml.Value.Table([])
+    let platforms = lock_platforms(doc, o)?
+    let rows: Vec<LockCheck> = []
+    let seen: Set<str> = Set.new()
+    for req in target.requests {
+        if !(platforms.any { key => supports_platform(req, key) }) { continue }
+        if source.is_none() { return [LockCheck { lockfile: target.path.clone(), problems: ["the lockfile does not exist"] }] }
+        check_lock_request(mut rows, target.path, doc, req, platforms, o, mut seen)?
+    }
+    rows
+}
+
+priv fn lock_count(n: u64, one: str, many: str) -> str {
+    if n == 1 { "1 $one" } else { "$n $many" }
+}
+
+priv fn lock_summary(path: str, rows: Vec<LockCheck>) -> str {
+    let tools: Set<str> = Set.new()
+    let platforms: u64 = 0
+    let problems: u64 = 0
+    let body = ""
+    for row in rows {
+        problems += row.problems.len()
+        let .Some(name) = row.tool else { continue }
+        let version = row.version ?? ""
+        let _ = tools.insert("$name@$version")
+        let .Some(platform) = row.platform else { continue }
+        platforms += 1
+        body.push("  $name@$version for $platform: ${row.provenance ?? "none"}\n")
+    }
+    let file = std.text.escape_term_hazards(path)
+    if problems > 0 { return "✗ $file has ${lock_count(problems, "problem", "problems")}\n$body" }
+    let n = lock_count(tools.len(), "tool version", "tool versions")
+    let m = lock_count(platforms, "platform entry", "platform entries")
+    "✓ $file is up to date ($n, $m)\n$body"
+}
+
+priv fn check_locks(targets: Vec<LockTarget>, o: LockOptions) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let all: Vec<LockCheck> = []
+    let summary = ""
+    let problems = ""
+    for target in targets {
+        let rows = check_lock_target(target, lock_document(target)?, o)?
+        if rows.is_empty() { continue }
+        if !o.json && !o.quiet { summary.push(lock_summary(target.path, rows)) }
+        for row in rows {
+            for issue in row.problems { problems.push("  - ${std.text.escape_term_hazards(issue)}\n") }
+            all.push(row.clone())
+        }
+    }
+    if o.json {
+        output("${std.json.encode_pretty(all)}\n")?
+    } else if !o.quiet {
+        output(if all.is_empty() { "! No tools configured to lock\n" } else { summary })?
+    }
+    if problems.is_empty() { return 0 }
+    if !o.quiet { std.sys.Stdio.write_err_bytes("miseblood: lockfile check failed\n$problems")? }
+    1
+}

@@ -1,0 +1,137 @@
+namespace mbl
+
+priv struct RunGroup {
+    calls: Vec<Call> = [],
+    scripts: Vec<mbl.runner.Job> = [],
+}
+
+priv struct Nested {
+    passed: Changes = Changes {},
+    groups: Vec<RunGroup> = [],
+}
+
+priv fn entry_specs(entry: toml.Value) -> Vec<str> fails { Problem } {
+    if entry.get_str("task") is .Some(spec) { return [spec.clone()] }
+    field_list(entry, "tasks")?
+}
+
+priv fn entry_calls(entry: toml.Value, t: Task, p: Project, env: Changes, raw: bool) -> Vec<Call>
+    needs { std.sys.Env } fails { Problem } {
+    let calls: Vec<Call> = []
+    for spec in entry_specs(entry)? {
+        let target = task_render(spec, t.root, p.cwd, env, raw)?
+        let words = std.text.split_whitespace(target)
+        if words.is_empty() { fail invalid("empty task in run entry") }
+        let call = Call { name: words[0].clone() }
+        for arg in field_list(entry, "args")? {
+            call.args.push(task_render(arg, t.root, p.cwd, env, raw)?)
+        }
+        if call.args.is_empty() { call.args = words.slice(1, words.len()) }
+        if entry.get("env") is .Some(.Table(pairs)) {
+            for e in pairs {
+                let .Str(value) = e.value else { fail invalid("invalid run.env entry") }
+                let text = task_render(value, t.root, p.cwd, env, raw)?
+                if text.contains("\0") { fail invalid("invalid run.env value") }
+                call.overrides.insert(e.key.clone(), text)
+            }
+        }
+        calls.push(call)
+    }
+    calls
+}
+
+priv fn inline_command(
+    mut job: mbl.runner.Job, script: str, args: Vec<str>, shell: str, env: Changes, p: Project,
+    root: str, raw: bool, dry: bool,
+) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem } {
+    // Trim before rendering, preserving any trailing whitespace in a value.
+    let text = task_render(expr_trim(script, "trim"), root, p.cwd, env, raw)?
+    let body = if text.contains("#!") { expr_trim(text, "trim_start") } else { "" }
+    let cmd = if body.starts_with("#!") {
+        shebang_command(mut job, body, args, env, p, dry)?
+    } else { command_line(text, shell, args, env, job.cwd)? }
+    job.commands.push(cmd)
+    job.display.push(script.clone())
+}
+
+priv fn configure_commands(mut job: mbl.runner.Job, env: Vec<str>, timeout: u64) {
+    for cmd in mut job.commands {
+        cmd.env = .Some(env.clone())
+        cmd.cwd = job.cwd.clone()
+        cmd.stdout = .Inherit
+        cmd.stderr = .Inherit
+        cmd.timeout_ns = timeout
+    }
+}
+
+// The same task can run for two different parents. Prune only the current
+// parent's completed prerequisites and its earlier ordered run entries.
+priv fn prerequisites(plan: Plan, owner: u64) -> Set<str> {
+    let done: Set<str> = Set.new()
+    let pending = plan.calls[owner].deps.clone()
+    while !pending.is_empty() {
+        let i = pending.pop() ?? break
+        let call = plan.calls[i]
+        if !done.insert(call_key(call.name, call.args, call.overrides, call.post)) { continue }
+        for dep in call.deps { pending.push(dep) }
+    }
+    done
+}
+
+// Each appended subgraph keeps local dependency edges. A parent releases
+// the whole group only when its command cursor reaches the corresponding
+// stage, so earlier stages and the parent's prerequisites have finished.
+priv fn append_group(
+    mut plan: Plan, mut positions: Vec<u64>, mut done: Set<str>, child: Plan, owner: u64, stage: u64,
+) fails { Problem } {
+    let mapped: Map<u64, u64> = Map.new()
+    for i in child.order {
+        let call = child.calls[i]
+        let key = call_key(call.name, call.args, call.overrides, call.post)
+        if !done.insert(key) { continue }
+        let cursor: Option<u64> = .Some(owner)
+        while cursor is .Some(parent) {
+            if plan.calls[parent].name == call.name { fail invalid("dependency cycle at ${call.name}") }
+            cursor = plan.calls[parent].owner
+        }
+        if plan.calls.len() >= 100000 { fail invalid("too many nested tasks") }
+        let next = Call {
+            name: call.name.clone(), args: call.args.clone(), overrides: call.overrides.clone(),
+            owner: .Some(owner), stage, post: call.post,
+        }
+        for dep in call.deps {
+            if mapped.get_cloned(dep) is .Some(new_id) { next.deps.push(new_id) }
+        }
+        for dep in call.required {
+            if mapped.get_cloned(dep) is .Some(new_id) { next.required.push(new_id) }
+        }
+        for dep in call.triggers {
+            if mapped.get_cloned(dep) is .Some(new_id) { next.triggers.push(new_id) }
+        }
+        let id = plan.calls.len()
+        mapped.insert(i, id)
+        plan.order.push(id)
+        plan.calls.push(next)
+        positions.push(0)
+    }
+}
+
+priv fn prepare_groups(
+    p: Project, b: Book, mut plan: Plan, mut positions: Vec<u64>, mut jobs: Vec<mbl.runner.Job>,
+    owner: u64, groups: Vec<RunGroup>, skip_deps: bool,
+) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, Problem } {
+    let done = prerequisites(plan, owner)
+    let position = positions[owner]
+    for index in 0..groups.len() {
+        let group = groups[index]
+        if !group.calls.is_empty() {
+            let part = plan_tasks(p, b, group.calls, skip_deps)?
+            append_group(mut plan, mut positions, mut done, part, owner, index)?
+        }
+        for script in group.scripts {
+            let child = jobs.len()
+            jobs[position].stages[index].members.push(child)
+            jobs.push(script.clone())
+        }
+    }
+}

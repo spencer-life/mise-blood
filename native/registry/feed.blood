@@ -1,0 +1,36 @@
+namespace mbl.registry
+
+// A versions-host document describes the registry's default backend only.
+// Never derive a URL from a tool name, an installed record or a user alias.
+pub fn backend_id(name: str) -> str {
+    if name.starts_with("pipx:") { return "pypi:${name[5..]}" }
+    name.clone()
+}
+
+pub fn feed(name: str) -> Option<Tool> {
+    if !name.contains(":") { return lookup(name) }
+    if name.len() > 256 || name.contains("|") || name.contains("\n") { return .None }
+    let id = backend_id(name)
+    let needle = "|$id"
+    let at: u64 = 0
+    while at < ROWS.len() {
+        let found = ROWS.find_from(needle, at) ?? return .None
+        let end = ROWS.find_from("\n", found) ?? ROWS.len()
+        let start = if (try std.text.rfind(ROWS[0..found], "\n")).ok() is .Some(i) { i + 1 } else { 0 }
+        let tool = decode(ROWS[start..end].clone())
+        if tool.short == tool.canonical && (tool.backends.get(0) ?? "") == id { return .Some(tool) }
+        at = end
+    }
+    .None
+}
+
+test "a full backend may use only an exact public default feed" {
+    for (id, key) in [("npm:prettier", "prettier"), ("aqua:astral-sh/uv", "uv"),
+        ("cargo:tokei", "tokei"), ("pipx:ansible", "ansible"), ("gh", "github-cli")] {
+        let .Some(tool) = feed(id) else { assert false }
+        assert tool.canonical == key
+    }
+    for id in ["npm:pnpm", "aqua:astral-sh", "github:private/tool", "aqua:../uv", "npm:prettier|"] {
+        assert feed(id).is_none()
+    }
+}

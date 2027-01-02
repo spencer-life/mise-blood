@@ -44,6 +44,7 @@ priv fn ensure_store(path: str, create: bool = true) needs { std.sys.Fs, std.os.
 pub struct Pending {
     pub version: Version,
     pub asset: Asset,
+    pub cargo_bin: str = "",
 }
 
 priv fn valid_slot(dirs: Roots, v: Version, preflight: bool = false) -> bool needs { std.sys.Fs } {
@@ -100,7 +101,11 @@ priv fn program_format(raw: [u8]) -> bool {
 }
 
 priv fn verify_program(tree: str, name: str) -> bool needs { std.sys.Fs, std.os.Libc } {
-    let path = std.sys.Fs.resolve("$tree/bin/$name") ?? return false
+    verify_program_at(tree, "bin/$name")
+}
+
+priv fn verify_program_at(tree: str, member: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let path = std.sys.Fs.resolve("$tree/$member") ?? return false
     if !nested(tree, path) { return false }
     let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return false
     defer std.sys.Fs.close_quiet(move file)
@@ -122,5 +127,6 @@ priv fn write_marker(tree: str, pending: Pending)
     if v.release is .Some(source) && source.wheel is .Some(pin) {
         text.push("uv_digest = \"${pin.identity}\"\npython = \"${pin.python}\"\n")
     }
+    if v.release is .Some(source) && source.aube is .Some(pin) { text.push("aube_digest = \"${pin.digest}\"\n") }
     std.os.write_all(marker, text)?
 }

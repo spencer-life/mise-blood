@@ -1,0 +1,92 @@
+namespace mbl
+
+priv struct PackageLock {
+    versions: Map<str, str> = Map.new(),
+    current: bool = false,
+}
+
+priv fn package_text(row: toml.Value, field: str) -> str fails { Problem } {
+    let value = row.get_str(field) ?? fail invalid("incomplete locked native package")
+    if value.is_empty() || std.text.escape_term_hazards(value) != value { fail invalid("invalid locked native package") }
+    value
+}
+
+priv fn conda_group(group: toml.Value) -> PackageLock fails { Problem } {
+    let _ = package_text(group, "channel")?
+    let data = group.get_table("lock") ?? fail invalid("missing locked Conda group")
+    if package_text(data, "platform")? != "linux-64" || data.get_array("virtual_packages").is_none() {
+        fail invalid("expected a locked Linux x64 Conda group")
+    }
+    let records = data.get_array("packages") ?? fail invalid("missing locked Conda packages")
+    let result = PackageLock { current: true }
+    for row in records {
+        let name = package_text(row, "name")?
+        let version = package_text(row, "version")?
+        let build = package_text(row, "build")?
+        let dir = package_text(row, "subdir")?
+        let _ = package_text(row, "filename")?
+        for field in ["sha256", "dependencies_sha256"] {
+            if !mbl.tools.lock_sha256("sha256:${package_text(row, field)?}") {
+                fail invalid("invalid Conda package checksum")
+            }
+        }
+        let key = package_key(name)
+        if !package_label(name) || name.contains(":") || !package_requirement(version) || !package_requirement(build) ||
+            (dir != "linux-64" && dir != "noarch") || result.versions.contains(key) {
+            fail invalid("invalid or duplicate locked Conda package")
+        }
+        result.versions.insert(key, "conda:$name@$version ($build)")
+    }
+    result
+}
+
+priv fn nix_group(group: toml.Value) -> PackageLock fails { Problem } {
+    let records = group.get_array("outputs") ?? fail invalid("missing Nix outputs")
+    let result = PackageLock { current: true }
+    for row in records {
+        let name = package_text(row, "attr")?
+        let version = package_text(row, "version")?
+        for field in ["source_nar_hash", "system", "output", "drv_path", "store_path"] {
+            let _ = package_text(row, field)?
+        }
+        if !package_label(name) || name.contains(":") || !package_requirement(version) {
+            fail invalid("invalid locked Nix package")
+        }
+        let key = "nix:$name"
+        let label = "$key@$version"
+        if result.versions.get_view(key) is .Some(old) && old != label {
+            fail invalid("ambiguous locked Nix output")
+        }
+        result.versions.insert(key, label)
+    }
+    result
+}
+
+// A native group solves its complete set of requirements at once. A
+// partial match does not establish that even one member is locked.
+priv fn package_lock(p: Project, scope: PackageScope) -> PackageLock
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if scope.path.is_empty() { return PackageLock {} }
+    require_trust(p, scope.path)?
+    let .Some(doc) = lock_document(LockTarget { path: scope.path.clone(), root: p.cwd.clone() })? else {
+        return PackageLock {}
+    }
+    let record = doc.clone()
+    for key in ["native-packages", "linux-x64", scope.id.clone()] {
+        if record.get(key).is_none() { return PackageLock {} }
+        record = record.get_table(key) ?? fail invalid("invalid native package section")
+    }
+    let .Some(.Table(entries)) = record.get_table("roots") else { fail invalid("invalid native package roots") }
+    let group = record.get_table("group") ?? fail invalid("missing native package group")
+    let result = match package_text(group, "provider")? {
+        "conda" => conda_group(group)?,
+        "nix" => nix_group(group)?,
+        _ => fail invalid("unrecognized native package provider"),
+    }
+    if entries.len() != scope.roots.len() { return PackageLock {} }
+    for entry in entries {
+        let .Str(version) = entry.value else { fail invalid("invalid locked package requirement") }
+        if scope.roots.lookup(entry.key) != .Some(version.clone()) { return PackageLock {} }
+    }
+    result
+}

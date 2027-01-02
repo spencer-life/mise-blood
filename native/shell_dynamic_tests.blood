@@ -2,17 +2,18 @@ namespace mbl
 
 test "dynamic shell arguments, inference and PID checks" {
     provide { std.sys.Env.Test } {
-        assert (try shell_choice(Cli { verb: "activate" })).is_err()
+        assert (try shell_options(Cli { verb: "activate" })).is_err()
         std.sys.Env.Test.set("SHELL", "/bin/zsh")
-        assert shell_choice(Cli { verb: "hook-env" })? == "zsh"
-        assert shell_choice(Cli { verb: "activate", rest: ["bash"] })? == "bash"
-        assert shell_choice(Cli { verb: "hook-env", rest: ["--shell=bash", "--force"] })? == "bash"
-        assert shell_choice(Cli { verb: "hook-env", rest: ["-s", "zsh", "--shell-pid", "912"] })? == "zsh"
+        assert shell_options(Cli { verb: "hook-env" })?.name == "zsh"
+        assert shell_options(Cli { verb: "activate", rest: ["bash"] })?.name == "bash"
+        assert shell_options(Cli { verb: "hook-env", rest: ["--shell=bash", "--force"] })?.name == "bash"
+        assert shell_options(Cli { verb: "hook-env", rest: ["-s", "zsh", "--shell-pid", "912"] })?.name == "zsh"
         let invalid: Vec<Vec<str>> = [
             ["--shell"], ["--shell="], ["--shell", ""], ["-s", "bash", "-s", "zsh"],
-            ["--shell-pid", "-1"], ["--shell-pid", "0"], ["fish"], ["--install"],
+            ["--shell-pid", "-1"], ["--shell-pid", "0"], ["--shell-pid=4294967296"],
+            ["--reason=typo"], ["--reason"], ["--no-hook-env"], ["fish"], ["--install"],
         ]
-        for args in invalid { assert (try shell_choice(Cli { verb: "hook-env", rest: args.clone() })).is_err() }
+        for args in invalid { assert (try shell_options(Cli { verb: "hook-env", rest: args.clone() })).is_err() }
     }
 }
 
@@ -39,5 +40,45 @@ test "dynamic shell quotes data exactly once and keeps callbacks absolute" {
         let prompt = prompt_script(shell, executable)
         assert prompt.contains("command $executable hook-env -s $shell")
         assert !prompt.contains("__MISE_DIFF") && !prompt.contains("MISE_SHELL")
+    }
+}
+
+test "Fish shell code quotes paths and variables without expanding command substitutions" {
+    let value = "'quoted' @KEY@ @EXE@ (false) \\last\nline"
+    let exe = mbl.shell.word("fish", "/bin/a b'c @SHELL@")
+    let delta = ShellDelta { keys: ["EXAMPLE", "GONE"], paths: ["/tools/it's @KEY@"] }
+    delta.variables.insert("EXAMPLE", value.clone())
+    delta.aliases.insert("hello", "echo 'hi'")
+    let frame = fish_frame(exe, delta)?
+    let quoted = mbl.shell.fish_quote(value)
+    assert frame.contains("builtin set -gx EXAMPLE $quoted")
+    assert frame.contains("builtin set -eg GONE")
+    assert frame.contains(mbl.shell.fish_quote(delta.paths[0]))
+    assert frame.contains("command $exe hook-env -s fish")
+    assert frame.contains("function hello")
+    let prompt = fish_prompt(exe, ShellOptions { manual: true })
+    assert !prompt.contains("--on-variable") && !prompt.contains("--on-event")
+    assert (try fish_frame(exe, ShellDelta { keys: ["fish_function_path"] })).is_err()
+}
+
+test "shell status compares fingerprints and filters ignored names without printing values" {
+    provide { std.sys.Stdio.Capture } {
+        let before = ShellReport { tools: ["node@24.0.0"], paths: ["/work/old"] }
+        let after = ShellReport { tools: ["node@26.0.0"], paths: ["/work/new"] }
+        before.variables.insert("ALPHA", "private")
+        before.variables.insert("REMOVE", "hidden")
+        after.variables.insert("ALPHA", "replaced")
+        after.variables.insert("NEW", "another value")
+        after.variables.insert("IGNORE_ME", "private")
+        let messages = ShellMessages { env: true, tools: true, ignore: ["IGNORE_*"] }
+        shell_message_diff(messages, before, after, "/work")
+        assert std.sys.Stdio.Capture.stderr_text()? ==
+            "miseblood +node@26.0.0\nmiseblood -node@24.0.0\nmiseblood ~ALPHA +NEW -REMOVE\nmiseblood +./new\nmiseblood -./old\n"
+        assert std.sys.Stdio.Capture.stdout_bytes().is_empty()
+        std.sys.Stdio.Capture.clear_stderr()
+        shell_message_diff(messages, after, after, "/work")
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        shell_message_line(["+A", "+中", "+C"], 16)
+        assert std.sys.Stdio.Capture.stderr_text()? == "miseblood +A +…\n"
     }
 }

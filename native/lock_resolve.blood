@@ -1,0 +1,157 @@
+namespace mbl
+
+priv struct LockResolution {
+    name: str,
+    previous: str,
+    requested: str,
+    version: str,
+    current: str,
+    resolve: bool,
+    platforms: Vec<str>,
+}
+
+priv fn check_lock_policy(p: Project, o: LockOptions)
+    needs { std.sys.Env, std.sys.Clock } fails { Problem } {
+    check_tree_policy(p)?
+    check_download_policy(p, true)?
+    if flag_env("MISE_LOCKED_VERIFY_PROVENANCE")? { fail invalid("cannot reverify lockfile provenance") }
+    if !o.age.is_empty() { let _ = release_cutoff(o.age, std.sys.Clock.wall().ns)? }
+}
+
+// Retaining a trusted direct download never allows a different URL to be
+// substituted for the same publisher build. An incomplete row can be
+// repaired only from a matching verified release.
+priv fn complete_platform(name: str, pin: mbl.tools.Pin, row: toml.Value, key: str) -> bool fails { Problem } {
+    let .Some(asset) = lock_platform(row, key)? else { return false }
+    if asset.get("url").is_none() || asset.get("checksum").is_none() { return false }
+    if !mbl.tools.direct_tool(name) {
+        if mbl.tools.reviewed_asset(pin.backend, pin.version, key) is .Some(reviewed) &&
+            asset.get_str("url") == .Some(reviewed.url.clone()) &&
+            asset.get_str("checksum") != .Some("sha256:${reviewed.sha256}") {
+            fail invalid("checksum conflicts with the reviewed public release")
+        }
+        return true
+    }
+    if !pin.backend.is_empty() && pin.backend != "core:$name" { return true }
+    if key == "linux-x64" {
+        let version = mbl.tools.Version { name: name.clone(), version: pin.version.clone(), backend: "core:$name",
+            install_path: "", installed: false }
+        if mbl.tools.plan_asset(version, pin.release).is_none() {
+            fail invalid("invalid or unsupported locked release for $name")
+        }
+    }
+    if name == "python" && mbl.tools.python_lock_build(pin.version, key) is .Some(reviewed) &&
+        asset.get_str("url") == .Some(reviewed.url.clone()) &&
+        asset.get_str("checksum") != .Some("sha256:${reviewed.sha256}") {
+        fail invalid("checksum conflicts with the reviewed Python build")
+    }
+    true
+}
+
+priv fn lock_resolution(p: Project, o: LockOptions, target: LockTarget, req: LockRequest,
+    previous: str, doc: toml.Value, keys: Vec<str>) -> Option<LockResolution>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let name = req.name.clone()
+    let pins = lock_records(doc, name)?
+    let slot = lock_slot(pins, previous)?
+    let current = if slot is .Some(i) { pins[i].version.clone() } else { "" }
+    let version = o.selectors.lookup(name) ?? ""
+    let exact = version_only_release(name, req.spec)
+    let floating = !exact && !mbl.tools.stable_triple(std.text.strip_prefix(req.spec, "v") ?? req.spec.clone())
+    let resolve = version.is_empty() && floating && (o.bump || current.is_empty())
+    if version.is_empty() && !resolve {
+        version = if !current.is_empty() { current.clone() }
+            else if exact { req.spec.clone() } else { update_prefix(req.spec)? }
+    }
+    let platforms = request_platforms(req, keys, true)
+    platforms = platforms.filter { key => !implicit_exclusion(name, key, o) }
+    let replaced = previous.clone()
+    // A changed scalar configuration may still have an old lock binding.
+    // Replace only when there is one previous and one current request.
+    if slot.is_none() && pins.len() == 1 && pins[0].specs.len() == 1 &&
+        (target.requests.filter { other => other.name == name }).len() == 1 {
+        replaced = pins[0].specs[0].clone()
+    }
+    if !resolve && current == version && slot is .Some(i) {
+        let row = lock_row(doc, name, i)?
+        let excluded = field_list(row, "unsupported_platforms")?
+        if row.get("aube").is_some() || row.get("uv").is_some() { return .None }
+        if version_only_tool(name) { return .None }
+        let missing: Vec<str> = []
+        for key in platforms {
+            if !excluded.contains(key) && !complete_platform(name, pins[i], row, key)? { missing.push(key.clone()) }
+        }
+        if missing.is_empty() { return .None }
+        platforms = missing
+    }
+    if version_only_tool(name) {
+        if resolve || !version_only_release(name, version) { fail invalid("lock $name with an exact supported version") }
+        if !release_policy(p, name, o.offline)?.mirror { fail invalid("unsupported package source policy") }
+        return .Some(LockResolution { name, previous: replaced, requested: req.spec.clone(), version, current,
+            resolve: false, platforms: [] })
+    }
+    let backend = mbl.tools.lock_backend(name) ?? fail invalid("no reviewed release source for $name")
+    if platforms.is_empty() { fail invalid("no compatible platform for the selected release source") }
+    for key in platforms {
+        if !mbl.tools.lock_platform_supported(name, key) { fail invalid("no reviewed $name release for $key") }
+    }
+    if slot is .Some(i) && !pins[i].backend.is_empty() && pins[i].backend != backend {
+        fail invalid("configured backend differs from the verified release source")
+    }
+    let prefix = update_prefix(req.spec)?
+    if prefix != "latest" && !mbl.tools.stable_selector(prefix) { fail invalid("unsupported lockfile request") }
+    let policy = release_policy(p, name, o.offline)?
+    if !policy.mirror || (policy.prerelease && resolve) { fail invalid("cannot use this public release policy") }
+    if policy.offline && (resolve || (name != "python" && !mbl.tools.reviewed_release(backend, version))) {
+        fail invalid("offline, no verified metadata for $name@${req.spec}")
+    }
+    let _ = release_cutoff(policy.age, std.sys.Clock.wall().ns)?
+    if !resolve && !mbl.tools.stable_triple(version) { fail invalid("expected a stable release") }
+    if !resolve && name == "python" && mbl.tools.python_build(version).is_none() {
+        fail invalid("no reviewed CPython build for $version")
+    }
+    if !resolve && !mbl.tools.direct_tool(name) && !mbl.tools.reviewed_release(backend, version) {
+        fail invalid("no reviewed GitHub archive for $name@$version")
+    }
+    .Some(LockResolution { name, previous: replaced, requested: req.spec.clone(), version, current, resolve, platforms })
+}
+
+priv fn resolve_lock_updates(p: Project, o: LockOptions, planned: Vec<LockResolution>) -> Vec<LockUpdate>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Clock, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let feeds: Map<str, Vec<Release>> = Map.new()
+    let assets: Map<str, Vec<mbl.tools.LockAsset>> = Map.new()
+    let updates: Vec<LockUpdate> = []
+    for work in planned {
+        let name = work.name.clone()
+        let version = work.version.clone()
+        if version_only_tool(name) {
+            updates.push(LockUpdate { name: name.clone(), requested: work.requested.clone(), previous: work.previous.clone(),
+                version, backend: version_only_backend(name), release: mbl.tools.Release {}, platform: "" })
+            continue
+        }
+        let backend = mbl.tools.lock_backend(name) ?? fail invalid("missing release source")
+        if work.resolve {
+            let tool = mbl.tools.lock_feed(name) ?? fail invalid("missing public versions feed")
+            if (tool.backends.get(0) ?? "") != backend { fail invalid("different public release source") }
+            if !feeds.contains(name) {
+                feeds.insert(name.clone(), list_releases(p, tool, o.offline, o.age, false, false)?)
+            }
+            let releases = feeds.get_view(name) ?? fail invalid("missing versions")
+            version = newest(releases, update_prefix(work.requested)?, tool.order) ??
+                fail invalid("no matching stable release for $name@${work.requested}")
+            if !work.current.is_empty() {
+                let cmp = current_order(work.current, version)?
+                if cmp is .Greater { fail invalid("refusing to downgrade $name with --bump") }
+            }
+        }
+        if !mbl.tools.stable_triple(version) { fail invalid("expected a stable release from the public feed") }
+        let id = "$name@$version ${std.text.join(work.platforms, ",")}"
+        if !assets.contains(id) { assets.insert(id.clone(), mbl.tools.lock_downloads(name, version, work.platforms)?) }
+        let records = assets.get_view(id) ?? fail invalid("missing verified release")
+        if records.is_empty() { fail invalid("no verified assets") }
+        updates.push(LockUpdate { name: name.clone(), requested: work.requested.clone(), previous: work.previous.clone(),
+            version, backend, release: records[0].release.clone(), platform: records[0].platform.clone(),
+            additional: records.slice(1, records.len()) })
+    }
+    updates
+}

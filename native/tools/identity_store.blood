@@ -1,0 +1,182 @@
+namespace mbl.tools
+
+priv fn identity_label(backend: str) -> str {
+    let name = std.text.splitn(backend, ":", 2)
+    let repo = std.text.strip_suffix(name[name.len() - 1], ".git") ?? name[name.len() - 1].clone()
+    let parts = repo.split("/")
+    let raw = parts[parts.len() - 1]
+    let out = std.bytes.Bytes.new()
+    for i in 0..raw.len() {
+        let b = std.text.ascii_lower(raw.byte(i))
+        if out.is_empty() && (b == '@' || b == '.') { continue }
+        if b == '@' || out.len() == 24 { break }
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '.' || b == '_' { out.push_byte(b) }
+        else { out.push_byte('-') }
+    }
+    if out.is_empty() { "tool" } else { out.to_str() ?? "tool" }
+}
+
+priv fn identity_target(root: str, name: str, request: InstallKey, checksum: str, pinned: bool) -> IdentityEntry
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let key = request.clone()
+    let version = request.version
+    let backend = request.backend
+    if !valid_label(checksum) || !valid_name(name) || !stable_triple(version) || guess_backend(name) != backend {
+        fail std.sys.io(.Invalid, "invalid native installation identity")
+    }
+    if pinned {
+        key.mode = "resolved"
+        key.inputs.insert("artifact.checksum", checksum.clone())
+    }
+    let id = identity_id(key)
+    let label = identity_label(backend)
+    let len: u64 = 8
+    while len <= id.len() {
+        let slot = "$label-${id[0..len]}"
+        len += 2
+        if !absent("$root/$slot") || !absent("$root/.mise/names/$slot") ||
+            !absent("$root/.mise-receipts/$slot") { continue }
+        let view = IdentityView {
+            name: slot.clone(), dir: "$root/$slot", backend: backend.clone(), version: version.clone(),
+            platform: key.platform.clone(), mode: key.mode.clone(), options: Map.new(),
+            requested_as: .Some(name.clone()), checksum: .Some(checksum.clone()), pinned, selected: !pinned,
+        }
+        return IdentityEntry { key, id, view }
+    }
+    fail std.sys.io(.Denied, "no empty identity directory available")
+}
+
+// Writers support native archives without backend options or graph labels.
+// The input strings are all checked, plain tool identifiers and digests.
+priv fn identity_toml(section: str, key: InstallKey) -> str {
+    let out = "[$section]\nmode = \"${key.mode}\"\nbackend = \"${key.backend}\"\n"
+    out.push("version = \"${key.version}\"\nplatform = \"${key.platform}\"\n")
+    out.push("[$section.options]\n[$section.inputs]\n")
+    for field in key.inputs.keys_view() {
+        let value = key.inputs.lookup(field) ?? ""
+        out.push("\"$field\" = \"$value\"\n")
+    }
+    out
+}
+
+priv fn identity_metadata(item: IdentityEntry, receipt: bool) -> str {
+    let out = "format = 1\nalgorithm = \"blake3\"\ndigest = \"${item.id}\"\ndir = \"${item.view.name}\"\n"
+    if receipt {
+        let requested = item.view.requested_as.clone() ?? ""
+        out.push("requested_as = \"$requested\"\n")
+    }
+    out.push(identity_toml("identity", item.key))
+    let checksum = item.view.checksum.clone() ?? ""
+    out.push("[provenance]\n")
+    if item.view.pinned { out.push("pinned_by = [\"$checksum\"]\n") }
+    out.push("[provenance.artifacts]\nchecksum = \"$checksum\"\n")
+    out
+}
+
+priv fn identity_choice(item: IdentityEntry) -> str {
+    let text = "selected = \"${item.id}\"\n"
+    text.push(identity_toml("request", unbound_identity(item.key)))
+    text
+}
+
+pub fn identity_destinations(sources: Vec<str>, create: bool = false)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    let dirs = roots()
+    let data = store_data(dirs)?
+    if !std.os.linux() || custom_identity_store() || !mbl.separate_stores(data, true, sources) {
+        fail std.sys.io(.Denied, "identity operations require separate private data, state and cache directories")
+    }
+    for path in [data, dirs.installs.clone(), dirs.cache.clone(), dirs.state.clone()] {
+        ensure_store(path, create) ?? fail std.sys.io(.Denied, "unsafe identity store")
+    }
+    for name in [".mise", ".mise-receipts", ".mise/identities", ".mise/names", ".mise/selections"] {
+        let path = "${dirs.installs}/$name"
+        if !absent(path) { ensure_store(path, false) ?? fail std.sys.io(.Denied, "unsafe identity catalog") }
+    }
+}
+
+priv fn identity_child(parent: std.os.DirFd, name: str) -> std.os.DirFd
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = subdir(parent, name)?
+    errdefer std.os.DirFd.close_quiet(move dir)
+    owned_dir(dir)?
+    if !writable_directory(dir) { fail bad_archive() }
+    dir
+}
+
+priv fn catalog_lock(meta: std.os.DirFd) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    let flags = std.sys.open_flags(.ReadWriteCreateNoFollow) | std.os.O_NONBLOCK | std.os.O_CLOEXEC
+    let lock = meta.open_at_bytes("alloc.lock", flags, 0o600)?
+    errdefer std.os.close_quiet(move lock)
+    let st = lock.fstat()?
+    let info = std.sys.stat_meta(st)
+    if !(info.kind is .File) || info.nlink != 1 || (info.mode & 0o022) != 0 ||
+        std.os.current_euid() != .Some(std.sys.stat_uid(st)) { fail bad_archive() }
+    std.os.flock(lock, .ExclusiveNonBlocking)?
+    lock
+}
+
+priv fn identity_stat(dir: std.os.DirFd, name: str) -> std.sys.Stat
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let info = std.sys.stat_meta(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?)
+    if info.file_id().is_none() { fail bad_archive() }
+    info
+}
+
+priv fn identity_same_slot(dir: std.os.DirFd, name: str, prior: std.sys.Stat) -> bool needs { std.os.Libc } {
+    let current = identity_stat(dir, name) ?? return false
+    current.file_id() == prior.file_id() && current.mode == prior.mode && current.nlink == prior.nlink
+}
+
+priv fn discard_identity_file(dir: std.os.DirFd, name: str, prior: std.sys.Stat) needs { std.os.Libc } {
+    if !identity_same_slot(dir, name, prior) { return }
+    // A failed cleanup can leave a stale temporary file. Never retry against
+    // a replacement or undo a successfully committed selection.
+    dir.unlink_at(name, 0) catch { std.os.Errno { .. } => return }
+}
+
+priv fn identity_file(dir: std.os.DirFd, name: str, text: str) -> std.sys.Stat
+    needs { std.os.Libc, Publish } fails { std.os.Errno } {
+    let temp = ".miseblood-${std.os.current_pid()}.tmp"
+    let fd = dir.open_at_bytes(temp, std.sys.open_flags(.CreateNew) | std.os.o_nofollow(), 0o600)?
+    defer std.os.close_quiet(move fd)
+    let info = std.sys.stat_meta(fd.fstat()?)
+    errdefer { discard_identity_file(dir, temp, info) }
+    std.os.write_all(fd, text)?
+    std.os.sync(fd)?
+    if !identity_same_slot(dir, temp, info) { fail bad_archive() }
+    move_slot(dir, temp, dir, name)?
+    info
+}
+
+priv fn identity_exchange(source: std.os.DirFd, name: str, dest: std.os.DirFd, target: str)
+    needs { Publish } fails { std.os.Errno } {
+    provide { std.mem.Arena } {
+        let left = std.ffi.CStr.from_str(name) ?? fail bad_archive()
+        let right = std.ffi.CStr.from_str(target) ?? fail bad_archive()
+        if Publish.put(source.raw_fd(), left, dest.raw_fd(), right, std.os.RENAME_EXCHANGE) != 0 {
+            fail std.os.Errno { code: std.os.EIO }
+        }
+    }
+}
+
+// renameat2 can exchange objects of unlike types. Verify both sides of
+// the operation, even if a writer outside miseblood ignores the catalog
+// lock. Cleanup is restricted to the specific objects we inspected.
+priv fn exchange_checked(left: std.os.DirFd, a: str, before_a: std.sys.Stat,
+    right: std.os.DirFd, b: str, before_b: std.sys.Stat)
+    needs { std.os.Libc, Publish } fails { std.os.Errno } {
+    if !identity_same_slot(left, a, before_a) || !identity_same_slot(right, b, before_b) { fail bad_archive() }
+    identity_exchange(left, a, right, b)?
+    let source = identity_same_slot(left, a, before_b)
+    let target = identity_same_slot(right, b, before_a)
+    if source && target { return }
+    if source || target { identity_exchange(left, a, right, b)? }
+    fail std.os.Errno { code: std.os.EAGAIN }
+}
+
+test "labels retain the backend repository name in the Linux install layout" {
+    assert identity_label("core:node") == "node"
+    assert identity_label("aqua:FiloSottile/age") == "age"
+    assert identity_label("github:Org/A-B.git") == "a-b"
+}

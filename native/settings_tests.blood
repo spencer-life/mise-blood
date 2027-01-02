@@ -4,21 +4,23 @@ test "native settings distinguish declared values, defaults and environment over
     provide { std.sys.Env.Test } {
         let table = toml.parse("jobs=0\n[task]\nhistory=false\nskip=['b','a','b']")?
         let cli = Cli {}
-        assert effective_setting(table, "jobs", cli, false)? is .Int(1)
-        assert effective_setting(table, "jobs", cli, true)? is .Int(0)
-        assert effective_setting(table, "task.history_limit", cli, false)? is .Int(20)
-        assert (try effective_setting(table, "task.history_limit", cli, true)).is_err()
-        assert (try effective_setting(table, "task.timings", cli, false)).is_err()
+        let catalog = setting_catalog()?
+        assert catalog.len() == 389
+        assert known_setting(table, "jobs", cli, false, catalog)? is .Int(1)
+        assert known_setting(table, "jobs", cli, true, catalog)? is .Int(0)
+        assert known_setting(table, "task.history_limit", cli, false, catalog)? is .Int(20)
+        assert (try known_setting(table, "task.history_limit", cli, true, catalog)).is_err()
+        assert (try known_setting(table, "task.timings", cli, false, catalog)).is_err()
         std.sys.Env.Test.set("MISE_TASK_HISTORY", " Yes ")
-        assert effective_setting(table, "task.history", cli, false)? is .Bool(true)
-        assert effective_setting(table, "task.history", cli, true)? is .Bool(false)
+        assert known_setting(table, "task.history", cli, false, catalog)? is .Bool(true)
+        assert known_setting(table, "task.history", cli, true, catalog)? is .Bool(false)
         std.sys.Env.Test.set("MISE_TASK_HISTORY", "off")
-        assert (try effective_setting(table, "task.history", cli, false)).is_err()
+        assert (try known_setting(table, "task.history", cli, false, catalog)).is_err()
         std.sys.Env.Test.set_bytes("MISE_TASK_HISTORY", [255u8])?
-        assert (try effective_setting(table, "task.history", cli, false)).is_err()
+        assert (try known_setting(table, "task.history", cli, false, catalog)).is_err()
         std.sys.Env.Test.set("MISE_UNKNOWN", "private")
-        assert (try effective_setting(table, "unknown", cli, false)).is_err()
-        let names = effective_setting(table, "task.skip", cli, true)?
+        assert (try known_setting(table, "unknown", cli, false, catalog)).is_err()
+        let names = known_setting(table, "task.skip", cli, true, catalog)?
         assert toml.encode_json(names, false) == "[\"a\",\"b\"]"
     }
 }

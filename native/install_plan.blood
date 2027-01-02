@@ -7,6 +7,8 @@ priv struct InstallPlan {
     schema_version: u64 = 1,
     missing_count: u64 = 0,
     tools: Vec<InstallSelection> = [],
+    @std.Json(omit_empty)
+    missing_skills: Vec<str> = [],
 }
 
 @derive(std.Json)
@@ -30,12 +32,13 @@ priv fn installation_plan(versions: Vec<mbl.tools.Version>) -> InstallPlan {
     report
 }
 
-priv fn show_install_plan(versions: Vec<mbl.tools.Version>, status: bool) -> u8
+priv fn show_install_plan(versions: Vec<mbl.tools.Version>, status: bool, skills: Vec<str> = []) -> u8
     needs { std.sys.Stdio } fails { std.sys.IoError } {
     let report = installation_plan(versions)
+    report.missing_skills = skills.clone()
     output(std.json.encode_pretty(report))?
     output("\n")?
-    if status && report.missing_count > 0 { 1 } else { 0 }
+    if status && (report.missing_count > 0 || !skills.is_empty()) { 1 } else { 0 }
 }
 
 test "installation previews hide local paths and keep the selection order" {

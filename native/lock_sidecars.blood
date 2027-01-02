@@ -1,0 +1,160 @@
+namespace mbl
+
+@derive(std.Json)
+priv struct Sidecar {
+    tool: str,
+    version: str,
+    graph: str,
+    path: str,
+    digest: str,
+    exists: bool,
+}
+
+@derive(std.Json)
+priv struct SidecarList {
+    lockfile: str,
+    root: str,
+    sidecars: Vec<Sidecar> = [],
+}
+
+priv fn sidecar_layout(lockfile: str, layout: str) -> str {
+    let base = std.path.parent(lockfile) ?? ""
+    let file = std.path.file_name(lockfile) ?? ""
+    let root = std.path.join(base, layout)
+    if file == "mise.lock" { root } else { std.path.join(root, std.text.strip_suffix(file, ".lock") ?? file.clone()) }
+}
+
+priv fn sidecar_root(lockfile: str, config_dir: str) -> str {
+    let dir = std.path.parent(lockfile) ?? ""
+    if dir == config_dir || dir.ends_with("/.mise") || dir.ends_with("/.config/mise") {
+        sidecar_layout(lockfile, "locks")
+    } else if dir.ends_with("/.config") {
+        sidecar_layout(lockfile, "mise/locks")
+    } else {
+        sidecar_layout(lockfile, ".mise/locks")
+    }
+}
+
+priv fn sidecar_file(path: str, graph: str) -> str {
+    std.path.join(path, if graph == "uv" { "uv.lock" } else { "aube-lock.yaml" })
+}
+
+// Permit the layouts used by project, local and global locks, including
+// projects originally written as a global directory. No path in a lock
+// may widen the scope or cause a symlink to be followed.
+priv fn lock_graph(lockfile: str, name: str, pin: mbl.tools.Pin, graph: str, data: toml.Value) -> Sidecar
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let recorded = data.get_str("path") ?? ""
+    let digest = data.get_str("digest") ?? ""
+    if !mbl.tools.lock_sha256(digest) || recorded.is_empty() || recorded.contains("\\") ||
+        std.path.is_abs(recorded) || !std.path.is_normalized(recorded) || recorded.starts_with("../") ||
+        std.text.escape_term_hazards(recorded) != recorded {
+        fail invalid("invalid dependency sidecar reference")
+    }
+    let path = std.path.join(std.path.parent(lockfile) ?? "", recorded)
+    let roots: Vec<str> = ["locks", ".mise/locks", "mise/locks"]
+    if !(roots.any { kind => path.starts_with("${sidecar_layout(lockfile, kind)}/") }) {
+        fail invalid("dependency graph is outside the lockfile sidecar directory")
+    }
+    let info = status_stat(sidecar_file(path, graph))?
+    if info is .Some(s) && (!(s.kind is .File) || s.nlink != 1) {
+        fail invalid("expected a regular dependency graph without links")
+    }
+    Sidecar { tool: name.clone(), version: pin.version.clone(), graph: graph.clone(), path,
+        digest, exists: info.is_some() }
+}
+
+priv fn sidecar_path(path: str, cwd: str) -> str {
+    std.text.strip_prefix(path, if cwd == "/" { "/" } else { "$cwd/" }) ?? path.clone()
+}
+
+priv fn sidecar_listing(p: Project, target: LockTarget, doc: toml.Value) -> SidecarList
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let root = sidecar_root(target.path, p.config_dir)
+    let item = SidecarList { lockfile: sidecar_path(target.path, p.cwd), root: sidecar_path(root, p.cwd) }
+    let .Some(.Table(table)) = doc.get_table("tools") else { return item }
+    let names = table.map { entry => entry.key.clone() }
+    names.sort()
+    let layouts: Vec<str> = []
+    for name in names {
+        if mbl.tools.lock_selector(name).is_none() { fail invalid("invalid locked tool name") }
+        let pins = lock_records(doc, name)?
+        for i in 0..pins.len() {
+            let row = lock_row(doc, name, i)?
+            for graph in ["aube", "uv"] {
+                let .Some(data) = row.get(graph) else { continue }
+                let sidecar = lock_graph(target.path, name, pins[i], graph, data)?
+                for kind in ["locks", ".mise/locks", "mise/locks"] {
+                    let base = sidecar_layout(target.path, kind)
+                    if sidecar.path.starts_with("$base/") && !layouts.contains(base) { layouts.push(base) }
+                }
+                sidecar.path = sidecar_path(sidecar.path, p.cwd)
+                item.sidecars.push(sidecar)
+            }
+        }
+    }
+    if layouts.len() == 1 { item.root = sidecar_path(layouts[0], p.cwd) }
+    item
+}
+
+priv fn list_sidecars(p: Project, targets: Vec<LockTarget>, o: LockOptions) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let lists: Vec<SidecarList> = []
+    for target in targets {
+        let .Some(doc) = lock_document(target)? else { continue }
+        lists.push(sidecar_listing(p, target, doc)?)
+    }
+    if o.json {
+        output("${std.json.encode_pretty(lists)}\n")?
+    } else if !o.quiet {
+        for item in lists {
+            let file = std.text.escape_term_hazards(item.lockfile)
+            let root = std.text.escape_term_hazards(item.root)
+            let text = "$file (sidecars in $root)\n"
+            for graph in item.sidecars {
+                let missing = if graph.exists { "" } else { " (missing)" }
+                let path = std.text.escape_term_hazards(graph.path)
+                text.push("  ${graph.tool}@${graph.version} ${graph.graph} $path$missing\n")
+            }
+            output(text)?
+        }
+    }
+    0
+}
+
+// Hash the bytes already opened through descriptor-relative, bounded reads.
+// The external verifier gets no path arguments, user config or shell.
+priv fn sidecar_checksum(text: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/sha256sum")
+    cmd.env = .Some(["PATH=/usr/bin:/bin", "LC_ALL=C"])
+    cmd.cwd = "/"
+    cmd.timeout_ns = 15000000000
+    let child = std.sys.spawn_stdin(cmd)?
+    child.write_all(std.bytes.of_str(text)) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.PipeChild.abort(move child)
+            fail std.sys.io(kind, "dependency graph checksum")
+        }
+    }
+    let result = std.sys.PipeChild.close(move child)?
+    let digest = "sha256:${std.text.split_whitespace(result.stdout).get(0) ?? ""}"
+    if result.timed_out || !(result.status is .Code(0)) || !mbl.tools.lock_sha256(digest) {
+        fail std.sys.io(.Invalid, "invalid dependency graph checksum")
+    }
+    digest
+}
+
+priv fn check_graph(item: Sidecar) -> str
+    needs { std.sys.Fs, std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
+    if !item.exists { return "dependency sidecar is missing" }
+    if item.graph != "uv" { return "cannot validate this dependency graph format" }
+    let text = status_text(sidecar_file(item.path, item.graph))?
+    if sidecar_checksum(text)? != item.digest { return "dependency sidecar checksum mismatch" }
+    let graph = toml.parse(text) ?? return "invalid uv dependency graph"
+    let packages = graph.get_array("package") ?? return "missing uv packages"
+    let name = std.text.strip_prefix(item.tool, "pipx:") ?? item.tool.clone()
+    let matches = packages.any { pkg =>
+        pkg.get_str("name") == .Some(name.clone()) && pkg.get_str("version") == .Some(item.version.clone())
+    }
+    if matches { "" } else { "the uv dependency sidecar does not contain the locked tool" }
+}

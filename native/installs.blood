@@ -1,0 +1,79 @@
+namespace mbl
+
+priv fn identity_management(p: Project, cli: Cli) -> mbl.tools.Catalog
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if cli.no_config || cli.global_only || cli.local_only || !p.unfiltered.is_empty() || !cli.profile.is_empty() {
+        fail invalid("identity management needs the complete configuration")
+    }
+    for layer in p.files { require_trust(p, layer.source)? }
+    check_tree_policy(p)?
+    let catalog = tool_catalog(p, true)?
+    if !mbl.tools.identity_enabled(catalog) || catalog.management_unsupported ||
+        !catalog.unsupported.is_empty() || mbl.tools.custom_identity_store() {
+        fail invalid("expected a supported experimental identity layout without hooks or backend overrides")
+    }
+    catalog
+}
+
+priv fn installs(p: Project, cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, mbl.tools.Publish } fails { Problem, std.sys.IoError } {
+    let catalog = tool_catalog(p)?
+    if !mbl.tools.identity_enabled(catalog) {
+        fail invalid("installs requires experimental = true and install_layout = \"identity\"")
+    }
+    if mbl.tools.custom_identity_store() {
+        fail unsupported("custom or shared identity stores")
+    }
+    let action = cli.rest.get_cloned(0) ?? "ls"
+    let args: Vec<str> = []
+    for i in 1..cli.rest.len() { args.push(cli.rest[i].clone()) }
+    match action {
+        "ls" | "list" => output(mbl.tools.list_identities(args)?)?
+        "select" if args.len() == 1 => {
+            let policy = identity_management(p, cli)?
+            let sources = p.files.map { layer => layer.source.clone() }
+            output(mbl.tools.select_identity(args[0], p.cwd, sources, policy.disabled)?)?
+        }
+        "migrate" => {
+            let policy = identity_management(p, cli)?
+            let sources = p.files.map { layer => layer.source.clone() }
+            output(mbl.tools.migrate_identities(policy, args, sources)?)?
+        }
+        _ => fail invalid("usage: installs ls | select INSTALLATION | migrate [--dry-run] [TOOL...]")
+    }
+    0
+}
+
+priv fn identity_install(p: Project, cli: Cli, opts: Installation) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let catalog = identity_management(p, cli)?
+    catalog.require_lock = opts.locked || !opts.local.is_empty()
+    catalog.installing = true
+    let local = std.path.join(p.cwd, "mise.toml")
+    let owner = if catalog.require_lock && (p.files.any { f => !f.global && f.source == local }) { local } else { "" }
+    let versions = mbl.tools.install_selection(catalog, opts.specs, owner, true)?
+    let missing = versions.filter { v => !v.installed }
+    if opts.json { return show_install_plan(versions, opts.status)? }
+    if missing.is_empty() {
+        if !opts.quiet { std.sys.Stdio.eprintln("miseblood all tools are installed") }
+        return 0
+    }
+    if opts.dry || opts.status {
+        if !opts.quiet {
+            for v in missing { std.sys.Stdio.eprintln("miseblood ${v.name}@${v.version}  ⇢ would install") }
+        }
+        return if opts.status { 1 } else { 0 }
+    }
+    let sources = p.files.map { layer => layer.source.clone() }
+    mbl.tools.identity_destinations(sources)?
+    for v in missing {
+        if v.linked || v.graph_pin || (!mbl.tools.direct_tool(v.name) &&
+            !mbl.tools.upgrade_backend(v.name, v.version, v.backend)) {
+            fail unsupported("identity installation for ${v.name}")
+        }
+    }
+    let pending = installation_assets(p, opts, missing, "", false, true)?
+    mbl.tools.install_identities(pending, opts.local, sources, opts.quiet)?
+    0
+}

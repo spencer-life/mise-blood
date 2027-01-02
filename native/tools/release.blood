@@ -8,6 +8,8 @@ pub struct Release {
     pub sha256: str = "",
     pub reason: str = "",
     pub wheel: Option<WheelPin> = .None,
+    pub aube: Option<AubePin> = .None,
+    pub cargo_registry: bool = false,
     pub size: u64 = 0,
 }
 
@@ -20,6 +22,14 @@ priv fn valid_sha256(value: str) -> bool {
 priv fn pinned_release(item: toml.Value) -> Release {
     if item.get("options").is_some() || item.get("opts").is_some() {
         return Release { reason: "unsupported locked tool options" }
+    }
+    // Cargo normally records the package version without a release asset.
+    // Only a plain pin can obtain its digest from the public registry.
+    if (item.get_str("backend") ?? "").starts_with("cargo:") {
+        if only_fields(item, ["version", "backend", "specifiers"]) { return Release { cargo_registry: true } }
+        if !only_fields(item, ["version", "backend", "specifiers", "platforms", "platforms.linux-x64"]) {
+            return Release { reason: "unsupported Cargo lock metadata" }
+        }
     }
     let flat = item.get("platforms.linux-x64")
     let nested: Option<toml.Value> = if item.get("platforms") is .Some(p) { p.get("linux-x64") } else { .None }
@@ -37,9 +47,14 @@ priv fn pinned_release(item: toml.Value) -> Release {
     }
     let record = flat ?? nested ?? return Release { reason: "no linux-x64 asset in lockfile" }
     let .Table(fields) = record else { return Release { reason: "invalid linux-x64 record" } }
+    let issue = lock_metadata_issue(record)
+    if !issue.is_empty() { return Release { reason: issue } }
+    let size = (record.get_int("size") ?? 0).to_u64()
+    if size > MAX_MEMBER { return Release { reason: "locked archive exceeds the size limit" } }
     for field in fields {
         match field.key {
-            "url" | "url_api" | "checksum" => {}
+            "url" | "url_api" | "checksum" | "checksum_source" | "size" | "github_attestations" |
+            "provenance_verified" => {}
             // A trusted lock may record a GitHub attestation together with
             // its verified digest. Re-verification policies are rejected in
             // check_download_policy. No online attestation check is implied.
@@ -53,7 +68,7 @@ priv fn pinned_release(item: toml.Value) -> Release {
     if !valid_sha256(value) { return Release { reason: "a pinned SHA-256 checksum is required" } }
     let url = record.get_str("url") ?? ""
     if url.is_empty() { return Release { reason: "missing download URL in lockfile" } }
-    Release { url, sha256: std.text.ascii_lower_str(value) }
+    Release { url, sha256: std.text.ascii_lower_str(value), size }
 }
 
 pub struct Asset {
@@ -85,6 +100,12 @@ pub fn plan_asset(v: Version, release: Release) -> Option<Asset> {
     let version = v.version.clone()
     if !release.reason.is_empty() || !valid_sha256(release.sha256) ||
         !asset_label(version) || version == "latest" || v.linked { return .None }
+    if v.graph_pin && release.aube is .Some(pin) {
+        let name = std.text.strip_prefix(v.backend, "npm:") ?? return .None
+        if v.name != v.backend || !npm_id(name) || pin.program.is_empty() || !valid_label(pin.digest) ||
+            release.sha256 != pin.digest[7..pin.digest.len()] || !release.url.is_empty() { return .None }
+        return .Some(Asset { layout: Layout { programs: [] }, url: "", file: "aube-lock.yaml", checksum: release.sha256.clone() })
+    }
     if v.graph_pin {
         let name = std.text.strip_prefix(v.backend, "pipx:") ?? return .None
         let .Some(pin) = release.wheel else { return .None }
@@ -138,9 +159,7 @@ pub fn plan_asset(v: Version, release: Release) -> Option<Asset> {
             let repo = std.text.strip_prefix(v.backend, "aqua:") ??
                 std.text.strip_prefix(v.backend, "github:") ?? return .None
             if !github_asset(repo, version, url) { return .None }
-            let binary = std.path.file_name(repo) ?? return .None
-            if v.name != v.backend && (binary != v.name || guess_backend(v.name) != v.backend) { return .None }
-            programs = if binary == "uv" { ["uv", "uvx"] } else { [binary] }
+            programs = github_programs(v.name, v.backend, repo) ?? return .None
         }
     }
     .Some(Asset { layout: Layout { tree, member, programs }, url, file, checksum: release.sha256.clone() })

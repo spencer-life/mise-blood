@@ -1,0 +1,39 @@
+namespace mbl.editor
+
+// The caller supplies the subcommand, never a config path. Reuse the same
+// global directory grant, file lock and atomic write as global tool selection.
+priv fn shell_alias_request(args: Vec<str>) -> Request fails { Issue } {
+    let mode: Mode = match args.get_cloned(1) ?? "" {
+        "set" | "add" | "create" => .Set
+        "unset" | "rm" | "remove" | "del" | "delete" => .Unset
+        _ => fail usage()
+    }
+    let problem = Issue { message: "expected shell-alias set NAME COMMAND, set NAME=COMMAND or unset NAME", status: 2 }
+    if args.len() < 3 || args.len() > 4 { fail problem }
+    let change = Change { section: "shell_alias", key: args[2].clone() }
+    if mode == .Set {
+        if args.len() == 3 {
+            let pair = std.text.split_once(args[2], "=") ?? fail problem
+            change.key = pair.before
+            change.value = pair.after
+        } else {
+            if args[3].starts_with("-") { fail problem }
+            change.value = args[3].clone()
+        }
+        if !mbl.shell.alias_command(change.value) { fail problem }
+    } else if args.len() != 3 { fail problem }
+    if !mbl.shell.alias_name(change.key) { fail Issue { message: "invalid or reserved shell alias", status: 2 } }
+    Request { mode, changes: [change] }
+}
+
+test "shell aliases keep literal strings, side comments and other tables" {
+    let text = "[tools]\nnode = '24'\n\n[shell_alias]\nll = 'before' # keep\n"
+    let r = shell_alias_request(["shell-alias", "add", "ll=true"])?
+    let next = edited(text, r)?
+    assert next.contains("# keep")
+    assert parse(next)?.get_table("shell_alias") is .Some(a) && a.get_str("ll") == .Some("true")
+    let undo = shell_alias_request(["shell-alias", "remove", "ll"])?
+    let removed = parse(edited(next, undo)?)?
+    assert removed.get("shell_alias").is_none()
+    assert removed.get_table("tools") is .Some(b) && b.get_str("node") == .Some("24")
+}

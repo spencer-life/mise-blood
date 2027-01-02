@@ -1,0 +1,163 @@
+namespace mbl
+
+@derive(std.Json)
+priv struct DepPath {
+    path: str,
+    exists: bool,
+}
+
+// Never follow a link while collecting a report. The relative component
+// checks also apply to paths from workspace metadata and .gitmodules.
+priv fn dep_stat(path: str) -> Option<std.sys.Stat>
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let .Some(meta) = status_stat(std.path.normalize(path))? else { return .None }
+    if !(meta.kind is .File) && !(meta.kind is .Dir) { fail invalid("expected an ordinary dependency file or directory") }
+    .Some(meta)
+}
+
+priv fn dep_file(dir: str, name: str) -> bool
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let .Some(meta) = dep_stat(std.path.join(dir, name))? else { return false }
+    meta.kind is .File
+}
+
+priv fn dep_glob(value: str) -> bool {
+    value.contains("*") || value.contains("?") || value.contains("[")
+}
+
+priv fn dep_relative(root: str, path: str) -> str fails { Problem } {
+    let clean = std.text.strip_prefix(path, "./") ?? path.clone()
+    let part = std.text.strip_suffix(clean, "/") ?? clean.clone()
+    if part.is_empty() || part.starts_with("~") || part.contains("\\") || part.contains("{{") ||
+        part.contains("$$") || part.len() > 4096 || std.path.is_abs(part) || !std.path.is_normalized(part) ||
+        part == ".." || part.starts_with("../") || std.text.escape_term_hazards(path) != path {
+        fail invalid("dependency inputs must be static project-relative paths")
+    }
+    if part == "." { return root.clone() }
+    std.path.join(root, clean)
+}
+
+priv fn dep_expand(pattern: str, mut out: Vec<str>, depth: u64 = 0) fails { Problem } {
+    if depth > 8 || out.len() >= 512 || pattern.len() > 4096 { fail invalid("too many dependency file rules") }
+    let left = std.text.splitn(pattern, "{", 2)
+    if left.len() == 1 { out.push(pattern.clone()); return }
+    let right = std.text.splitn(left[1], "}", 2)
+    if right.len() != 2 || !right[0].contains(",") || right[0].contains("{") {
+        fail invalid("invalid dependency brace pattern")
+    }
+    for choice in right[0].split(",") {
+        dep_expand("${left[0]}$choice${right[1]}", mut out, depth + 1)?
+    }
+}
+
+priv fn dep_paths(dir: str, patterns: Vec<str>, required: bool) -> Vec<DepPath>
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let rows: Vec<DepPath> = []
+    let expanded: Vec<str> = []
+    for pattern in patterns { dep_expand(pattern, mut expanded)? }
+    for pattern in expanded {
+        let absolute = dep_relative(dir, pattern)?
+        if dep_glob(pattern) {
+            let names = if dep_stat(dir)?.is_some() { inventory_paths(dir, pattern, false, true)? } else { [] }
+            for name in names { rows.push(DepPath { path: name.clone(), exists: true }) }
+            if required && names.is_empty() { rows.push(DepPath { path: absolute, exists: false }) }
+        } else {
+            rows.push(DepPath { path: absolute.clone(), exists: dep_stat(absolute)?.is_some() })
+        }
+        if rows.len() > 32768 { fail invalid("too many dependency files") }
+    }
+    rows
+}
+
+priv fn dep_members(dir: str, file: str, patterns: Vec<str>, exclude: Vec<str>) -> Vec<str>
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let skip: Set<str> = Set.new()
+    let found: Set<str> = Set.new()
+    let rules = patterns.clone()
+    for pattern in exclude { rules.push("!$pattern") }
+    if rules.len() > 512 { fail invalid("too many workspace member patterns") }
+    for rule in rules {
+        let path = std.text.strip_prefix(rule, "!") ?? rule.clone()
+        for child in inventory_paths(dir, path, true)? {
+            if child == dir { continue }
+            if rule.starts_with("!") { let _ = skip.insert(child.clone()) }
+            else if dep_file(child, file)? { let _ = found.insert(child.clone()) }
+        }
+        if skip.len() + found.len() > 8192 { fail invalid("too many dependency workspace members") }
+    }
+    let result: Vec<str> = []
+    for name in found.items() {
+        if !skip.contains(name) { result.push(std.path.join(std.path.relative(dir, name), file)) }
+    }
+    result.sort()
+    result
+}
+
+priv fn dep_node_members(dir: str, file: str) -> Vec<str>
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let body = status_text(std.path.join(dir, file))?
+    let limits = yaml.Options { allow_duplicate_keys: false, max_depth: 32, max_nodes: 50000,
+        max_input_bytes: 2097152, max_decoded_bytes: 4194304, max_alias_expansions: 0 }
+    let doc = yaml.Doc.parse(std.bytes.of_str(body), limits) ?? fail invalid("invalid dependency workspace YAML")
+    let root = doc.root_id() ?? return []
+    let packages = doc.get(root, "packages") ?? return []
+    if !(doc.kind(packages) is .Seq) || doc.doc_count() != 1 { fail invalid("expected workspace package patterns") }
+    let patterns: Vec<str> = []
+    let next = doc.first_child(packages)
+    while next is .Some(id) {
+        patterns.push(doc.as_str(id) ?? fail invalid("invalid workspace package pattern"))
+        next = doc.next_child(packages, id)
+    }
+    dep_members(dir, "package.json", patterns, [])?
+}
+
+priv fn dep_uv_members(dir: str) -> Vec<str>
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if !dep_file(dir, "pyproject.toml")? { return [] }
+    let raw = status_text(std.path.join(dir, "pyproject.toml"))?
+    let project = toml.parse(raw) ?? return []
+    let tool = project.get_table("tool") ?? return []
+    let uv = tool.get_table("uv") ?? return []
+    let workspace = uv.get_table("workspace") ?? return []
+    dep_members(dir, "pyproject.toml", field_list(workspace, "members")?, field_list(workspace, "exclude")?)?
+}
+
+priv fn dep_dart_output(dir: str, root: str) -> Option<DepPath>
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let pubdir = std.path.join(dir, ".dart_tool/pub")
+    if !dep_file(pubdir, "workspace_ref.json")? { return .None }
+    let body = status_text(std.path.join(pubdir, "workspace_ref.json"))?
+    let data: Map<str, str> = std.json.decode(body) ?? return .None
+    let relative = data.lookup("workspaceRoot") ?? return .None
+    let target = std.path.normalize(std.path.join(pubdir, relative))
+    if std.path.is_abs(relative) || !below(target, root) || std.text.escape_term_hazards(relative) != relative {
+        fail invalid("Dart workspace lies outside the dependency project")
+    }
+    let path = std.path.join(target, ".dart_tool/package_config.json")
+    .Some(DepPath { path: path.clone(), exists: dep_stat(path)?.is_some() })
+}
+
+priv fn dep_submodules(body: str) -> Vec<str> fails { Problem } {
+    let rows: Vec<str> = []
+    let section = false
+    for raw in body.split("\n") {
+        let line = raw.trim()
+        if line.starts_with("[") {
+            section = line.starts_with("[submodule ") || line.starts_with("[submodule\"")
+        } else if section && line.starts_with("path") {
+            let fields = std.text.splitn(line, "=", 2)
+            if fields.len() != 2 || fields[0].trim() != "path" { continue }
+            let name = fields[1].trim()
+            if dep_glob(name) || name.contains("{") { fail invalid("expected literal submodule path") }
+            rows.push(name)
+        }
+    }
+    rows
+}
+
+test "dependency paths preserve brace order and read only submodule path keys" {
+    let files: Vec<str> = []
+    dep_expand("src/{foo,bar}.{js,ts}", mut files)?
+    assert files == ["src/foo.js", "src/foo.ts", "src/bar.js", "src/bar.ts"]
+    assert dep_submodules("path=ignored\n[submodule \"lib\"]\n  path = libs/core\n[other]\npath = ignored")? == ["libs/core"]
+}

@@ -48,14 +48,53 @@ priv fn preview_changes(rows: Vec<Change>, o: UpdateOptions) -> str needs { std.
 
 priv fn display_updates(o: UpdateOptions, report: Report) -> u8
     needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
-    if o.json {
+    if o.upgrade && o.json {
+        output("${std.json.encode_pretty(upgrade_plan(report, o))}\n")?
+    } else if o.json {
         let objects: Map<str, UpdateInfo> = Map.new()
         for row in report.rows { objects.insert(row.info.name.clone(), row.info.clone()) }
         output("${std.json.encode_pretty(objects)}\n")?
-    } else if o.preview { output(preview_changes(report.rows, o))? }
+    } else if o.upgrade { output(preview_changes(report.rows, o))? }
     else { output(update_table(report.rows, o.bump))? }
     if !report.unchecked.is_empty() {
         std.sys.Stdio.eprintln("miseblood: Could not check for updates: ${std.text.join(report.unchecked, ", ")}")
     }
-    if o.dry_code && !report.rows.is_empty() { 1 } else { 0 }
+    // Upstream exits 1 for outdated tools. A config-only selector rewrite
+    // for an already installed version is a successful preview.
+    if o.dry_code && (report.rows.any { row => row.install }) { 1 } else { 0 }
+}
+
+@derive(std.Json)
+priv struct UpgradePlan {
+    schema_version: u64 = 1,
+    unchecked_count: u64,
+    tools: Vec<UpgradeSelection> = [],
+}
+
+@derive(std.Json)
+priv struct UpgradeSelection {
+    name: str,
+    requested: str,
+    current: Option<str>,
+    latest: str,
+    install: bool,
+    write_request: Option<str>,
+    prune_after: Option<str>,
+}
+
+// The structured preview omits source paths, environment keys and
+// diagnostics, which may contain private data. Check unchecked_count.
+priv fn upgrade_plan(report: Report, o: UpdateOptions) -> UpgradePlan {
+    let plan = UpgradePlan { unchecked_count: report.unchecked.len() }
+    for row in report.rows {
+        let info = row.info
+        let prune = row.install && info.current.is_some() && !o.prune.is_empty() &&
+            !o.keep.contains(info.name) && !o.keep.contains(row.backend)
+        plan.tools.push(UpgradeSelection {
+            name: info.name.clone(), requested: info.requested.clone(), current: info.current.clone(),
+            latest: info.latest.clone(), install: row.install, write_request: row.write_request.clone(),
+            prune_after: if prune { .Some(o.prune.clone()) } else { .None },
+        })
+    }
+    plan
 }

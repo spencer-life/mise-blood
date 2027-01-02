@@ -1,0 +1,22 @@
+namespace mbl.editor
+
+// Reuse exactly the editor's scope rules. A project-level grant never
+// authorizes writing the user's configuration, even with --force.
+pub fn generated_local_target(cwd: str, path: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    !(global_target(cwd, path) ?? true)
+}
+
+pub fn generated_global_target(path: str, dir: std.os.DirFd) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let root = mbl.layout.config_dir()
+    if path != std.path.join(root, "config.toml") { return false }
+    global_location(root) ?? return false
+    let pinned = "/proc/self/fd/${dir.raw_fd()}"
+    let opened = dir.borrow().fstat() ?? return false
+    if !mbl.global_approved(root, std.sys.stat_meta(opened)) || (std.sys.stat_mode(opened) & 0o7777u16) != 0o700 {
+        return false
+    }
+    check_layers(pinned, true) ?? return false
+    let _ = snapshot("$pinned/config.toml", true, true) ?? return false
+    true
+}

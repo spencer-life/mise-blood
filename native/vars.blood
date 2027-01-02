@@ -1,0 +1,60 @@
+namespace mbl
+
+priv fn updating_vars(cli: Cli) -> bool {
+    if cli.verb != "vars" { return false }
+    let first = cli.rest.get_cloned(0) ?? ""
+    first == "unset" || first == "prompt" || (cli.rest.any { s => s.contains("=") })
+}
+
+priv struct VarUpdate {
+    remove: bool = false,
+    prompt: bool = false,
+    names: Vec<str> = [],
+    values: Map<str, str> = Map.new(),
+}
+
+priv fn parse_var_update(args: Vec<str>) -> VarUpdate fails { Problem } {
+    let first = args.get_cloned(0) ?? ""
+    let op = VarUpdate { remove: first == "unset", prompt: first == "prompt" }
+    let start: u64 = if op.remove || op.prompt { 1 } else { 0 }
+    for i in start..args.len() {
+        let arg = args[i]
+        if !op.remove && !op.prompt && arg == "--no-header" { continue }
+        if arg.starts_with("-") || (i == 0 && (arg == "ls" || arg == "list")) {
+            fail invalid("expected a variable name or assignment")
+        }
+        if (try std.text.split_once(arg, "=")) is .Ok(pair) {
+            if op.remove || !answer_name(pair.before) || pair.after.is_empty() || pair.after.contains("\0") {
+                fail invalid("expected a variable assignment with a nonempty value")
+            }
+            op.values.insert(pair.before.clone(), pair.after.clone())
+        } else {
+            if !answer_name(arg) { fail invalid("invalid variable name") }
+            if op.remove { op.values.insert(arg.clone(), "") } else { op.names.push(arg.clone()) }
+        }
+    }
+    if op.remove && op.values.is_empty() { fail invalid("name at least one variable to unset") }
+    op
+}
+
+priv fn update_vars(cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, std.sys.Clock }
+    fails { Problem, std.sys.IoError } {
+    let op = parse_var_update(cli.rest)?
+    let ask = op.prompt && (op.values.is_empty() || !op.names.is_empty())
+    let report = ""
+    if ask || !op.names.is_empty() {
+        let p = discover(cli)?
+        check_policy(p)?
+        if ask { report = ask_variables(p, mut op)? }
+        let changes = project_env(p, true, !ask || !op.names.is_empty(), op.values)?
+        for name in op.names {
+            if ask { break }
+            let value = changes.vars.lookup(name) ?? fail invalid("unknown variable: $name")
+            report.push("$value\n")
+        }
+    } else { check_policy(Project { cwd: "", config_dir: "" })? }
+    if !op.values.is_empty() { save_vars(op.values, op.remove, cli.quiet || cli.silent)? }
+    if !report.is_empty() { output(report)? }
+    0
+}

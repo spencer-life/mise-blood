@@ -1,0 +1,65 @@
+namespace mbl
+
+priv struct FeedFilter {
+    name: str,
+    before: i64,
+    include_pre: bool,
+}
+
+priv struct UpdateFeed {
+    command: std.sys.Command,
+    filters: Vec<FeedFilter> = [],
+}
+
+// Group aliases by their reviewed public URL. A source's release policy
+// still applies independently, even if another name shares its response.
+priv fn queue_feed(mut report: Report, tool: mbl.registry.Tool, name: str, before: i64,
+    include_pre: bool) fails { Problem } {
+    if report.feeds.contains(name) { return }
+    let job = report.pending.lookup(tool.canonical) ?? UpdateFeed { command: version_command(tool)? }
+    job.filters.push(FeedFilter { name: name.clone(), before, include_pre })
+    report.pending.insert(tool.canonical.clone(), job)
+    report.feeds.insert(name.clone(), [])
+}
+
+priv fn accept_feed(mut report: Report, job: UpdateFeed, result: std.sys.Output) {
+    let body = version_response(result) catch {
+        Problem { message } => {
+            for f in job.filters { report.failed.insert(f.name.clone(), message.clone()) }
+            return
+        }
+    }
+    for f in job.filters {
+        let releases = parse_releases(body, f.before, f.include_pre) catch {
+            Problem { message } => { report.failed.insert(f.name.clone(), message.clone()); continue }
+        }
+        report.feeds.insert(f.name.clone(), releases)
+    }
+}
+
+// Bound both live subprocesses and buffered response bodies. The batch API
+// preserves input order and captures each exit status independently.
+priv fn fetch_updates(mut report: Report, jobs: u64)
+    needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let keys = report.pending.keys()
+    if keys.is_empty() { return }
+    let width = std.num.max(1u64, std.num.min(16u64, jobs))
+    let first = report.pending.lookup(keys[0]) ?? fail invalid("missing release lookup")
+    check_version_client(first.command)?
+    let start: u64 = 0
+    while start < keys.len() {
+        let end = std.num.min(keys.len(), start + width)
+        let commands: Vec<std.sys.Command> = []
+        for i in start..end {
+            let job = report.pending.lookup(keys[i]) ?? fail invalid("missing release lookup")
+            commands.push(job.command)
+        }
+        let results = std.sys.run_batch(commands, width)?
+        if results.len() != end - start { fail invalid("incomplete release lookup batch") }
+        for i in start..end {
+            let job = report.pending.lookup(keys[i]) ?? fail invalid("missing release lookup")
+            accept_feed(mut report, job, results[i - start])
+        }
+        start = end
+    }
+}

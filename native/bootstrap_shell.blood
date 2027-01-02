@@ -1,0 +1,152 @@
+namespace mbl
+
+@derive(std.Json)
+priv struct BootstrapShellEntry {
+    target: str,
+    shell: str,
+    path: str,
+    mode: str,
+    state: str = "missing",
+    @std.Json(omit_empty)
+    reason: str = "",
+}
+
+@derive(std.Json)
+priv struct BootstrapShellStatus {
+    mise_shell_activate: Vec<BootstrapShellEntry> = [],
+}
+
+priv struct BootstrapShellEdit {
+    entry: BootstrapShellEntry,
+    file: GeneratedFile,
+    managed: bool = false,
+    remove_file: bool = false,
+    conflict: bool = false,
+}
+
+priv fn bootstrap_shell_mode(target: str, value: toml.Value) -> str fails { Problem } {
+    let mode = ""
+    let enabled = true
+    match value {
+        .Str(name) => mode = name.clone()
+        .Bool(active) => enabled = active
+        .Table(fields) => {
+            if (fields.any { field => field.key != "mode" && field.key != "enabled" }) {
+                fail invalid("unknown shell activation field")
+            }
+            enabled = value.get_bool("enabled") ?? fail invalid("shell activation requires enabled")
+            mode = bootstrap_field(value, "mode")?
+        }
+        _ => fail invalid("expected a shell activation mode, boolean or table")
+    }
+    if !enabled { return "" }
+    if mode.is_empty() {
+        if target == "bash_profile" || target == "zprofile" || target == "zshenv" { return "shims" }
+        return "activate"
+    }
+    if mode == "auto" && target != "fish" { fail invalid("automatic shell activation is only supported for fish") }
+    if mode != "auto" && mode != "shims" && mode != "activate" { fail invalid("invalid shell activation mode") }
+    mode
+}
+
+priv fn bootstrap_shell_entries(p: Project) -> Vec<BootstrapShellEntry> fails { Problem } {
+    let names: Vec<str> = []
+    let modes: Map<str, str> = Map.new()
+    for layer in p.files {
+        let .Some(bootstrap) = layer.doc.get("bootstrap") else { continue }
+        let .Some(settings) = bootstrap.get("mise_shell_activate") else { continue }
+        let .Table(fields) = settings else { fail invalid("expected [bootstrap.mise_shell_activate]") }
+        // File-specific entries override a shell-wide request in this layer.
+        for grouped in [true, false] {
+            for field in fields {
+                let key = field.key
+                if grouped != (key == "bash" || key == "zsh" || key == "fish") { continue }
+                let targets: Vec<str> = match key {
+                    "bash" => ["bash_profile", "bashrc"]
+                    "zsh" => ["zprofile", "zshrc"]
+                    "bash_profile" | "bashrc" | "zshenv" | "zprofile" | "zshrc" | "fish" => [key.clone()]
+                    _ => fail invalid("unknown shell activation target")
+                }
+                for target in targets {
+                    let mode = bootstrap_shell_mode(target, field.value)?
+                    if !names.contains(target) { names.push(target.clone()) }
+                    modes.insert(target.clone(), mode)
+                }
+            }
+        }
+    }
+    let entries: Vec<BootstrapShellEntry> = []
+    for target in names {
+        let mode = modes.lookup(target) ?? ""
+        if mode.is_empty() { continue }
+        let shell = if target == "fish" { "fish" } else if target.starts_with("z") { "zsh" } else { "bash" }
+        let path = if shell == "fish" { "~/.config/fish/config.fish" } else { "~/.$target" }
+        entries.push(BootstrapShellEntry { target: target.clone(), shell, path, mode })
+    }
+    entries
+}
+
+priv fn bootstrap_shell_status(edits: Vec<BootstrapShellEdit>) -> BootstrapShellStatus {
+    BootstrapShellStatus { mise_shell_activate: edits.map { edit => edit.entry.clone() } }
+}
+
+priv fn bootstrap_shell_command(p: Project, request: BootstrapRequest) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let remove = request.action == "remove"
+    let edits = bootstrap_shell_edits(p, remove)?
+    if request.action == "status" {
+        if request.json { output("${std.json.encode(bootstrap_shell_status(edits))}\n")? }
+        else if !request.quiet {
+            let rows: Vec<Vec<str>> = []
+            for edit in edits {
+                let e = edit.entry
+                rows.push([e.target.clone(), e.shell.clone(), e.path.clone(), e.mode.clone(), e.state.clone()])
+            }
+            output(bootstrap_table(rows))?
+        }
+        if request.missing && (edits.any { edit => edit.entry.state != "applied" }) { return 1 }
+        return 0
+    }
+    let files: Vec<GeneratedFile> = []
+    for edit in edits {
+        if edit.conflict || (remove && edit.managed && edit.entry.state != "applied") {
+            fail invalid("review conflicting activation in ${edit.entry.path} before editing")
+        }
+        if (remove && !edit.managed) || (!remove && edit.entry.state == "applied") { continue }
+        files.push(edit.file.clone())
+    }
+    if !request.preview && !request.yes {
+        fail invalid("review the shell activation preview, then explicitly approve startup changes with --yes")
+    }
+    generation_batch(files, p.cwd, true, true)?
+    if !request.preview {
+        for edit in edits {
+            if (remove && !edit.managed) || (!remove && edit.entry.state == "applied") { continue }
+            if edit.remove_file {
+                bootstrap_shell_unlink(edit.file) catch {
+                    std.os.Errno { .. } => fail invalid("shell activation file changed before removal")
+                }
+            } else { generate_file(edit.file)? }
+        }
+    }
+    if !request.quiet {
+        let operation = if remove { "remove" } else { "edit" }
+        for edit in edits {
+            if (remove && edit.managed) || (!remove && edit.entry.state != "applied") {
+                output("$operation ${edit.entry.path} (block:activate)\n")?
+            }
+        }
+    }
+    0
+}
+
+test "bootstrap shell defaults, per-file overrides and Fish auto" {
+    let p = Project { cwd: "/work", config_dir: "/etc/miseblood" }
+    let doc = toml.parse("[bootstrap.mise_shell_activate]\nbash=true\nbashrc=false\nfish='auto'\n")?
+    p.files.push(Layer { source: "/work/mise.toml", root: "/work", global: false, doc })
+    let entries = bootstrap_shell_entries(p)?
+    assert entries.len() == 2 && entries[0].target == "bash_profile" && entries[0].mode == "shims"
+    assert entries[1].shell == "fish" && entries[1].mode == "auto"
+    assert (try bootstrap_shell_mode("zsh", .Str("auto"))).is_err()
+}

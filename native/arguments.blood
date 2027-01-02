@@ -42,26 +42,6 @@ priv fn split_words(text: str) -> Vec<str> fails { Problem } {
     words
 }
 
-priv fn dependency_list(doc: toml.Value, field: str) -> Vec<str> fails { Problem } {
-    let .Some(value) = doc.get(field) else { return [] }
-    let .Array(items) = value else { return as_list(value, field)? }
-    let result: Vec<str> = []
-    for item in items {
-        if item is .Str(s) {
-            result.push(s.clone())
-        } else if item is .Array(args) {
-            if args.is_empty() { fail invalid("empty dependency") }
-            let parts: Vec<str> = []
-            for arg in args {
-                let .Str(s) = arg else { fail unsupported("non-string dependency argument") }
-                parts.push(std.os.shell_quote(s))
-            }
-            result.push(std.text.join(parts, " "))
-        } else { fail unsupported("structured $field declaration") }
-    }
-    result
-}
-
 test "dependency arguments retain quotes and empty strings" {
     assert split_words("build 'a b' \"two three\" '' a\\ b")? == ["build", "a b", "two three", "", "a b"]
     let text = "printf 'a b' = ☃"

@@ -1,0 +1,108 @@
+namespace mbl
+
+@derive(std.Json)
+priv struct BootstrapTool {
+    tool: str,
+    requested_version: str,
+    resolved_version: str,
+    state: str,
+    installed: bool,
+}
+
+// Keep the stable section shape when a project has no declarations for a
+// platform. The command refuses unsupported declarations before reporting.
+@derive(std.Json)
+priv struct BootstrapReport {
+    host: Vec<BootstrapResource> = [],
+    secrets: Vec<BootstrapResource> = [],
+    packages: Map<str, Vec<str>> = Map.new(),
+    accounts: Vec<BootstrapResource> = [],
+    files: Vec<BootstrapResource> = [],
+    services: Vec<BootstrapResource> = [],
+    user_services: Vec<BootstrapResource> = [],
+    firewall: Vec<BootstrapResource> = [],
+    compose: Vec<BootstrapResource> = [],
+    repos: Vec<BootstrapResource> = [],
+    dotfiles: Map<str, Vec<str>> = Map.new(),
+    mise_shell_activate: Vec<BootstrapShellEntry> = [],
+    macos_login_items: Map<str, Vec<str>> = Map.new(),
+    macos_power: Map<str, Vec<str>> = Map.new(),
+    macos_expect: Map<str, Vec<str>> = Map.new(),
+    macos_spotlight: Map<str, Vec<str>> = Map.new(),
+    macos_defaults: Map<str, Vec<str>> = Map.new(),
+    launchd: Map<str, Vec<str>> = Map.new(),
+    launchd_daemons: Map<str, Vec<str>> = Map.new(),
+    systemd: BootstrapSystemd = BootstrapSystemd {},
+    login_shell: Option<str> = .None,
+    tools: Vec<BootstrapTool> = [],
+    plugin_deps: Vec<BootstrapResource> = [],
+    last_applied: Option<BootstrapRecord> = .None,
+    first_run_grant: Option<str> = .None,
+}
+
+priv fn bootstrap_tools(p: Project) -> Vec<BootstrapTool>
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let selection = mbl.tools.resolve(tool_catalog(p)?)?
+    if !selection.unsupported.is_empty() { fail invalid("unsupported bootstrap tool selection") }
+    let tools: Vec<BootstrapTool> = []
+    for item in selection.selected {
+        if item.graph_pin { continue }
+        tools.push(BootstrapTool {
+            tool: item.name.clone(), requested_version: item.requested.clone(), resolved_version: item.version.clone(),
+            installed: item.installed, state: if item.installed { "installed" } else { "missing" },
+        })
+    }
+    tools
+}
+
+priv fn bootstrap_report(p: Project) -> BootstrapReport
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let report = BootstrapReport {}
+    report.dotfiles.insert("files", [])
+    report.dotfiles.insert("edits", [])
+    report.macos_login_items.insert("entries", [])
+    report.macos_power.insert("entries", [])
+    report.macos_expect.insert("entries", [])
+    report.macos_defaults.insert("entries", [])
+    report.launchd.insert("agents", [])
+    report.launchd_daemons.insert("daemons", [])
+    report.systemd = bootstrap_systemd_status(bootstrap_units(p)?)?
+    let files = bootstrap_files(p)?
+    report.files = files.map { file => file.resource.clone() }
+    report.mise_shell_activate = bootstrap_shell_status(bootstrap_shell_edits(p, false)?).mise_shell_activate
+    report.tools = bootstrap_tools(p)?
+    report.last_applied = bootstrap_read_record()?
+    report
+}
+
+priv fn bootstrap_report_text(report: BootstrapReport) -> str {
+    let rows: Vec<Vec<str>> = []
+    for file in report.files {
+        rows.push([file.id.kind.clone(), file.id.name.clone(), file.current.clone(), bootstrap_action(file.action)])
+    }
+    for entry in report.mise_shell_activate {
+        rows.push(["shell", entry.target.clone(), "${entry.shell} ${entry.path} ${entry.mode}", entry.state.clone()])
+    }
+    for unit in report.systemd.units {
+        let state = if report.systemd.reason.is_empty() { unit.state.clone() } else { "skipped (${report.systemd.reason})" }
+        rows.push(["systemd", unit.name.clone(), unit.unit.clone(), state])
+    }
+    for tool in report.tools {
+        let label = std.text.escape_term_hazards("${tool.tool}@${tool.requested_version}")
+        rows.push(["tools", label, std.text.escape_term_hazards(tool.resolved_version), tool.state.clone()])
+    }
+    let table = bootstrap_table(rows)
+    table.push(bootstrap_last_text(report.last_applied))
+    table
+}
+
+priv fn bootstrap_status(p: Project, request: BootstrapRequest) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let report = bootstrap_report(p)?
+    if request.json { output("${std.json.encode(report)}\n")? }
+    else if !request.quiet { output(bootstrap_report_text(report))? }
+    if request.missing && ((report.files.any { item => item.action != "noop" }) ||
+        (report.mise_shell_activate.any { item => item.state != "applied" }) ||
+        bootstrap_systemd_missing(report.systemd) || (report.tools.any { item => !item.installed })) { return 1 }
+    0
+}

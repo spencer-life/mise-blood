@@ -2,28 +2,54 @@ namespace mbl.editor
 
 priv fn settings_request(args: Vec<str>) -> Request fails { Issue } {
     let local = false
+    let override_file = false
     let rest: Vec<str> = []
     for i in 1..args.len() {
         let arg = args[i]
         if (arg == "--local" || arg == "-l") && !local { local = true }
+        else if arg == "--override" && !override_file { override_file = true }
         else if arg.starts_with("-") { fail usage() }
         else { rest.push(arg.clone()) }
     }
-    if !local { fail Issue { message: "settings edits require --local. Use upstream mise for global changes" } }
-    if rest.len() < 2 || rest.len() > 3 { fail usage() }
-    let key = rest[1].clone()
+    if rest.is_empty() || (local && override_file) { fail usage() }
+    let op = match rest[0] {
+        "add" => "add"
+        "set" | "create" => "set"
+        "unset" | "remove" | "rm" | "del" | "delete" => "unset"
+        _ => "short"
+    }
+    let start: u64 = if op == "short" { 0 } else { 1 }
+    if rest.len() <= start || rest.len() > start + 2 { fail usage() }
+    let key = rest[start].clone()
     let raw: Option<str> = .None
-    if rest[0] == "set" {
-        if rest.len() == 2 {
+    if op != "unset" {
+        if rest.len() == start + 1 {
             let pair = std.text.split_once(key, "=") catch { NotFound { .. } => fail usage() }
             key = pair.before
             raw = .Some(pair.after)
-        } else { raw = .Some(rest[2].clone()) }
-    } else if rest[0] != "unset" || rest.len() != 2 { fail usage() }
+        } else { raw = .Some(rest[start + 1].clone()) }
+    } else if rest.len() != 2 { fail usage() }
     let setting = mbl.setting_change(key, raw) catch {
         mbl.Problem { message } => fail Issue { message }
     }
-    Request { mode: .Settings, parts: path_parts("settings.$key")?, setting }
+    Request { mode: .Settings, parts: path_parts("settings.$key")?, setting, append: op == "add", user: !local, override_file }
+}
+
+priv fn appended_setting(key: str, previous: toml.Value, addition: toml.Value) -> toml.Value fails { Issue } {
+    let .Array(items) = addition else { return addition.clone() }
+    let old: Vec<toml.Value> = match previous {
+        .Array(entries) => entries.clone()
+        .Str(path) if key == "env_file" => [toml.Value.Str(path.clone())]
+        _ => fail Issue { message: "expected an array setting" }
+    }
+    let seen: std.Set<str> = std.Set.new()
+    let result: Vec<toml.Value> = []
+    for item in items { old.push(item.clone()) }
+    for item in old {
+        let .Str(entry) = item else { fail Issue { message: "expected a string list" } }
+        if key == "env_file" || seen.insert(entry.clone()) { result.push(item.clone()) }
+    }
+    .Array(result)
 }
 
 priv fn edited_setting(text: str, r: Request) -> str fails { Issue } {
@@ -46,11 +72,13 @@ priv fn edited_setting(text: str, r: Request) -> str fails { Issue } {
         }
         if r.parts.len() == 3 && settings.get("task_${r.parts[2]}").is_some() { fail conflict }
     }
+    let change = r.setting.clone()
     if lookup(doc, r.parts, 0, false) is .Some(previous) {
         if !mbl.valid_setting_type(key, previous) { fail conflict }
-        if r.setting is .Some(value) && scalar(previous, true) == scalar(value, true) { return text.clone() }
-    } else if r.setting.is_none() { return text.clone() }
-    let op: toml.EditOp = if r.setting is .Some(value) {
+        if r.append && change is .Some(value) { change = .Some(appended_setting(key, previous, value)?) }
+        if change is .Some(value) && scalar(previous, true) == scalar(value, true) { return text.clone() }
+    } else if change.is_none() { return text.clone() }
+    let op: toml.EditOp = if change is .Some(value) {
         .Set { path, raw_value: scalar(value, true), as_string: false }
     } else { .Del { path, if_exists: false } }
     toml.edit(text, [op]) catch {

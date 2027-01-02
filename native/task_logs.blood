@@ -1,0 +1,57 @@
+namespace mbl
+
+// The final log belongs to the canonical task, including the invocation
+// project for global tasks. Never derive a file path from a task name.
+priv const TASK_LOG_BYTES: u64 = 4 * 1024 * 1024
+
+priv fn task_log_key(t: Task, p: Project) -> str {
+    let project = if t.global { history_root(p) } else { "" }
+    let fields: Vec<str> = [t.root.clone(), project, t.name.clone()]
+    let identity = std.json.encode(fields)
+    "${std.enc.hex_str(std.crypto.sha256(identity))}.log"
+}
+
+priv fn read_task_log(key: str) -> Option<Vec<u8>> needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let dir = state_dir(["miseblood", "task-logs-v1"], true, false) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return .None,
+        e => fail e,
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    state_bytes(dir, key, true, TASK_LOG_BYTES)?
+}
+
+pub fn save_task_log(key: str, contents: Option<str>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.os.Errno } {
+    let digest = std.text.strip_suffix(key, ".log") ?? fail std.os.Errno { code: std.os.EINVAL }
+    if !artifact_key_valid(digest) { fail std.os.Errno { code: std.os.EINVAL } }
+    let dir = state_dir(["miseblood", "task-logs-v1"], true, contents.is_some())?
+    defer std.os.DirFd.close_quiet(move dir)
+    // Do not replace or unlink a foreign, linked or irregular entry.
+    let prior = state_bytes(dir, key, true, TASK_LOG_BYTES)?
+    if contents is .Some(data) { publish_state(dir, key, data, TASK_LOG_BYTES, false)? }
+    else if prior.is_some() { dir.unlink_at(key, 0)? }
+}
+
+priv fn task_log(p: Project, b: Book, args: Vec<str>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let name = ""
+    let path = false
+    for i in 1..args.len() {
+        let token = args[i]
+        if token == "--path" { path = true }
+        else if name.is_empty() && !token.starts_with("-") { name = token.clone() }
+        else { fail invalid("usage: miseblood tasks log NAME [--path]") }
+    }
+    if name.is_empty() { fail invalid("usage: miseblood tasks log NAME [--path]") }
+    let .Some(t) = b.tasks.get_view(canonical_name(b, name)) else { fail invalid("unknown task: $name") }
+    require_trust(p, t.source)?
+    let key = task_log_key(t, p)
+    if path {
+        let root = state_root() ?? fail invalid("invalid state directory")
+        output("$root/miseblood/task-logs-v1/$key\n")?
+        return
+    }
+    let previous = read_task_log(key) ?? fail invalid("cannot read private task log")
+    if previous is .Some(bytes) { std.sys.Stdio.write_out(bytes)?; return }
+    fail invalid("no log for task $name. Enable task.logs or MISE_TASK_LOGS=1 and run with --output prefix")
+}

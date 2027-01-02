@@ -64,6 +64,69 @@ class NativeTasks(unittest.TestCase):
             self.assertEqual(before, after, args)
         return after
 
+    def test_task_config_defaults_apply_to_inline_tasks_in_the_same_root(self):
+        self.config.write_text("""\
+[task_config]
+shell = "env -u BASH_ENV bash --noprofile --norc -euo pipefail -c"
+dir = "sub"
+[tasks]
+who = 'test -n "$BASH_VERSION" && pwd'
+explicit = { run = "pwd", shell = "sh -c", dir = "." }
+pipe = "false | true"
+""")
+        folder = self.p / "sub"
+        folder.mkdir()
+        scripts = self.p / "mise-tasks"
+        scripts.mkdir()
+        file = scripts / "check"
+        file.write_text('#!/bin/sh\necho "file:$#:$1"\n')
+        file.chmod(0o755)
+        self.compare("tasks", "--json")
+        self.assertEqual(self.compare("run", "-q", "who").strip(), str(folder))
+        self.assertEqual(self.compare("run", "-q", "explicit").strip(), str(self.p))
+        self.assertEqual(self.compare("run", "-q", "check", "a b"), "file:1:a b\n")
+        for binary in (self.rust, self.blood):
+            self.call("run", "-q", "pipe", binary=binary, status=1)
+        (folder / "mise.toml").write_text('[tasks]\nchild = "pwd"\n')
+        inner = json.loads(self.compare("-C", str(folder), "tasks", "--json"))
+        self.assertIsNone(next(row["shell"] for row in inner if row["name"] == "child"))
+
+    def test_task_metadata_preserves_the_configured_directory_spelling(self):
+        paths = [
+            ".",
+            "./sub",
+            "sub/",
+            "sub/../sub",
+            "sub//part",
+            "",
+            "~/sub",
+            "{{config_root}}/./sub",
+            "/path/../a",
+        ]
+        self.config.write_text(
+            "[tasks]\n"
+            + "".join(
+                f'task{i} = {{run="true", dir="{path}"}}\n'
+                for i, path in enumerate(paths)
+            )
+        )
+        self.compare("tasks", "--json")
+
+    def test_task_config_override_shell_keeps_file_execution_direct(self):
+        self.config.write_text(
+            '[task_config]\nshell="bash -c"\n[tasks]\nprobe="echo inline"\n'
+        )
+        (self.p / "mise.local.toml").write_text('[task_config]\nshell="false -c"\n')
+        scripts = self.p / "mise-tasks"
+        scripts.mkdir()
+        task = scripts / "direct"
+        task.write_text("#!/bin/sh\necho direct\n")
+        task.chmod(0o755)
+        self.compare("tasks", "--json")
+        self.assertEqual(self.compare("run", "-q", "direct"), "direct\n")
+        for binary in (self.rust, self.blood):
+            self.call("run", "-q", "probe", binary=binary, status=1)
+
     def test_nested_task_runs_the_same_binary_without_path_lookup(self):
         self.config.write_text(
             """[tasks]
@@ -483,13 +546,12 @@ run = "touch marker"
                 os.utime(path, ns=(stamp, stamp))
             self.compare("run", "-q", task, **env)
             self.assertFalse(self.marker.exists())
-        self.call(
-            "run",
-            "-q",
-            "build",
-            status=1,
-            MISE_TASK_SOURCE_FRESHNESS_HASH_CONTENTS="true",
-        )
+        # Content mode needs a successful baseline before it can skip a task,
+        # even when an existing output has the same timestamp as its source.
+        self.call("run", "-q", "build", MISE_TASK_SOURCE_FRESHNESS_HASH_CONTENTS="true")
+        self.assertTrue(self.marker.exists())
+        self.marker.unlink()
+        self.call("run", "-q", "build", MISE_TASK_SOURCE_FRESHNESS_HASH_CONTENTS="true")
         self.assertFalse(self.marker.exists())
 
     def test_skip_names_are_literal_even_when_run_accepts_globs_and_aliases(self):

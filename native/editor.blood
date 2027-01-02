@@ -22,10 +22,16 @@ priv struct Change {
     key: str,
     value: str = "",
     resolved: str = "",
+    erase: bool = false,
 }
 
 priv struct Request {
     mode: Mode,
+    user: bool = false,
+    alias: bool = false,
+    override_file: bool = false,
+    append: bool = false,
+    remove: bool = false,
     setting: Option<toml.Value> = .None,
     parts: Vec<str> = [],
     join: bool = false,
@@ -62,43 +68,12 @@ priv fn path_parts(key: str) -> Vec<str> fails { Issue } {
     parts
 }
 
-priv fn config_request(args: Vec<str>) -> Request fails { Issue } {
-    let verb = args.get_cloned(1) ?? ""
-    if verb == "get" {
-        if args.len() == 2 { return Request { mode: .Get } }
-        if args.len() != 3 { fail usage() }
-        return Request { mode: .Get, parts: path_parts(args[2])?, join: !args[2].contains("\"") && !args[2].contains("'") }
-    }
-    if (verb != "set" && verb != "unset") || args.len() < 3 || args.len() > 4 { fail usage() }
-    let key = args[2].clone()
-    let value: str = ""
-    if verb == "unset" {
-        if args.len() != 3 { fail usage() }
-    } else if args.len() == 3 {
-        let pair = std.text.split_once(key, "=") catch { NotFound { .. } => fail usage() }
-        key = pair.before
-        value = pair.after
-    } else {
-        if args[3].starts_with("-") { fail usage() }
-        value = args[3].clone()
-    }
-    if !key.starts_with("tools.") && !key.starts_with("env.") { fail usage() }
-    let parts = path_parts(key)?
-    if parts.len() != 2 || (parts[0] != "env" && parts[0] != "tools") { fail usage() }
-    let tool = parts[0] == "tools"
-    if !simple_name(parts[1], tool) { fail usage() }
-    if tool && verb == "set" && (value.is_empty() || value == "true" || value == "false" || value.contains("\n") || value.contains("\r")) {
-        fail Issue { message: "expected one string tool version" }
-    }
-    let change = Change { section: parts[0].clone(), key: parts[1].clone(), value }
-    Request { mode: if verb == "set" { .ConfigSet } else { .ConfigUnset }, changes: [change] }
-}
-
 // Parse the entire command before opening anything. Never echo values from argv.
 priv fn request(args: Vec<str>) -> Request fails { Issue } {
     let verb = args.get_cloned(0) ?? ""
     if verb == "config" { return config_request(args)? }
     if verb == "settings" { return settings_request(args)? }
+    if verb == "tool-alias" || verb == "alias" || verb == "aliases" { return alias_request(args)? }
     if verb == "use" || verb == "unuse" { return selection_request(args)? }
     if verb == "fmt" {
         if args.len() == 1 { return Request { mode: .Format } }
@@ -112,6 +87,12 @@ priv fn request(args: Vec<str>) -> Request fails { Issue } {
     if (verb != "set" && verb != "unset") || args.len() < 2 { fail usage() }
     let changes: Vec<Change> = []
     for i in 1..args.len() {
+        if verb == "set" && args[i].starts_with("--remove=") {
+            let name = args[i][9..].clone()
+            if !simple_name(name, false) { fail usage() }
+            changes.push(Change { section: "env", key: name, erase: true })
+            continue
+        }
         let pair = if verb == "set" {
             std.text.split_once(args[i], "=") catch { NotFound { .. } => fail usage() }
         } else { std.text.Pair { before: args[i].clone(), after: "" } }
@@ -180,7 +161,7 @@ pub fn scalar(v: toml.Value, quoted: bool) -> str {
 }
 
 // config get renders a whole table as a TOML document relative to that table.
-priv fn render_table(mut out: str, node: toml.Value, prefix: Vec<str>) {
+pub fn render_table(mut out: str, node: toml.Value, prefix: Vec<str>) {
     let .Table(entries) = node else { return }
     let fields: str = ""
     for entry in entries {
@@ -229,8 +210,8 @@ priv fn formatted(text: str) -> str fails { Issue } {
     result
 }
 
-// Leave options, directive tables, and version arrays intact. The caller
-// must use upstream mise to replace or delete structured values.
+// The environment and tool selection shortcuts only edit plain assignments.
+// Leave directive tables, including those with redaction policies, intact.
 priv fn edited(text: str, r: Request) -> str fails { Issue } {
     let doc = parse(text)?
     let ops: Vec<toml.EditOp> = []
@@ -243,20 +224,16 @@ priv fn edited(text: str, r: Request) -> str fails { Issue } {
                 if !(previous is .Str(_)) && !(previous is .Bool(_) && change.section == "env") {
                     fail Issue { message: "use upstream mise to edit a structured or non-string value", status: 2 }
                 }
-                if r.mode == .ConfigUnset && entries.len() == 1 {
-                    // config unset prunes the section when it deletes its last key.
+                if entries.len() == 1 && (r.mode == .ConfigUnset || (change.section == "shell_alias" && r.mode == .Unset)) {
+                    // Both removals prune the section when deleting its last key.
                     ops.push(.Del { path: change.section.clone(), if_exists: false })
                     continue
                 }
             }
         }
-        if r.mode == .Unset || r.mode == .ConfigUnset {
-            ops.push(.Del { path, if_exists: r.mode == .Unset })
-        } else {
-            // mise set always writes a string. config set infers true/false.
-            let as_string = r.mode == .Set || !(change.value == "true" || change.value == "false")
-            ops.push(.Set { path, raw_value: change.value.clone(), as_string })
-        }
+        if change.erase || r.mode == .Unset || r.mode == .ConfigUnset {
+            ops.push(.Del { path, if_exists: true })
+        } else { ops.push(.Set { path, raw_value: change.value.clone(), as_string: true }) }
     }
     toml.edit(text, ops) catch {
         toml.EditError.NotFound { .. } => fail Issue { message: "key not found in local mise.toml" }
@@ -293,8 +270,8 @@ priv fn global_target(cwd: str, path: str) -> bool needs { std.sys.Env, std.sys.
     false
 }
 
-priv fn authorize(cwd: str, trusted: Vec<str>) needs { std.sys.Env, std.sys.Fs } fails { Issue, std.sys.IoError } {
-    let path = std.path.join(cwd, "mise.toml")
+priv fn authorize(cwd: str, trusted: Vec<str>, file: str) needs { std.sys.Env, std.sys.Fs } fails { Issue, std.sys.IoError } {
+    let path = std.path.join(cwd, file)
     for root in trusted {
         if root.starts_with("/") && (path == root || std.path.is_under_in(.Posix, path, root)) && root == std.path.resolve(root)? {
             if global_target(cwd, path)? { fail Issue { message: "refusing to modify a global configuration" } }
@@ -329,8 +306,9 @@ priv fn utf8(move bytes: std.bytes.Bytes) -> str fails { Issue } {
     bytes.into_str() catch { std.Malformed { .. } => fail Issue { message: "invalid UTF-8 in TOML input" } }
 }
 
-priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Issue, std.sys.IoError } {
-    let r = request(args)?
+priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection, target: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Issue, std.sys.IoError } {
+    let alias_edit = plan.global && (args.get_cloned(0) ?? "") == "shell-alias"
+    let r = if alias_edit { shell_alias_request(args)? } else { request(args)? }
     if r.mode == .Stdin {
         let input = utf8(std.sys.Stdio.read_all_bytes(LIMIT)?)?
         std.sys.Stdio.write_out(formatted(input)?)?
@@ -341,11 +319,30 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection
     }
     let writing = r.mode != .Get && r.mode != .Check
     let selecting = r.mode == .Use || r.mode == .Unuse
-    let file = if plan.global { "config.toml" } else { "mise.toml" }
+    if selecting {
+        for change in r.changes {
+            if !selectable(change.key, !plan.global && !plan.installed_only) {
+                fail Issue { message: "expected a supported core or installed asdf tool", status: 2 }
+            }
+        }
+    }
+    if !target.is_empty() {
+        if r.mode != .Set && r.mode != .Unset && r.mode != .Get && r.mode != .ConfigSet && r.mode != .ConfigUnset {
+            fail usage()
+        }
+        if !target.ends_with(".toml") || target.contains("/") || target == ".toml" ||
+            target.starts_with(".miserc") || target == "miserc.toml" || target == "vars.toml" ||
+            target.contains("\n") || target.contains("\r") || std.text.escape_term_hazards(target) != target { fail usage() }
+        if plan.global && target != "config.toml" && target != "config.override.toml" { fail usage() }
+        r.user = plan.global
+    }
+    if (!selecting && !alias_edit && r.user != plan.global) || (r.override_file && !r.user) { fail usage() }
+    let file = if !target.is_empty() { target.clone() } else if r.override_file { "config.override.toml" }
+        else if plan.global { "config.toml" } else { "mise.toml" }
     if plan.global {
-        if !selecting || plan.prepare { fail usage() }
-        global_location(cwd)?
-    } else if writing { authorize(cwd, trusted)? }
+        if plan.prepare { fail usage() }
+        global_location(cwd, file)?
+    } else if writing { authorize(cwd, trusted, file)? }
 
     // Pin the Linux configuration directory even across renames. A lock on its
     // descriptor serializes cooperating editors across atomic replacements.
@@ -363,7 +360,7 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection
         }
     }
     let path = "$pinned/$file"
-    if plan.global { global_guard(cwd, dir, pinned)? }
+    if plan.global { global_guard(cwd, dir, pinned, false, r.user)? }
     let before = snapshot(path, writing, plan.global)?
     if plan.directory is .Some(dir_stat) {
         if std.sys.Fs.stat_fd(dir)? != dir_stat || before != plan.original {
@@ -373,10 +370,10 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection
     let text: str = ""
     if before.is_some() {
         text = utf8(std.sys.Fs.read_regular_bounded_nofollow(path, LIMIT)?)?
-    } else if r.mode == .Unset {
+    } else if r.mode == .Unset || (r.alias && r.mode == .ConfigUnset) {
         return
-    } else if r.mode != .Set && !selecting && !(r.mode == .Settings && r.setting.is_some()) {
-        fail Issue { message: "no mise.toml in current directory" }
+    } else if r.mode != .Set && !selecting && !(r.mode == .Settings && r.setting.is_some()) && !(plan.global && r.mode == .ConfigSet) {
+        fail Issue { message: "no $file in current directory" }
     }
     if r.mode == .Get {
         std.sys.Stdio.write_out(show_value(parse(text)?, r)?)?
@@ -386,6 +383,7 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection
     let next = if selecting { selected_text(mut r, text, source, pinned, mut plan)? }
         else if r.mode == .Check || r.mode == .Format { formatted(text)? }
         else if r.mode == .Settings { edited_setting(text, r)? }
+        else if r.mode == .ConfigSet || r.mode == .ConfigUnset { edited_config(text, r)? }
         else { edited(text, r)? }
     if next == text && r.mode != .Use {
         if selecting { report_selection(r, source, false)? }
@@ -394,8 +392,8 @@ priv fn execute(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection
     if r.mode == .Check { fail Issue { message: "mise.toml needs formatting" } }
     if next.len() + plan.pending.len() * 32 > LIMIT { fail Issue { message: "edited document exceeds 16 MiB" } }
     if plan.global {
-        global_location(cwd)?
-        global_guard(cwd, dir, pinned)?
+        global_location(cwd, file)?
+        global_guard(cwd, dir, pinned, false, r.user)?
     }
     if std.path.resolve(pinned)? != cwd || snapshot(path, true, plan.global)? != before ||
         (selecting && has_lockfile(pinned)?) {
@@ -428,8 +426,14 @@ pub fn run(cwd: str, args: Vec<str>, trusted: Vec<str>) -> u8 needs { std.sys.En
     run_with_plan(cwd, args, trusted, mut plan)?
 }
 
-pub fn run_with_plan(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
-    execute(cwd, args, trusted, mut plan) catch {
+pub fn run_file(cwd: str, args: Vec<str>, trusted: Vec<str>, target: str) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let plan = Selection {}
+    run_with_plan(cwd, args, trusted, mut plan, target)?
+}
+
+pub fn run_with_plan(cwd: str, args: Vec<str>, trusted: Vec<str>, mut plan: Selection, target: str = "") -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    execute(cwd, args, trusted, mut plan, target) catch {
         Issue { message, status } => {
             plan.pending.clear()
             std.sys.Stdio.write_err_bytes("miseblood: $message\n")?

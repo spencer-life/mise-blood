@@ -1,0 +1,28 @@
+namespace mbl
+
+priv const COMPATIBILITY_TARGET: str = "2026.12.19"
+
+// The binary is reproducible and does not embed a wall clock or query for updates.
+@derive(std.Json)
+priv struct VersionInfo {
+    version: str,
+    latest: Option<str> = .None,
+    os: str = "linux",
+    arch: str = "x64",
+    build_time: Option<str> = .None,
+    compatibility_target: str = COMPATIBILITY_TARGET,
+}
+
+priv fn show_version(args: Vec<str>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let version = "${cli_identity()} (mise $COMPATIBILITY_TARGET compatibility target)"
+    if args.is_empty() {
+        output("$version\n")?
+    } else if args == ["--json"] || args == ["-J"] {
+        output(std.json.encode_pretty(VersionInfo { version }))?
+        output("\n")?
+    } else {
+        std.sys.Stdio.eprintln("Usage: miseblood version [-J | --json]")
+        return 2
+    }
+    0
+}

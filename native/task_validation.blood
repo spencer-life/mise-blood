@@ -1,0 +1,176 @@
+namespace mbl
+
+@derive(std.Json)
+priv struct TaskIssue {
+    task: str,
+    severity: str = "error",
+    category: str,
+    message: str,
+    @std.Json(omit_empty)
+    details: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct TaskValidation {
+    tasks_validated: u64,
+    errors: u64 = 0,
+    warnings: u64 = 0,
+    issues: Vec<TaskIssue> = [],
+}
+
+priv fn issue(mut result: TaskValidation, t: Task, category: str, message: str, details: str = "", warn: bool = false) {
+    result.issues.push(TaskIssue {
+        task: t.name.clone(), category: category.clone(), message: message.clone(),
+        severity: if warn { "warning" } else { "error" },
+        details: if details.is_empty() { .None } else { .Some(details.clone()) },
+    })
+}
+
+priv fn validate_refs(b: Book, t: Task, kind: str, deps: Vec<Dependency>, mut r: TaskValidation) {
+    for dep in deps {
+        let name = dep.task
+        if (dep.optional ?? false) || name.is_empty() || name.contains("*") || name.contains("?") || has_template(name) {
+            continue
+        }
+        if !b.tasks.contains(canonical_name(b, name)) {
+            issue(mut r, t, "missing-dependency", "Dependency '$name' not found", "Referenced in '$kind' but no matching task exists")
+        }
+    }
+}
+
+priv fn validate_run(b: Book, t: Task, mut r: TaskValidation) fails { Problem } {
+    for i in 0..t.run.len() {
+        if t.entries.get_view(i) is .Some(entry) {
+            if entry.get("parallel").is_some() {
+                let scripts = field_list(entry, "parallel")?
+                if scripts.is_empty() || (scripts.any { s => s.trim().is_empty() }) {
+                    issue(mut r, t, "empty-script", "Task contains an empty parallel script entry", "", true)
+                }
+            }
+            for spec in entry_specs(entry)? {
+                let name = std.text.split_whitespace(spec).get_cloned(0) ?? ""
+                if b.tasks.contains(canonical_name(b, name)) { continue }
+                if entry.get("tasks").is_some() {
+                    issue(mut r, t, "missing-task-reference", "Task '$name' in task group not found", "Referenced in parallel task group")
+                } else {
+                    issue(mut r, t, "missing-task-reference", "Task '$name' referenced in run entry not found")
+                }
+            }
+        } else if t.run[i].trim().is_empty() {
+            issue(mut r, t, "empty-script", "Task contains empty script entry", "", true)
+        }
+    }
+    if t.run.is_empty() && t.file.is_empty() && t.depends.is_empty() && t.post.is_empty() &&
+        t.spec.get("run_windows").is_none() && t.spec.get("daemons").is_none() {
+        issue(mut r, t, "no-execution", "Task has no executable content",
+            "Task must have either 'run', 'run_windows', 'file', 'depends', or 'daemons' defined")
+    }
+}
+
+priv fn validate_declarations(t: Task, mut r: TaskValidation) {
+    if !(t.spec.get_bool("raw_args") ?? false) {
+        if !t.usage.is_empty() {
+            let _: Vec<UsageField> = usage_fields(t.usage) catch {
+                Problem { message } => {
+                    issue(mut r, t, "usage-parse-error", "Failed to parse usage specification", message)
+                    []
+                }
+            }
+        } else if has_declarations(t.run) {
+            if (try collect_declarations(t.run, "", t.spec.get_str("shell") ?? "")).is_err() {
+                issue(mut r, t, "usage-parse-error", "Failed to parse argument declarations")
+            }
+        }
+    }
+    if t.spec.get_str("timeout") is .Some(value) && (value.is_empty() || (try timeout_ns(value)).is_err()) {
+        let reason = if value.starts_with("-") { "duration must not be negative: $value" }
+            else if value.is_empty() { "cannot parse integer from empty string" }
+            else { "invalid digit found in string" }
+        issue(mut r, t, "invalid-timeout", "Invalid timeout format: '$value'", "Parse error: $reason")
+    }
+}
+
+priv fn validate_aliases(b: Book, t: Task, owners: Map<str, Vec<str>>, mut r: TaskValidation) {
+    for alias in t.aliases {
+        if owners.get_view(alias) is .Some(names) && names.len() > 1 && names[0] == t.name {
+            issue(mut r, t, "alias-conflict", "Alias '$alias' is used by multiple tasks", "Tasks: ${std.text.join(names, ", ")}")
+        }
+        if b.tasks.contains(alias) {
+            issue(mut r, t, "alias-conflict", "Alias '$alias' conflicts with task name", "A task named '$alias' already exists")
+        }
+    }
+}
+
+priv fn validation_text(result: TaskValidation) -> str {
+    if result.issues.is_empty() { return "✓ All ${result.tasks_validated} task(s) validated successfully\n" }
+    let text = "\n${result.tasks_validated} task(s) validated with ${result.issues.len()} issue(s):\n\n"
+    if result.errors > 0 { text.push("  ✗ ${result.errors} error(s)\n") }
+    if result.warnings > 0 { text.push("  ⚠ ${result.warnings} warning(s)\n") }
+    let sections: Map<str, str> = Map.new()
+    for row in result.issues {
+        let heading = "\nTask: ${std.text.escape_term_hazards(row.task)}\n"
+        let line = if row.severity == "warning" { "  ⚠ " } else { "  ✗ " }
+        line.push("${std.text.escape_term_hazards(row.message)} [${row.category}]\n")
+        if row.details is .Some(note) { line.push("      ${std.text.escape_term_hazards(note)}\n") }
+        let block = sections.lookup(row.task) ?? heading
+        block.push(line)
+        sections.insert(row.task.clone(), block)
+    }
+    for part in sections.values_view() { text.push(part) }
+    text.push("\n")
+    text
+}
+
+priv fn validate_tasks(p: Project, b: Book, args: Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let selected: Vec<str> = []
+    let json = false
+    let errors_only = false
+    let literal = false
+    for i in 1..args.len() {
+        let arg = args[i]
+        if !literal {
+            if arg == "--" { literal = true; continue }
+            if arg == "--json" { json = true; continue }
+            if arg == "--errors-only" { errors_only = true; continue }
+            if arg.starts_with("-") { fail invalid("unknown tasks validate option $arg") }
+        }
+        let name = canonical_name(b, arg)
+        if !b.tasks.contains(name) { fail invalid("unknown task: $arg") }
+        selected.push(name)
+    }
+    let names = b.tasks.keys()
+    names.sort()
+    if selected.is_empty() { selected = names.clone() }
+    let owners: Map<str, Vec<str>> = Map.new()
+    for name in names {
+        let .Some(task) = b.tasks.get_view(name) else { continue }
+        for alias in task.aliases {
+            let keys = owners.remove(alias) ?? []
+            keys.push(name.clone())
+            owners.insert(alias.clone(), keys)
+        }
+    }
+    let result = TaskValidation { tasks_validated: selected.len() }
+    check_task_graph(p, b, selected, args.len() == 1, mut result)?
+    for name in selected {
+        let .Some(t) = b.tasks.get_view(name) else { continue }
+        if !t.blocked.is_empty() { issue(mut result, t, "unsupported-task", t.blocked) }
+        validate_refs(b, t, "depends", t.depends, mut result)
+        validate_refs(b, t, "depends_post", t.post, mut result)
+        validate_refs(b, t, "wait_for", t.wait_for, mut result)
+        validate_declarations(t, mut result)
+        validate_aliases(b, t, owners, mut result)
+        validate_paths(p, t, mut result)?
+        validate_run(b, t, mut result)?
+        if !errors_only { check_portability(t, mut result)? }
+    }
+    if errors_only { result.issues.retain { row => row.severity == "error" } }
+    for row in result.issues {
+        if row.severity == "error" { result.errors += 1 } else { result.warnings += 1 }
+    }
+    if json { output(std.json.encode_pretty(result))?; output("\n")? }
+    else { output(validation_text(result))? }
+    if result.errors > 0 { return 1 }
+    0
+}

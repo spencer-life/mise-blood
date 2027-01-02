@@ -1,0 +1,56 @@
+namespace mbl
+
+// A bare tool names all of its unused managed versions. A selector names
+// only the exact slot to which that selector resolved before editing.
+priv fn unuse_slots(scan: PruneScan, targets: Map<str, str>, o: UpdateOptions) -> Vec<Scheduled>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, mbl.tools.Publish }
+    fails { std.sys.IoError } {
+    let blank = scan.catalog.clone()
+    blank.requests = Map.new()
+    let inventory = mbl.tools.resolve(blank, false)?
+    let installed = mbl.tools.inactive_updates(inventory, blank.disabled, targets.keys_view().to_vec())?
+    let chosen: Map<str, str> = Map.new()
+    for name in targets.keys_view() {
+        if !mbl.tools.selection_tool(name) { continue }
+        let .Some(value) = targets.lookup(name) else { continue }
+        if !value.is_empty() { chosen.insert(name.clone(), mbl.tools.local_choice(name, value)? ?? "") }
+    }
+    let planned: Vec<Scheduled> = []
+    for v in installed {
+        if !mbl.tools.selection_tool(v.name) || !targets.contains(v.name) ||
+            o.keep.contains(v.name) || o.keep.contains(v.backend) { continue }
+        if chosen.lookup(v.name) is .Some(version) && version != v.version { continue }
+        let spec = "${v.name}@${v.version}"
+        let .Some(slot) = mbl.tools.retirement(scan.catalog, spec, scan.sources) else { continue }
+        if slot.backend != v.backend { continue }
+        planned.push(Scheduled { slot, source: "", due: 0 })
+    }
+    planned
+}
+
+priv fn unuse_local(p: Project, cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let edit = cli.clone()
+    edit.rest.push("--no-prune")
+    let args = args_for(edit)
+    let .Some(targets) = mbl.editor.unuse_targets(args) else {
+        std.sys.Stdio.eprintln("usage: unuse [--no-prune] TOOL[@VERSION] ...")
+        return 2
+    }
+    let defaults = p.files.any { f => f.global }
+    if !defaults { use_scope(p)? }
+    if !separate_stores(mbl.layout.data_dir(), true, p.files.map { f => f.source.clone() }) {
+        std.sys.Stdio.eprintln("miseblood: unuse needs private stores for pruning. Use --no-prune to keep installations")
+        return 2
+    }
+    let o = UpdateOptions { quiet: cli.quiet || cli.silent || args.contains("-q") || args.contains("--quiet") }
+    preview_settings(mut o, p)?
+    o.prune = "immediate"
+    let scan = prune_scan(p, pending_retirements()?)?
+    let planned = unuse_slots(scan, targets, o)?
+    if cli.quiet || cli.silent { args.push("--quiet") }
+    let code = if defaults { select_over_defaults(p, edit)? } else { mbl.editor.run(p.cwd, args, p.trusted)? }
+    if code == 0 { finish_pruning(cli, o, planned)? }
+    code
+}

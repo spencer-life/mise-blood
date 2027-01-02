@@ -1,0 +1,133 @@
+namespace mbl
+
+priv struct WatchOptions {
+    tasks: Vec<str> = [],
+    literal: bool = false,
+    once: bool = false,
+    manual: bool = false,
+    events: bool = false,
+    skip_deps: bool = false,
+    origin: str = "",
+    globs: Vec<str> = [],
+    env: Vec<str> = [],
+    arguments: Vec<str> = [],
+}
+
+priv fn watch_alias(arg: str) -> str {
+    match arg {
+        "-g" => "--glob"
+        "-t" => "--task-flag"
+        "-w" => "--watch"
+        "-W" => "--watch-non-recursive"
+        "-F" => "--watch-file"
+        "-c" => "--clear"
+        "-o" => "--on-busy-update"
+        "-r" => "--restart"
+        "-s" => "--signal"
+        "-d" => "--debounce"
+        "-p" => "--postpone"
+        "-N" => "--notify"
+        "-e" => "--exts"
+        "-f" => "--filter"
+        "-J" => "--filter-prog"
+        "-i" => "--ignore"
+        "--force-poll" => "--poll"
+        _ => arg.clone()
+    }
+}
+
+// Keep the watcher CLI distinct from both local run flags and the task's
+// own arguments. After the first task argument the rest belongs to the task.
+priv fn watch_options(args: Vec<str>) -> WatchOptions fails { Problem } {
+    let opts = WatchOptions {}
+    let task = ""
+    let extra: Vec<str> = []
+    let command_flag = ""
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--" {
+            i += 1
+            opts.literal = !task.is_empty()
+            break
+        }
+        if !arg.starts_with("-") {
+            if !task.is_empty() { break }
+            task = arg.clone()
+            i += 1
+            continue
+        }
+        let parts = std.text.splitn(arg, "=", 2)
+        let option = watch_alias(parts[0])
+        let takes_value = match option {
+            "--task-flag" | "--glob" | "--project-origin" | "--watch" | "--watch-non-recursive" |
+            "--watch-file" | "--on-busy-update" | "--signal" | "--stop-signal" | "--stop-timeout" |
+            "--map-signal" | "--debounce" | "--delay-run" | "--shell" | "--emit-events-to" |
+            "--watchexec-env" | "--wrap-process" | "--color" | "--workdir" | "--exts" | "--filter" |
+            "--filter-file" | "--filter-prog" | "--ignore" | "--ignore-file" | "--fs-events" |
+            "--clear" | "--poll" => true
+            "--once" | "--manual" | "--skip-deps" | "--restart" | "--stdin-quit" | "--exit-on-error" |
+            "--no-vcs-ignore" | "--no-project-ignore" | "--no-global-ignore" | "--no-default-ignore" |
+            "--no-discover-ignore" | "--ignore-nothing" | "--postpone" | "-n" | "--only-emit-events" |
+            "--notify" | "--timings" | "--watchexec-quiet" | "--bell" | "--no-meta" | "--print-events" => false
+            _ => {
+                if !task.is_empty() { break }
+                fail invalid("unknown watch option: $option")
+            }
+        }
+        let value = ""
+        if takes_value {
+            if parts.len() == 2 { value = parts[1].clone() }
+            else if option == "--clear" {
+                let next = args.get_cloned(i + 1) ?? ""
+                if next == "clear" || next == "reset" { value = next; i += 1 }
+                else { value = "clear" }
+            } else if option == "--poll" {
+                let next = args.get_cloned(i + 1) ?? ""
+                if !next.is_empty() && std.text.is_ascii_digit(next.byte(0)) { value = next; i += 1 }
+                else { value = "30s" }
+            } else { value = option_value(args, mut i)? }
+            if value.is_empty() || value.starts_with("-") { fail invalid("expected a value for $option") }
+        } else if parts.len() > 1 { fail invalid("$option takes no value") }
+
+        match option {
+            "--clear" | "--restart" | "--signal" | "--stop-signal" | "--map-signal" | "--delay-run" |
+            "--stdin-quit" | "--shell" | "-n" | "--only-emit-events" | "--wrap-process" | "--notify" |
+            "--timings" | "--bell" => command_flag = option.clone()
+            "--stop-timeout" if value != "10s" => command_flag = option.clone()
+            "--on-busy-update" if value != "do-nothing" => command_flag = option.clone()
+            "--emit-events-to" if value != "none" => command_flag = option.clone()
+            _ => {}
+        }
+        match option {
+            "--once" => opts.once = true
+            "--manual" => opts.manual = true
+            "--skip-deps" => opts.skip_deps = true
+            "--glob" => opts.globs.push(value)
+            "--task-flag" => extra.push(value)
+            "--project-origin" => opts.origin = value
+            "--watchexec-env" => {
+                let pair = std.text.splitn(value, "=", 2)
+                if !variable_name(pair[0]) { fail invalid("invalid --watchexec-env name") }
+                opts.env.push(value)
+            }
+            "--watchexec-quiet" => opts.arguments.push("--quiet")
+            "--only-emit-events" => { opts.events = true; opts.arguments.push(option) }
+            "--workdir" => {}
+            "--shell" if value != "none" => fail unsupported("watch requires --shell=none to preserve task arguments")
+            "--shell" | "-n" => {}
+            "--clear" if value == "clear" => opts.arguments.push("--clear")
+            _ => {
+                opts.arguments.push(option)
+                if takes_value { opts.arguments.push(value) }
+            }
+        }
+        i += 1
+    }
+    if opts.once && !command_flag.is_empty() { fail invalid("--once cannot be combined with $command_flag") }
+    if !task.is_empty() { opts.tasks.push(task) }
+    for value in extra { opts.tasks.push(value.clone()) }
+    if opts.literal { opts.tasks.push("--") }
+    while i < args.len() { opts.tasks.push(args[i].clone()); i += 1 }
+    opts
+}

@@ -20,6 +20,10 @@ class Capabilities(unittest.TestCase):
         self.root = Path(scratch.name).resolve()
         fixture = Fixture(self.root, "empty")
         self.env, self.project = paired_env(fixture.env), fixture.project
+        # Even a recovery preview validates that it is targeting a native
+        # store. Keep all three roots distinct from the Rust fixture.
+        for key in ("DATA", "CACHE", "STATE"):
+            self.env[f"MISEBLOOD_{key}_DIR"] = str(self.root / f"native-{key.lower()}")
         self.config = self.project / "mise.toml"
         self.config.write_text(
             '[env]\nITEM = "local"\n\n[tasks]\nwork = "touch marker"\n'
@@ -87,6 +91,35 @@ class Capabilities(unittest.TestCase):
         for args in (("foo",), ("--json", "--json"), ("run", "tasks"), ("run", "-n")):
             self.assertEqual(self.call("capabilities", *args, code=1).stdout, "")
 
+    def test_version_alias_and_json_work_without_a_project(self):
+        self.config.write_text("[broken")
+        text = self.call("--version").stdout.strip()
+        self.assertEqual(self.call("version").stdout.strip(), text)
+        for name in ("v", "version"):
+            for flag in ("-J", "--json"):
+                info = json.loads(self.call(name, flag).stdout)
+                self.assertEqual(info["version"], text)
+                self.assertEqual(info["compatibility_target"], "2026.12.19")
+                self.assertEqual((info["os"], info["arch"]), ("linux", "x64"))
+                self.assertIsNone(info["latest"])
+                self.assertIsNone(info["build_time"])
+            self.assertIn("--json", self.call(name, "--help").stdout)
+            self.assertFalse(self.call(name, "bad", code=2).stdout)
+
+    def test_shortcuts_resolve_before_implicit_task_dispatch(self):
+        with self.config.open("a") as target:
+            target.write('t = "touch t"\nev = "touch ev"\nv = "touch v"\n')
+        for alias, name, args in (
+            ("t", "tasks", ["--json"]),
+            ("ev", "set", ["ITEM"]),
+            ("env-vars", "set", ["ITEM"]),
+            ("v", "version", []),
+        ):
+            with self.subTest(alias=alias):
+                self.assertEqual(
+                    self.call(alias, *args).stdout, self.call(name, *args).stdout
+                )
+
     def test_versioned_examples_and_possible_effects(self):
         info = json.loads(self.call("capabilities", "--json").stdout)
         self.assertEqual(info["schema_version"], 1)
@@ -95,7 +128,7 @@ class Capabilities(unittest.TestCase):
             self.call("--version").stdout.startswith(f"miseblood {info['version']} ")
         )
         self.assertEqual(info["platform"], "linux-x86_64")
-        self.assertEqual(info["shells"], ["bash", "zsh"])
+        self.assertEqual(info["shells"], ["bash", "fish", "zsh"])
         self.assertEqual(info["commands"], sorted(set(info["commands"])))
         effects = {}
         for row in info["examples"]:
@@ -123,6 +156,9 @@ class Capabilities(unittest.TestCase):
         self.assertEqual(effects["run TASK"], ["execute", "write_state"])
         self.assertEqual(effects["trust DIR"], ["write_trust"])
         self.assertEqual(effects["activate bash"], ["shell_code"])
+        self.assertEqual(
+            effects["completion bash --install"], ["write_user_completions"]
+        )
         self.assertEqual(effects["reshim"], ["write_store"])
         self.assertEqual(effects["uninstall TOOL@X.Y.Z"], ["write_store"])
         for form in (
@@ -136,6 +172,12 @@ class Capabilities(unittest.TestCase):
             ["network", "write_store", "write_project"],
         )
         self.assertEqual(effects["upgrade --dry-run"], ["network"])
+        self.assertEqual(effects["upgrade --dry-run --json"], ["network"])
+        self.assertIn("write_project", effects["upgrade --bump TOOL"])
+        self.assertIn("write_user_config", effects["upgrade --global --bump TOOL"])
+        self.assertEqual(effects["prune --dry-run --json"], [])
+        self.assertEqual(effects["prune --configs"], ["write_trust"])
+        self.assertEqual(effects["prune --scheduled"], ["write_store", "write_state"])
 
     def test_every_json_inspection_example_produces_json_without_writes(self):
         info = json.loads(self.call("capabilities", "--json").stdout)

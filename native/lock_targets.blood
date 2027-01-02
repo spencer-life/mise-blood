@@ -1,0 +1,228 @@
+namespace mbl
+
+@derive(Eq)
+priv struct LockRequest {
+    name: str,
+    key: str,
+    spec: str,
+    source: str,
+    task: bool,
+    os: Vec<str>,
+    editable: bool,
+}
+
+@derive(Eq)
+priv struct LockTarget {
+    path: str,
+    root: str,
+    files: Vec<str> = [],
+    requests: Vec<LockRequest> = [],
+    snapshots: Map<str, std.sys.Stat> = Map.new(),
+}
+
+priv fn lock_snapshot(mut target: LockTarget, path: str)
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let info = status_stat(path)? ?? fail invalid("missing lockfile input")
+    if !(info.kind is .File) || info.nlink != 1 || info.len > 16 * 1024 * 1024 {
+        fail invalid("lockfile inputs must be regular files without links")
+    }
+    target.snapshots.insert(path.clone(), info)
+}
+
+priv fn selected_request(o: LockOptions, name: str) -> bool {
+    o.selectors.is_empty() || o.selectors.contains(name)
+}
+
+priv fn collect_lock_table(mut target: LockTarget, doc: toml.Value, source: str, task: bool, o: LockOptions,
+    mut found: Set<str>) fails { Problem } {
+    let .Some(tools) = doc.get("tools") else { return }
+    let .Table(entries) = tools else { fail invalid("expected a tools table") }
+    for entry in entries {
+        let (name, extra) = mbl.tools.lock_selector(entry.key) ?? fail invalid("unsupported tool name for locking")
+        if !extra.is_empty() { fail invalid("unexpected version in configured tool name") }
+        if !selected_request(o, name) { continue }
+        if task && entry.value is .Array(_) { fail invalid("expected one version per task tool") }
+        let _ = found.insert(name.clone())
+        let values: Vec<toml.Value> = if entry.value is .Array(many) { many.clone() } else { [entry.value.clone()] }
+        for value in values {
+            let spec = mbl.tools.lock_request(value) ?? fail invalid("unsupported tool options for $name")
+            let explicit = !(o.selectors.lookup(name) ?? "").is_empty()
+            if spec == "system" || spec.starts_with("path:") {
+                if explicit { fail invalid("cannot pin a path or system request") }
+                continue
+            }
+            let selector = std.text.strip_prefix(spec, "prefix:") ?? spec.clone()
+            if !release_label(selector) && selector != "*" { fail invalid("unsupported request for $name") }
+            let os = field_list(value, "os")?
+            if value.get("os").is_some() && os.is_empty() { continue }
+            let editable = !task && entry.value is .Str(_) && target.files.contains(source)
+            let request = LockRequest { name: name.clone(), key: entry.key.clone(), spec: spec.clone(),
+                source: source.clone(), task, os, editable }
+            let duplicate = target.requests.any { prev =>
+                prev.name == name && prev.source == source && prev.spec == spec && prev.os == request.os
+            }
+            if !duplicate { target.requests.push(request) }
+        }
+    }
+}
+
+priv fn task_lock_requests(mut target: LockTarget, p: Project, book: Book, o: LockOptions, mut found: Set<str>)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let names = book.tasks.keys_view().to_vec()
+    names.sort()
+    for name in names {
+        let .Some(t) = book.tasks.get_view(name) else { continue }
+        if t.global != o.global || t.spec.get("tools").is_none() { continue }
+        let inline = target.files.contains(t.source)
+        let file = !t.source.ends_with(".toml") || !(p.files.any { f => f.source == t.source })
+        let base = (std.path.file_name(target.path) ?? "") == "mise.lock"
+        if !inline && !(file && base && (t.root == target.root || o.global)) { continue }
+        if !t.blocked.is_empty() { fail invalid("cannot resolve the tool declarations of an unsupported task") }
+        require_trust(p, t.source)?
+        lock_snapshot(mut target, t.source)?
+        for path in t.extra_sources {
+            let source = path.clone()
+            require_trust(p, source)?
+            lock_snapshot(mut target, source)?
+        }
+        let owner = if inline { t.source.clone() } else { target.files[0].clone() }
+        collect_lock_table(mut target, t.spec, owner, true, o, mut found)?
+    }
+}
+
+// Lock the nearest project root. Scope is per configuration file rather
+// than the merged runtime view so a local override cannot rebind mise.lock.
+priv fn lock_targets(p: Project, cli: Cli, o: LockOptions) -> Vec<LockTarget>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let layers = p.files.clone()
+    layers.reverse()
+    let root = ""
+    let targets: Vec<LockTarget> = []
+    for layer in layers {
+        if layer.global != o.global || layer.version_file.is_some() || !layer.source.ends_with(".toml") { continue }
+        if root.is_empty() { root = layer.root.clone() }
+        if !o.global && layer.root != root { continue }
+        if layer.doc.get("monorepo").is_some() || layer.doc.get("include").is_some() {
+            fail unsupported("monorepo or included lockfile declarations")
+        }
+        let path = mbl.tools.lock_path(layer.source)
+        if o.local && !path.ends_with(".local.lock") { continue }
+        require_trust(p, path)?
+        if !(targets.any { target => target.path == path }) {
+            targets.push(LockTarget { path: path.clone(), root: layer.root.clone() })
+        }
+        for target in mut targets {
+            if target.path == path { target.files.push(layer.source.clone()) }
+        }
+    }
+    if o.sidecars { return targets }
+    let found: Set<str> = Set.new()
+    if !targets.is_empty() {
+        let scope = p.clone()
+        scope.roots = if o.global { [] } else { [root.clone()] }
+        scope.files = p.files.filter { f => f.global == o.global && (o.global || f.root == root) }
+        let args = cli.clone()
+        args.local_only = !o.global
+        let book = task_book(scope, args)?
+        for target in mut targets {
+            for layer in layers {
+                let owner = if layer.version_file is .Some(v) && v.use_lock { v.owner.clone() } else { layer.source.clone() }
+                if !target.files.contains(owner) { continue }
+                lock_snapshot(mut target, layer.source)?
+                collect_lock_table(mut target, layer.doc, layer.source, false, o, mut found)?
+            }
+            task_lock_requests(mut target, p, book, o, mut found)?
+        }
+    }
+    for name in o.selectors.keys_view() {
+        if !found.contains(name) { fail invalid("requested tool is not configured in the selected lockfile scope") }
+    }
+    targets
+}
+
+priv fn lock_document(target: LockTarget) -> Option<toml.Value>
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let .Some(info) = status_stat(target.path)? else { return .None }
+    if !(info.kind is .File) || info.nlink != 1 { fail invalid("expected a regular lockfile without links") }
+    let doc = parsed(status_text(target.path)?, target.path)?
+    let _ = lock_revision_number(doc)?
+    if doc.get("tools").is_some() && doc.get_table("tools").is_none() { fail invalid("invalid lockfile tools table") }
+    .Some(doc)
+}
+
+priv fn lock_platforms(doc: toml.Value, o: LockOptions, requests: Vec<LockRequest> = []) -> Vec<str> fails { Problem } {
+    let keys = o.platforms.clone()
+    if keys.is_empty() {
+        keys = o.configured.clone()
+        if (keys.is_empty() || o.retain) && doc.get_table("tools") is .Some(.Table(entries)) {
+            for item in entries {
+                let .Array(versions) = item.value else { fail invalid("invalid locked tool entries") }
+                for row in versions {
+                    let .Table(fields) = row else { continue }
+                    for field in fields {
+                        if field.key == "platforms" {
+                            let .Table(platforms) = field.value else { fail invalid("invalid platform map") }
+                            for platform in platforms { add_platforms(mut keys, platform.key)? }
+                        } else if field.key.starts_with("platforms.") {
+                            add_platforms(mut keys, field.key[10..].clone())?
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if keys.is_empty() {
+        if (requests.any { req => req.name == "node" || req.name == "deno" }) {
+            // These official archives do not have a verified musl source.
+            return ["linux-arm64", "linux-x64", "macos-arm64", "macos-x64", "windows-x64"]
+        }
+        return ["linux-arm64", "linux-arm64-musl", "linux-x64", "linux-x64-musl", "macos-arm64", "macos-x64", "windows-x64"]
+    }
+    keys.sort()
+    keys
+}
+
+priv fn supports_platform(request: LockRequest, key: str) -> bool {
+    request.os.is_empty() || request.os.contains(std.text.splitn(key, "-", 2)[0])
+}
+
+// Display each variant in the order requested by the backend, even if a
+// qualified platform was also selected explicitly. Serialize it only once.
+priv fn request_platforms(req: LockRequest, keys: Vec<str>, unique: bool) -> Vec<str> {
+    let variants: Vec<str> = []
+    for key in keys {
+        if !supports_platform(req, key) { continue }
+        let expanded: Vec<str> = if req.name != "bun" { [key.clone()] } else {
+            match key {
+                "linux-x64" => ["linux-x64", "linux-x64-baseline", "linux-x64-musl", "linux-x64-musl-baseline"]
+                "linux-arm64" => ["linux-arm64", "linux-arm64-musl"]
+                "macos-x64" | "windows-x64" => [key.clone(), "$key-baseline"]
+                _ => [key.clone()]
+            }
+        }
+        for variant in expanded {
+            if !unique || !variants.contains(variant) { variants.push(variant.clone()) }
+        }
+    }
+    variants
+}
+
+priv fn generation_platforms(doc: toml.Value, o: LockOptions, requests: Vec<LockRequest>) -> Vec<str> fails { Problem } {
+    let keys = lock_platforms(doc, o, requests)?
+    if !o.platforms.is_empty() || !o.configured.is_empty() { return keys }
+    // An unqualified check reads every platform present anywhere in the
+    // resulting lock. Include a sibling tool's additional variants now.
+    for req in requests {
+        if req.name != "bun" { continue }
+        let variants = request_platforms(req, keys, true)
+        for key in variants { if !keys.contains(key) { keys.push(key.clone()) } }
+    }
+    keys.sort()
+    keys
+}
+
+priv fn implicit_exclusion(name: str, key: str, o: LockOptions) -> bool {
+    if !o.platforms.is_empty() || !o.configured.is_empty() { return false }
+    if name != "node" && name != "deno" { return mbl.tools.catalog_excluded(name, key) }
+    key == "linux-arm64-musl" || key == "linux-x64-musl" || key == "linux-x64-musl-baseline"
+}

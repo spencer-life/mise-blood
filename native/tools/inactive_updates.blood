@@ -1,0 +1,18 @@
+namespace mbl.tools
+
+// Reuse ls's inventory, including metadata names and installed-path
+// deduplication. No inactive installation may own a config edit.
+pub fn inactive_updates(r: Resolved, disabled: Vec<str>, named: Vec<str>) -> Vec<Version>
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let opts = ListOptions { installed: true, names: named.clone() }
+    let denied = disabled_names(disabled)
+    let inactive: Vec<Version> = []
+    for entry in rows(r, opts)? {
+        if !entry.requested.is_empty() || denied.contains(entry.name) || entry.linked { continue }
+        let v = entry.clone()
+        v.requested = entry.version.clone()
+        v.source = "unknown"
+        inactive.push(v)
+    }
+    inactive
+}

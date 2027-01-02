@@ -1,0 +1,188 @@
+namespace mbl
+
+@derive(std.Json)
+priv struct BootstrapId {
+    kind: str,
+    name: str,
+}
+
+@derive(std.Json)
+priv struct BootstrapOrigin {
+    config: str,
+    config_root: str,
+    environment: Vec<str> = [],
+    source: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct BootstrapResource {
+    id: BootstrapId,
+    current: str = "absent",
+    desired: str = "absent",
+    action: str = "noop",
+    origin: BootstrapOrigin,
+    @std.Json(omit_empty)
+    depends_on: Vec<BootstrapId> = [],
+    @std.Json(omit_empty)
+    order_after: Vec<BootstrapId> = [],
+    phase: str = "post-packages",
+}
+
+// Keep contents and preimages out of machine-readable plans and errors.
+priv struct BootstrapFile {
+    resource: BootstrapResource,
+    mode: u64 = 0,
+    owner: str = "",
+    group: str = "",
+    body: str = "",
+    previous: Option<str> = .None,
+    before_mode: u16 = 0,
+    owned: bool = false,
+}
+
+priv fn bootstrap_origin(layer: Layer) -> BootstrapOrigin {
+    let value = BootstrapOrigin { config: layer.source.clone(), config_root: layer.root.clone() }
+    let name = std.path.file_name(layer.source) ?? ""
+    let parts = name.split(".")
+    if parts.len() >= 3 {
+        let env = parts[parts.len() - 2]
+        if env != "mise" && env != "config" && env != "local" && !env.is_empty() { value.environment.push(env.clone()) }
+    }
+    value
+}
+
+priv fn bootstrap_path(raw: str) -> str needs { std.sys.Env } fails { Problem } {
+    if raw == "~/" || raw.starts_with("~//") { fail invalid("invalid bootstrap home-relative path") }
+    let path = if raw.starts_with("~/") {
+        let home = std.sys.Env.var_non_empty("HOME") ?? fail invalid("missing bootstrap home")
+        std.path.join(home, raw[2..].clone())
+    } else { raw.clone() }
+    if path == "/" || path.len() > 4096 || !mbl.shell.safe_path(path) || !std.path.is_normalized(path) ||
+        path.contains("{{") || std.text.escape_term_hazards(path) != path {
+        fail invalid("expected a normalized absolute path or ~/path for a bootstrap resource")
+    }
+    path
+}
+
+priv fn bootstrap_mode(raw: str) -> u64 fails { Problem } {
+    if raw.len() != 3 && (raw.len() != 4 || raw.byte(0) != '0') { fail invalid("expected a three-digit octal mode") }
+    let value: u64 = 0
+    for i in 0..raw.len() {
+        let digit = raw.byte(i)
+        if digit < '0' || digit > '7' { fail invalid("expected an octal mode") }
+        value = value * 8 + digit.to_u64() - 48
+    }
+    value
+}
+
+priv fn bootstrap_octal(mode: u64) -> str {
+    let result = ""
+    let digits = "01234567"
+    for base in [512u64, 64u64, 8u64, 1u64] {
+        let digit = (mode / base) % 8
+        result.push(digits[digit..digit + 1])
+    }
+    result
+}
+
+priv fn bootstrap_field(doc: toml.Value, key: str, fallback: str = "") -> str fails { Problem } {
+    if doc.get(key).is_none() { return fallback.clone() }
+    doc.get_str(key) ?? fail invalid("expected a string for bootstrap field $key")
+}
+
+priv fn bootstrap_switch(doc: toml.Value, key: str, fallback: bool = false) -> bool fails { Problem } {
+    if doc.get(key).is_none() { return fallback }
+    doc.get_bool(key) ?? fail invalid("expected a boolean for bootstrap field $key")
+}
+
+priv fn bootstrap_enabled(doc: toml.Value) -> bool fails { Problem } {
+    if bootstrap_switch(doc, "skip")? { return false }
+    let .Some(os) = doc.get("os") else { return true }
+    if os is .Str(name) { return name == "linux" }
+    let .Array(names) = os else { fail invalid("expected an OS name or list") }
+    if (names.any { name => !(name is .Str(_)) }) { fail invalid("invalid bootstrap OS list") }
+    names.is_empty() || (names.any { name => name is .Str(text) && text == "linux" })
+}
+
+priv fn bootstrap_body(p: Project, doc: toml.Value, mut origin: BootstrapOrigin) -> str
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if doc.get("source").is_some() == doc.get("content").is_some() {
+        fail invalid("bootstrap files require exactly one of content or source")
+    }
+    let body = if doc.get("source").is_some() {
+        let source = bootstrap_field(doc, "source")?
+        if source.is_empty() || source.split("/").contains("..") { fail invalid("expected a safe bootstrap file source") }
+        let path = if source.starts_with("~/") { bootstrap_path(source)? } else { std.path.join(origin.config_root, source) }
+        let full = bootstrap_path(std.path.normalize(path))?
+        require_trust(p, full)?
+        origin.source = .Some(path.clone())
+        generation_read(full)?
+    } else { bootstrap_field(doc, "content")? }
+    if body.len() > 16 * 1024 * 1024 || body.contains("\0") { fail invalid("invalid bootstrap text file") }
+    if bootstrap_switch(doc, "template")? {
+        return render(body, origin.config_root, p.cwd, project_env(p)?)?
+    }
+    body
+}
+
+priv fn bootstrap_file(p: Project, layer: Layer, raw: str, doc: toml.Value, directory: bool) -> BootstrapFile
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let .Table(fields) = doc else { fail invalid("expected a bootstrap file declaration") }
+    let path = bootstrap_path(raw)?
+    let phase = bootstrap_field(doc, "phase", "post-packages")?
+    if phase != "pre-packages" && phase != "post-packages" { fail invalid("invalid bootstrap file phase") }
+    let state = bootstrap_field(doc, "state", "present")?
+    if state != "present" && state != "absent" { fail invalid("expected present or absent") }
+    for field in fields {
+        match field.key {
+            "skip" | "phase" | "os" | "state" => {}
+            "mode" | "owner" | "group" if state == "present" => {}
+            "source" | "content" | "template" if !directory && state == "present" => {}
+            _ => fail unsupported("bootstrap file field ${field.key}")
+        }
+    }
+    let kind = if directory { "directory" } else { "file" }
+    let id = BootstrapId { kind: kind.clone(), name: path }
+    let resource = BootstrapResource { id, origin: bootstrap_origin(layer), phase }
+    let file = BootstrapFile { resource }
+    if state == "absent" { return file }
+    file.mode = bootstrap_mode(bootstrap_field(doc, "mode", if directory { "0755" } else { "0644" })?)?
+    file.resource.desired = "$kind mode ${bootstrap_octal(file.mode)}"
+    file.owner = bootstrap_field(doc, "owner")?
+    file.group = bootstrap_field(doc, "group")?
+    if !file.owner.is_empty() {
+        if !release_label(file.owner) { fail invalid("invalid bootstrap file owner") }
+        file.resource.desired.push(" owner ${file.owner}")
+    }
+    if !file.group.is_empty() {
+        if !release_label(file.group) { fail invalid("invalid bootstrap file group") }
+        file.resource.desired.push(" group ${file.group}")
+    }
+    if !directory { file.body = bootstrap_body(p, doc, mut file.resource.origin)? }
+    file
+}
+
+priv fn bootstrap_declarations(p: Project) -> Vec<BootstrapFile>
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let files: Vec<BootstrapFile> = []
+    let seen: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    let total: u64 = 0
+    for section in ["directories", "files"] {
+        for layer in p.files {
+            let .Some(bootstrap) = layer.doc.get("bootstrap") else { continue }
+            let .Some(entries) = bootstrap.get(section) else { continue }
+            let .Table(table) = entries else { fail invalid("expected bootstrap.$section table") }
+            for entry in table {
+                if !bootstrap_enabled(entry.value)? { continue }
+                let file = bootstrap_file(p, layer, entry.key, entry.value, section == "directories")?
+                let key = file.resource.id.name
+                if seen.contains(key) { fail invalid("duplicate bootstrap file or directory") }
+                seen.insert(key.clone(), true)
+                total += file.body.len()
+                if files.len() >= 512 || total > 32 * 1024 * 1024 { fail invalid("bootstrap file batch too large") }
+                files.push(file)
+            }
+        }
+    }
+    files
+}

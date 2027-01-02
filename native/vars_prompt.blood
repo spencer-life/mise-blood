@@ -1,0 +1,105 @@
+namespace mbl
+
+// Read one canonical line without consuming input intended for a later
+// question. Only explicit prompt commands may call this routine.
+priv fn ask_value(label: str, has_default: bool) -> str needs { std.sys.Stdio }
+    fails { Problem, std.sys.IoError } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { fail invalid("an interactive terminal is required") }
+    let safe = std.text.escape_term_hazards(label).replace("\n", " ").replace("\r", " ")
+    let hint = if has_default { " [Enter for default]" } else { "" }
+    std.sys.Stdio.write_err_bytes("$safe$hint > ")?
+    let line = std.bytes.Bytes.new()
+    while line.len() < 65536 {
+        let n = std.sys.Stdio.read_in_max(mut line, 1)?
+        if n == 0 { fail invalid("no answer received") }
+        if line.byte(line.len() - 1) == '\n' {
+            let value = line.into_str() ?? fail invalid("expected UTF-8 input")
+            if value.contains("\0") { fail invalid("invalid input") }
+            let body = value[0..value.len() - 1]
+            return std.text.strip_suffix(body, "\r") ?? body.clone()
+        }
+    }
+    fail invalid("answer exceeds 64 KiB")
+}
+
+priv fn check_prompt(p: Project)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { fail invalid("an interactive terminal is required") }
+    if std.sys.Env.var("MISE_PROMPT").is_some() && !flag_env("MISE_PROMPT")? {
+        fail invalid("interactive prompting is disabled")
+    }
+    for layer in p.files {
+        if layer.doc.get_table("settings") is .Some(settings) && settings.get("prompt").is_some() {
+            require_trust(p, layer.source)?
+            if settings.get_bool("prompt") != .Some(true) { fail invalid("interactive prompting is disabled") }
+        }
+    }
+}
+
+priv fn ask_variables(p: Project, mut op: VarUpdate) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+    fails { Problem, std.sys.IoError } {
+    check_prompt(p)?
+    let declared: Set<str> = Set.new()
+    // Verify every requested name and assignment before asking anything.
+    for layer in p.files {
+        let .Some(vars) = layer.doc.get("vars") else { continue }
+        require_trust(p, layer.source)?
+        let .Table(entries) = vars else { fail invalid("expected [vars]") }
+        for entry in entries {
+            let _ = env_assignment(entry.value, true)?
+            if entry.value.get_str("prompt").is_some() {
+                if !answer_name(entry.key) { fail invalid("invalid prompt name") }
+                let _ = declared.insert(entry.key.clone())
+            }
+        }
+    }
+    for name in op.names {
+        if !declared.contains(name) { fail invalid("no prompt declared for '$name'") }
+    }
+    if declared.is_empty() { return "No [vars] entry declares a prompt here.\n" }
+    let source = saved_source() ?? fail invalid("expected private variable storage")
+    let answers: Vec<str> = []
+    let changes = Changes {}
+    load_saved_vars(mut changes, op.values)?
+    // Resolve each accepted answer before the next default is evaluated.
+    // A default may depend on an earlier answer. Never print its contents.
+    for layer in p.files {
+        let .Some(.Table(entries)) = layer.doc.get("vars") else { continue }
+        let site = expression_site(layer)
+        for entry in entries {
+            let name = entry.key
+            let assignment = env_assignment(entry.value, true)?
+            let existing = changes.vars.lookup(name).is_some() || std.sys.Env.var_non_empty(name).is_some()
+            resolve_assignment(mut changes, name, assignment, true, site, p.cwd)?
+            if existing || (!op.names.is_empty() && !op.names.contains(name)) { continue }
+            let .Some(prompt) = entry.value.get_str("prompt") else { continue }
+            let fallback = changes.vars.lookup(name) ?? ""
+            let label = if prompt.is_empty() { name.clone() } else { prompt.clone() }
+            let input = ask_value(label, !fallback.is_empty())?
+            let value = if input.is_empty() { fallback } else { input }
+            if value.is_empty() { fail invalid("no answer given for '$name'") }
+            op.values.insert(name.clone(), value.clone())
+            let _ = changes.data_only.insert("vars.$name")
+            var_value(mut changes, name, value, source)?
+            answers.push(name.clone())
+        }
+    }
+    if answers.is_empty() { return "Every prompt variable already has an answer.\n" }
+    "Saved ${std.text.join(answers, ", ")} to ${std.text.escape_term_hazards(source)}\n"
+}
+
+test "variable prompts are terminal-only and consume one answer at a time" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("one\nsecond\r\n")
+        std.sys.Stdio.Capture.set_tty(false)
+        let blocked: Option<str> = try ask_value("name", false)
+        assert blocked.is_none()
+        std.sys.Stdio.Capture.set_tty(true)
+        assert ask_value("name", false)? == "one"
+        assert ask_value("label", true)? == "second"
+        let eof: Option<str> = try ask_value("no input", true)
+        assert eof.is_none()
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}

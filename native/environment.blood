@@ -14,8 +14,21 @@ priv struct Changes {
     set: Map<str, str> = Map.new(),
     remove: Set<str> = Set.new(),
     paths: Vec<str> = [],
+    append_paths: Vec<str> = [],
+    path_owner: str = "",
+    prepend_at: u64 = 0,
+    append_at: u64 = 0,
+    unique_path: bool = false,
     expand: bool = true,
+    // Keep origins through validation. Required values must come from a
+    // different declaration or the caller's environment.
+    sources: Map<str, str> = Map.new(),
     vars: Map<str, str> = Map.new(),
+    var_sources: Map<str, str> = Map.new(),
+    required: Vec<EnvRequirement> = [],
+    warnings: Vec<str> = [],
+    late: Vec<LateEnv> = [],
+    tool_values: Vec<ToolExpression> = [],
     // New declarative values are data, never task source or dotenv filenames.
     data_only: Set<str> = Set.new(),
 }
@@ -32,6 +45,11 @@ priv fn assign(mut changes: Changes, key: str, value: str) fails { Problem } {
     if !variable_name(key) || value.contains("\0") { fail invalid("invalid environment entry") }
     let _ = changes.remove.remove(key)
     changes.set.insert(key.clone(), value.clone())
+}
+
+priv fn source_value(mut changes: Changes, key: str, value: str, source: str) fails { Problem } {
+    assign(mut changes, key, value)?
+    changes.sources.insert(key.clone(), source.clone())
 }
 
 priv fn lookup(env: Changes, key: str) -> Option<str> needs { std.sys.Env } {
@@ -90,37 +108,19 @@ priv fn scalar(v: toml.Value) -> str fails { Problem } {
     }
 }
 
-priv fn dotenv(mut changes: Changes, project: Project, file: str) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
-    require_trust(project, file)?
-    let data = text_file(file)?
-    let entries = config.dotenv.parse(data, file) catch {
-        _ => fail invalid("invalid dotenv file $file")
-    }
-    for e in entries { assign(mut changes, e.key, e.value)? }
-}
-
 priv fn env_directives(mut changes: Changes, value: toml.Value, p: Project, root: str, site: ExpressionSite) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let .Table(fields) = value else { fail unsupported("environment directives") }
     for f in fields {
-        if f.key != "file" && f.key != "path" { fail unsupported("env._.${f.key}") }
-        let paths: Vec<str> = []
-        for v in as_list(f.value, f.key)? {
-            let path = if f.key == "path" && !site.source.is_empty() { env_path(v, site.root, p.cwd, changes, site.source)? }
-                else { env_path(v, root, p.cwd, changes)? }
-            if f.key == "file" {
-                dotenv(mut changes, p, path)?
-            } else {
-                if path.contains(":") { fail invalid("a PATH entry contains a colon") }
-                // A project-relative directory may redirect to another tree.
-                // Explicit external PATH entries remain part of the reviewed configuration.
-                if below(path, root) { require_trust(p, path)? }
-                if !paths.contains(path) { paths.push(path) }
-            }
+        if f.key == "python" {
+            queue_python(mut changes, f.value, site)?
+            continue
         }
-        if !paths.is_empty() {
-            for path in changes.paths { if !paths.contains(path) { paths.push(path.clone()) } }
-            changes.paths = paths
+        if f.key == "file" {
+            file_directives(mut changes, f.value, p, root, site.source.is_empty())?
+            continue
         }
+        if f.key != "path" { fail unsupported("env._.${f.key}") }
+        path_directives(mut changes, f.value, p, root, site)?
     }
 }
 
@@ -129,32 +129,30 @@ priv fn apply_env(mut changes: Changes, value: toml.Value, p: Project, root: str
     for e in pairs {
         if e.key == "_" || e.key == "mise" {
             env_directives(mut changes, e.value, p, root, site)?
+        } else if !site.source.is_empty() {
+            project_assignment(mut changes, e.key, e.value, site, p.cwd)?
         } else if e.value is .Bool(false) {
-            if !variable_name(e.key) { fail invalid("invalid environment key") }
-            let _ = changes.set.remove(e.key)
-            let _ = changes.remove.insert(e.key.clone())
-        } else if site.source.is_empty() {
+            unset_env(mut changes, e.key)?
+        } else {
             let result = render(scalar(e.value)?, root, p.cwd, changes)?
             let expanded = expand_env(result, changes)?
             if !changes.data_only.is_empty() && result.contains("$") {
                 let _ = changes.data_only.insert("env.${e.key}")
             }
             assign(mut changes, e.key, expanded)?
-        } else {
-            let resolved = project_value(scalar(e.value)?, changes, site.root, p.cwd, site.source)?
-            if resolved.data_only { let _ = changes.data_only.insert("env.${e.key}") }
-            assign(mut changes, e.key, resolved.text)?
         }
     }
 }
 
-priv fn project_env(p: Project) -> Changes needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+priv fn project_env(p: Project, report_sources: bool = false, inspect_vars: bool = false, pending: Map<str, str> = Map.new())
+    -> Changes needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     let changes = Changes {}
     for layer in p.files {
         if layer.doc.get_table("settings") is .Some(settings) {
-            if settings.get_bool("env_shell_expand") is .Some(value) {
+            if settings.get("env_shell_expand") is .Some(value) {
                 require_trust(p, layer.source)?
-                changes.expand = value
+                let .Bool(expand) = value else { fail invalid("expected a boolean for settings.env_shell_expand") }
+                changes.expand = expand
             }
         }
     }
@@ -165,39 +163,33 @@ priv fn project_env(p: Project) -> Changes needs { std.sys.Env, std.sys.Fs, std.
             _ => fail invalid("invalid MISE_ENV_SHELL_EXPAND value")
         }
     }
+    if inspect_vars || !p.files.is_empty() { load_saved_vars(mut changes, pending)? }
     // Vars form a separate pass. Even a parent's env can refer to a
     // child's vars, while vars never see earlier project env assignments.
     for layer in p.files {
         let doc = layer.doc
-        if doc.get("hooks").is_some() || doc.get("secrets").is_some() || doc.get("redactions").is_some() {
+        if (doc.get("hooks").is_some() && !flag_env("MISE_NO_HOOKS")?) || doc.get("secrets").is_some() || doc.get("redactions").is_some() {
             fail unsupported("hooks, secrets or redactions")
         }
-        if doc.get_table("vars") is .Some(vars) {
+        if doc.get("vars") is .Some(vars) {
             require_trust(p, layer.source)?
             let site = expression_site(layer)
-            if vars is .Table(entries) {
-                for e in entries {
-                    if e.value is .Bool(false) {
-                        let _ = changes.vars.remove(e.key)
-                        let _ = changes.remove.insert(e.key.clone())
-                        continue
-                    }
-                    let value = project_value(scalar(e.value)?, changes, site.root, p.cwd, site.source)?
-                    if value.data_only { let _ = changes.data_only.insert("vars.${e.key}") }
-                    changes.vars.insert(e.key.clone(), value.text)
-                }
+            let .Table(entries) = vars else { fail invalid("expected a variables table") }
+            for e in entries {
+                if e.value.get_bool("tools") == .Some(true) { fail unsupported("tools=true in [vars]") }
+                resolve_assignment(mut changes, e.key, env_assignment(e.value, true)?, true, site, p.cwd)?
             }
         }
     }
+    check_required(mut changes, true, inspect_vars)?
+    if !inspect_vars { changes.var_sources.clear() }
     changes.remove.clear()
     for layer in p.files {
         let doc = layer.doc
         if doc.get("env_file") is .Some(files) {
             require_trust(p, layer.source)?
-            for file in as_list(files, "env_file")? {
-                let path = env_path(file, layer.root, p.cwd, changes)?
-                dotenv(mut changes, p, path)?
-            }
+            let paths = as_list(files, "env_file")?
+            load_env_files(mut changes, EnvFiles { paths }, p, layer.root)?
         }
         if doc.get("env") is .Some(env) {
             require_trust(p, layer.source)?
@@ -207,22 +199,26 @@ priv fn project_env(p: Project) -> Changes needs { std.sys.Env, std.sys.Fs, std.
             } else { apply_env(mut changes, env, p, layer.root, site)? }
         }
     }
+    check_required(mut changes, false)?
+    configured_env_files(mut changes, p)?
+    if !report_sources { changes.sources.clear() }
     changes
 }
 
-priv fn tool_catalog(p: Project) -> mbl.tools.Catalog needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+priv fn tool_catalog(p: Project, retiring: bool = false) -> mbl.tools.Catalog needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
     let c = mbl.tools.Catalog {
         cwd: p.cwd.clone(), trusted_lock_roots: p.trusted.clone(), other_grants: p.other_grants.clone(),
     }
     for f in p.files {
-        if f.doc.get("tools").is_some() || !f.asdf.is_empty() || f.doc.get("settings").is_some() || f.doc.get("tool_config").is_some() {
+        if f.doc.get("tools").is_some() || f.doc.get("tool_alias").is_some() || f.doc.get("alias").is_some() ||
+            !f.asdf.is_empty() || f.doc.get("settings").is_some() || f.doc.get("tool_config").is_some() {
             require_trust(p, f.source)?
         }
         if f.version_file is .Some(meta) {
             c.version_files.insert(f.source.clone(), meta.clone())
         }
         if !f.asdf.is_empty() { mbl.tools.asdf(mut c, f.asdf, f.source) }
-        else { mbl.tools.load(mut c, f.doc, f.source, f.root) }
+        else { mbl.tools.load(mut c, f.doc, f.source, f.root, retiring) }
     }
     if !c.version_files.is_empty() {
         let count: u64 = 0
@@ -244,19 +240,12 @@ priv fn request_tools(mut catalog: mbl.tools.Catalog, specs: Vec<str>) fails { P
     }
 }
 
-priv fn activate(mut changes: Changes, tools: mbl.tools.Resolved, p: Project) needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+priv fn activate(mut changes: Changes, tools: mbl.tools.Resolved, p: Project) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
     if !tools.unsupported.is_empty() { fail unsupported(tools.unsupported[0]) }
     if !tools.missing.is_empty() {
         fail invalid("missing local installation: ${std.text.join(tools.missing, ", ")}. Preview with miseblood install --dry-run --json")
     }
-    backend_env(mut changes, tools, p)?
-    let parts = changes.paths.clone()
-    for item in tools.paths { if !parts.contains(item) { parts.push(item.clone()) } }
-    if parts.is_empty() && changes.remove.contains("PATH") { return }
-    let existing = lookup(changes, "PATH") ?? ""
-    if !existing.is_empty() { parts.push(existing) }
-    let path = std.text.join(parts, ":")
-    assign(mut changes, "PATH", path)?
+    activate_values(mut changes, tools, p)?
 }
 
 priv fn child_env(changes: Changes) -> Vec<str> needs { std.sys.Env } {
@@ -270,54 +259,6 @@ priv fn child_env(changes: Changes) -> Vec<str> needs { std.sys.Env } {
         if changes.set.get_view(key) is .Some(value) { entries.push("$key=$value") }
     }
     entries
-}
-
-// Keep one assignment per line and prevent variable expansion by readers.
-priv fn dotenv_literal(value: str) -> str from {} {
-    if value.trim() == value && !value.contains("\n") && !value.contains("\r") &&
-        !value.contains("\t") && !value.contains("'") && !value.contains("\"") &&
-        !value.contains("\\") && !value.contains("#") && !value.contains("$") {
-        return value.clone()
-    }
-    std.json.encode(value).replace("$", "\\$")
-}
-
-priv fn print_env(changes: Changes, args: Vec<str>, tools: mbl.tools.Resolved) needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
-    let format: str = "shell"
-    let i: u64 = 0
-    while i < args.len() {
-        match args[i] {
-            "--json" | "--dotenv" | "--paths" => format = args[i].clone()
-            "-s" | "--shell" => {
-                let shell = option_value(args, mut i)?
-                if shell != "bash" && shell != "sh" && shell != "zsh" { fail unsupported("env --shell $shell") }
-            }
-            _ => fail unsupported("env ${args[i]}")
-        }
-        i += 1
-    }
-    if format == "--json" {
-        output(std.json.encode_pretty(changes.set))?
-        output("\n")?
-        return
-    }
-    if format == "--paths" {
-        for path in changes.paths { output("$path\n")? }
-        for path in tools.paths { output("$path\n")? }
-        return
-    }
-    if format == "shell" {
-        for key in changes.remove.items_view() { output("unset $key\n")? }
-    }
-    let names: Vec<str> = []
-    for key in changes.set.keys_view() { names.push(key.clone()) }
-    names.sort_by { a, b => std.text.cmp(a, b) }
-    for key in names {
-        let .Some(value) = changes.set.lookup(key) else { continue }
-        if format == "--dotenv" {
-            output("$key=${dotenv_literal(value)}\n")?
-        } else { output("export $key=${std.os.shell_quote(value)}\n")? }
-    }
 }
 
 test "template variables are expanded just once" {

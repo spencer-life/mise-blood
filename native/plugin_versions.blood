@@ -1,0 +1,122 @@
+namespace mbl
+
+@derive(std.Json)
+priv struct PluginRelease {
+    version: str,
+    @std.Json(omit_empty)
+    prerelease: Option<bool> = .None,
+}
+
+// asdf also uses calendar versions and git snapshots. A dash alone does
+// not make a prerelease. Match the channels recognized by mise 2026.12.19.
+pub fn plugin_prerelease(label: str) -> bool {
+    let value = std.text.ascii_lower_str(label)
+    for token in ["-src", "-dev", ".dev", "-latest", "-stm", "-rc", ".rc", "-milestone", "-alpha",
+        "-beta", "-pre", ".pre", "-next", "-test", "-nightly", "-canary", "-experimental", "-insider",
+        "-edge", "snapshot", "master"] {
+        if value.contains(token) { return true }
+    }
+    for i in 1..value.len() {
+        if !std.text.is_ascii_digit(value.byte(i - 1)) || !std.text.is_ascii_lower(value.byte(i)) { continue }
+        for token in ["alpha", "beta", "rc"] {
+            if !value[i..].starts_with(token) { continue }
+            let end = i + token.len()
+            while end < value.len() && std.text.is_ascii_digit(value.byte(end)) { end += 1 }
+            if end == value.len() || (!std.text.is_ascii_alnum(value.byte(end)) && value.byte(end) != '_') {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn plugin_releases(raw: str, prerelease: bool) -> Vec<PluginRelease> fails { Problem } {
+    let items: Vec<PluginRelease> = []
+    for token in std.text.split_whitespace(raw) {
+        if !release_label(token) { fail invalid("unsafe version label from bin/list-all") }
+        let version = if token.len() > 1 && token.starts_with("v") && std.text.is_ascii_digit(token.byte(1)) {
+            token[1..].clone()
+        } else { token.clone() }
+        let pre = plugin_prerelease(version)
+        if pre && !prerelease { continue }
+        items.push(PluginRelease { version, prerelease: if pre { .Some(true) } else { .None } })
+    }
+    items
+}
+
+priv fn plugin_newest(items: Vec<PluginRelease>, prefix: str) -> Option<str> {
+    let best: Option<str> = .None
+    for item in items {
+        if prefix.is_empty() || prefix == "latest" || prefix == "*" || item.version == prefix ||
+            item.version.starts_with("$prefix.") { best = .Some(item.version.clone()) }
+    }
+    best
+}
+
+priv fn plugin_version_policy(p: Project, cli: Cli, name: str, age: str) -> Listing
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    // The public versions host supplies dates. The supported plugin hooks
+    // only return labels, so an explicit age requirement cannot be verified.
+    let policy = release_policy(p, name, cli.offline, "0s")?
+    if plugin_offline(p, cli)? { policy.offline = true }
+    if !policy.offline {
+        for value in [policy.age.clone(), age.clone()] {
+            if !value.is_empty() && release_cutoff(value, 0)? != std.i64.MAX {
+                fail invalid("plugin versions lack verified release dates")
+            }
+        }
+        if std.sys.Env.var_bytes("MISE_BEFORE").is_some() ||
+            (p.files.any { f => f.doc.get_table("settings") is .Some(s) && s.get("before").is_some() }) {
+            fail invalid("plugin versions lack verified release dates")
+        }
+    }
+    policy
+}
+
+priv fn list_plugin_versions(p: Project, cli: Cli, slot: PluginSlot, prerelease: bool) -> Vec<PluginRelease>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if slot.record.kind == "vfox" {
+        if approved_plugin(p, cli, slot.record.name)? != slot { fail invalid("Vfox plugin changed") }
+        return vfox_versions(slot, prerelease)?
+    }
+    let temp = std.r#test.TempDir.new_in(slot.generation, "list")?
+    defer std.r#test.TempDir.close_quiet(move temp)
+    plugin_releases(run_plugin(p, cli, slot, "list-all", temp.path())?, prerelease)?
+}
+
+priv fn plugin_query(p: Project, cli: Cli, name: str, prefix: str, age: str, prerelease: bool, json: bool) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let policy = plugin_version_policy(p, cli, name, age)?
+    let items: Vec<PluginRelease> = []
+    if !policy.offline {
+        let slot = approved_plugin(p, cli, name)?
+        items = list_plugin_versions(p, cli, slot, prerelease || policy.prerelease)?
+    }
+    if cli.verb == "latest" {
+        if plugin_newest(items, prefix) is .Some(found) { output("$found\n")? }
+    } else {
+        let selected = items.filter { release => release.version.starts_with(prefix) }
+        if json { output("${std.json.encode(selected)}\n")? }
+        else {
+            let text = ""
+            for release in selected { text.push("${release.version}\n") }
+            output(text)?
+        }
+    }
+    0
+}
+
+test "plugin versions preserve upstream order and normalize only numeric v prefixes" {
+    let list = plugin_releases("v2.0.0 1.0.0\tv1.2.3 1.3.0-rc.1\n2027-01-01", false)?
+    assert list.len() == 4 && list[0].version == "2.0.0"
+    assert plugin_newest(list, "1") == .Some("1.2.3")
+    assert plugin_newest(list, "") == .Some("2027-01-01")
+    assert plugin_newest(list, "11").is_none()
+    for label in ["v1.0.0-RC1", "1.0.0.test-dev", "1.2.3.dev0", "2.0beta", "8.3.1RC1-clean", "1.0.0-snapshot"] {
+        assert plugin_prerelease(label)
+    }
+    for label in ["nightly", "2017-02-28", "4.0.1pl1", "2.0.0-20260404020628-f149714c1d54"] {
+        assert !plugin_prerelease(label)
+    }
+    assert (try plugin_releases("1.2.3 ../1.2.4", true)).is_err()
+}

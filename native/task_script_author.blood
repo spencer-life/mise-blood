@@ -1,0 +1,195 @@
+namespace mbl
+
+// File tasks share the discovery order, including explicit includes. Use a
+// local directory below the nearest project and never create arbitrary paths
+// supplied by an include. A plain missing task uses the first default.
+priv fn task_author_root(p: Project) -> str {
+    let root = p.cwd.clone()
+    for f in p.files { if !f.global && f.version_file.is_none() { root = f.root.clone() } }
+    root
+}
+
+priv fn new_script_path(p: Project, root: str, name: str) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if name.is_empty() || name.starts_with("-") || std.text.escape_term_hazards(name) != name {
+        fail invalid("expected a task name")
+    }
+    for mark in ["/", "\\", "*", "?", "[", "{"] {
+        if name.contains(mark) { fail invalid("expected a task name with colon-separated components") }
+    }
+    for part in name.split(":") {
+        if part.is_empty() || part.starts_with(".") { fail invalid("invalid file task name") }
+    }
+    if root == "/" || !below(p.cwd, root) { fail invalid("expected a local project directory") }
+    let b = Book { tasks: std.SecureMap.new()?, aliases: std.SecureMap.new()? }
+    load_exclusions(mut b, p)?
+    let includes = task_dirs(p, false)
+    let custom = false
+    for f in p.files {
+        if f.global || f.root != root { continue }
+        let .Some(cfg) = f.doc.get_table("task_config") else { continue }
+        require_trust(p, f.source)?
+        if cfg.get("includes").is_some() {
+            custom = true
+            includes = field_list(cfg, "includes")?
+        }
+        for value in field_list(cfg, "excludes")? { exclude(mut b, root, value)? }
+    }
+    let folder = ""
+    for include in includes {
+        if include.contains("://") || include.contains("*") { continue }
+        if include.is_empty() || include.split("/").contains("..") || include.split("/").contains(".git") {
+            fail invalid("unsafe task include for file creation")
+        }
+        let path = std.path.normalize(std.path.join(root, include))
+        if path == root || !below(path, root) || below(path, p.config_dir) || p.global_dirs.contains(path) ||
+            std.text.escape_term_hazards(path) != path { fail invalid("expected a project task directory") }
+        let .Some(info) = status_stat(path)? else { continue }
+        if info.kind is .Symlink { fail invalid("refusing a linked task directory") }
+        if info.kind is .Dir { folder = path; break }
+    }
+    if folder.is_empty() {
+        if custom { fail invalid("task includes must name an existing directory for file tasks") }
+        folder = std.path.join(root, includes[0])
+    }
+    let path = std.path.join(folder, name.replace(":", "/"))
+    if status_stat(path)? is .Some(st) && st.kind is .Dir { path = std.path.join(path, "_default") }
+    if excluded(b, path)? || below(path, p.config_dir) { fail invalid("excluded task destination") }
+    require_trust(p, path)?
+    path
+}
+
+priv fn script_header(value: toml.Value) -> str fails { Problem } {
+    // Basic TOML strings keep each header on one line. Inline table keys
+    // also need quoting for names such as "npm:@scope/tool".
+    if value is .Table(entries) {
+        let fields: Vec<str> = []
+        for entry in entries {
+            fields.push("${std.json.encode(entry.key)} = ${mbl.editor.scalar(entry.value, true)}")
+        }
+        return "{ ${std.text.join(fields, ", ")} }"
+    }
+    let encoded = mbl.editor.scalar(value, true)
+    if encoded.contains("\n") || encoded.contains("\r") { fail invalid("invalid multiline task header") }
+    encoded
+}
+
+priv fn task_script(edit: TaskEdit) -> str fails { Problem } {
+    if edit.fields.contains("run_windows") { fail invalid("--run-windows requires a TOML task") }
+    let shell = "bash"
+    if edit.fields.get_view("shell") is .Some(raw) && raw is .Str(value) { shell = value.clone() }
+    if shell.is_empty() || shell.starts_with("-") || std.text.escape_term_hazards(shell) != shell ||
+        shell.contains(" ") || shell.contains("\t") { fail invalid("expected a single interpreter for --shell") }
+    let body = "#!/usr/bin/env $shell\n"
+    for field in ["depends", "depends_post", "wait_for", "alias", "description", "dir", "hide", "raw",
+        "sources", "outputs", "quiet", "silent", "confirm", "env", "tools"] {
+        let .Some(value) = edit.fields.get_view(field) else { continue }
+        let encoded = script_header(value)?
+        if encoded.contains("\n") || encoded.contains("\r") { fail invalid("invalid multiline task header") }
+        body.push("#MISE $field=$encoded\n")
+    }
+    if edit.fields.get_view("usage") is .Some(raw) && raw is .Str(value) {
+        for line in value.lines() { body.push("#USAGE $line\n") }
+    }
+    body.push("set -euxo pipefail\n")
+    if edit.action == "edit" { body.push("\n") }
+    if edit.fields.get_view("run") is .Some(raw) && raw is .Str(command) {
+        if command.contains("\n") || command.contains("\r") { fail invalid("use tasks edit for multiline scripts") }
+        body.push("\n$command\n")
+    }
+    if body.len() > 16 * 1024 * 1024 { fail invalid("file task exceeds 16 MiB") }
+    let _ = parsed(task_headers(body).config, edit.names[0])?
+    body
+}
+
+priv fn task_edit_snapshot(path: str) -> Option<std.sys.Stat>
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let .Some(st) = status_stat(path)? else { return .None }
+    let raw = std.os.lstat(path) ?? fail invalid("cannot verify file ownership")
+    if !(st.kind is .File) || st.nlink != 1 || (st.mode & 0o7022u16) != 0 || (st.mode & 0o200u16) == 0 ||
+        st.len > 16 * 1024 * 1024 || std.os.current_euid() != .Some(std.sys.stat_uid(raw)) ||
+        std.sys.stat_meta(raw) != st {
+        fail invalid("expected a user-owned, writable, unlinked regular file of at most 16 MiB")
+    }
+    .Some(st)
+}
+
+priv fn publish_task_script(root: str, path: str, body: str, before: Option<std.sys.Stat>)
+    needs { std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    let bad = std.os.Errno { code: std.os.EPERM }
+    let parent = std.path.parent(path) ?? fail bad
+    let leaf = std.path.file_name(path) ?? fail bad
+    if !below(parent, root) || !std.path.is_normalized(path) { fail bad }
+    let dir = store_directory(root, true)?
+    let lock = dir.open_at_bytes(".", std.os.o_directory() | std.os.o_nofollow() | std.os.O_RDONLY, 0) catch {
+        e => { std.os.DirFd.close_quiet(move dir); fail e }
+    }
+    defer std.os.close_quiet(move lock)
+    {
+        errdefer std.os.DirFd.close_quiet(move dir)
+        std.os.flock(lock, .ExclusiveNonBlocking)?
+    }
+    let relative = parent[root.len()..].clone()
+    for part in relative.split("/") {
+        if part.is_empty() { continue }
+        let child = state_child(dir, part, true) catch {
+            e => { std.os.DirFd.close_quiet(move dir); fail e }
+        }
+        std.os.DirFd.close_quiet(move dir)
+        errdefer std.os.DirFd.close_quiet(move child)
+        let raw = child.borrow().fstat()?
+        if std.os.current_euid() != .Some(std.sys.stat_uid(raw)) || (std.sys.stat_mode(raw) & 0o022u16) != 0 {
+            fail bad
+        }
+        dir = child
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let tmp = ".miseblood.${std.os.current_pid()}.${std.sys.Clock.now()}.tmp"
+    let fd = dir.open_at_bytes(tmp, std.sys.open_flags(.CreateNew) | std.os.o_nofollow(), 0o600)?
+    errdefer { let _ = try dir.unlink_at(tmp, 0) }
+    {
+        errdefer std.os.close_quiet(move fd)
+        std.os.write_all(fd, body)?
+        let mode = if before is .Some(st) { (st.mode & 0o777u16) | 0o100u16 } else { 0o700u16 }
+        std.os.fchmod(fd.borrow().raw_fd(), mode.to_u32())?
+    }
+    std.os.close(move fd)?
+    let pinned = "/proc/self/fd/${dir.borrow().raw_fd()}"
+    if (std.sys.Fs.resolve(pinned) ?? fail bad) != parent { fail bad }
+    if before is .Some(st) {
+        if std.sys.stat_meta(dir.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW)?) != st { fail bad }
+        dir.rename_at_bytes(tmp, dir, leaf)?
+    } else {
+        dir.link_at_bytes(tmp, dir, leaf, 0)?
+        dir.unlink_at(tmp, 0)?
+    }
+}
+
+priv fn author_script(p: Project, edit: TaskEdit) -> str
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Random }
+    fails { std.sys.IoError, Problem } {
+    let root = task_author_root(p)
+    let name = edit.names[0]
+    let path = new_script_path(p, root, name)?
+    let before = task_edit_snapshot(path)?
+    if before.is_some() && edit.action == "edit" { return path }
+    let body = task_script(edit)?
+    let action = "added"
+    if before is .Some(st) {
+        if status_text(path)? == body && (st.mode & 0o100u16) != 0 { action = "unchanged" }
+        else {
+            if !edit.force && !edit.dry { fail invalid("file task already exists. Review --dry-run and use --force to replace it") }
+            action = "replaced"
+        }
+    }
+    if action != "unchanged" && !edit.dry {
+        publish_task_script(root, path, body, before) ?? fail invalid("cannot publish file task. Check permissions, links and competing edits")
+    }
+    if edit.action != "edit" {
+        let report = mbl.editor.TaskReport {
+            task: name.clone(), action, kind: "file", path: path.clone(), dry_run: edit.dry,
+        }
+        mbl.editor.print_task_edits(edit, [report])?
+    }
+    path
+}

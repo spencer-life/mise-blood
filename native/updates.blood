@@ -25,6 +25,20 @@ priv struct Report {
     rows: Vec<Change> = [],
     unchecked: Vec<str> = [],
     feeds: Map<str, Vec<Release>> = Map.new(),
+    pending: Map<str, UpdateFeed> = Map.new(),
+    failed: Map<str, str> = Map.new(),
+}
+
+priv struct UpdateQuery {
+    tool: mbl.tools.Version,
+    prefix: str,
+    wanted: str,
+    explicit: bool,
+    inactive: bool,
+    bump: bool,
+    include_pre: bool,
+    order: str = "",
+    local: Option<Release> = .None,
 }
 
 priv fn update_prefix(request: str) -> str fails { Problem } {
@@ -38,7 +52,7 @@ priv fn update_prefix(request: str) -> str fails { Problem } {
 }
 
 // Keep the precision and spelling of the configured request, unless the CLI
-// explicitly asked the upgrade preview for a full pin.
+// explicitly asked for a full pin.
 priv fn update_bump(request: str, latest: str) -> Option<str> fails { Problem } {
     let prefix = update_prefix(request)?
     if prefix == "latest" { return .None }
@@ -60,20 +74,28 @@ priv fn current_order(current: str, next: str) -> Ordering fails { Problem } {
     semver.Version.cmp_precedence(left, right)
 }
 
-priv fn update_candidate(p: Project, o: UpdateOptions, v: mbl.tools.Version, policy: Listing,
-    prefix: str, mut report: Report) -> Release
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+priv fn prepare_candidate(o: UpdateOptions, policy: Listing, mut query: UpdateQuery, mut report: Report)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock }
     fails { Problem, std.sys.IoError } {
+    let v = query.tool
+    let prefix = query.wanted
     let name = v.name
     let cutoff = release_cutoff(policy.age, std.sys.Clock.wall().ns)?
     if o.installed {
         let selected = mbl.tools.latest_installed(name, prefix, policy.prerelease, cutoff)? ??
             fail invalid("no eligible local version")
         if !release_label(selected) { fail invalid("invalid installed label") }
-        return Release { version: selected, created_at: "" }
+        query.local = .Some(Release { version: selected, created_at: "" })
+        return
     }
-    let .Some(tool) = mbl.registry.lookup(name) else { fail invalid("no bundled public feed") }
-    if !v.backend.is_empty() && (tool.backends.get(0) ?? "") != v.backend {
+    // A literal request or matching pin needs no release-list lookup. A
+    // missing release must be visible even when the backend has no feed.
+    if prefix.split(".").len() == 3 && prefix == update_prefix(v.requested)? {
+        query.local = .Some(Release { version: v.version.clone(), created_at: "" })
+        return
+    }
+    let .Some(tool) = mbl.registry.feed(name) else { fail invalid("no bundled public feed") }
+    if !v.backend.is_empty() && (tool.backends.get(0) ?? "") != mbl.registry.backend_id(v.backend) {
         fail invalid("configured backend differs from public feed")
     }
     if policy.offline {
@@ -83,60 +105,78 @@ priv fn update_candidate(p: Project, o: UpdateOptions, v: mbl.tools.Version, pol
         // With no feed, mise reports the literal request for an absent tool.
         // A selected lock entry remains authoritative even when missing.
         if prefix.split(".").len() < 3 { report.unchecked.push("$name (offline, local selection only)") }
-        return Release { version: v.version.clone(), created_at: "" }
+        query.local = .Some(Release { version: v.version.clone(), created_at: "" })
+        return
     }
     if !policy.mirror { fail invalid("public feed disabled or options unsupported") }
-    if !report.feeds.contains(name) {
-        // Remember a failed lookup too. Several requests can share one tool.
-        report.feeds.insert(name.clone(), [])
-        let releases = list_releases(p, tool, false, "", false, false)?
-        report.feeds.insert(name.clone(), releases)
-    }
+    query.order = tool.order.clone()
+    queue_feed(mut report, tool, name, cutoff, policy.prerelease)?
+}
+
+priv fn update_candidate(query: UpdateQuery, report: Report) -> Release fails { Problem } {
+    if query.local is .Some(release) { return release.clone() }
+    let name = query.tool.name
+    if report.failed.lookup(name) is .Some(reason) { fail invalid(reason) }
     let .Some(versions) = report.feeds.get_view(name) else { fail invalid("missing version feed") }
-    let selected = newest(versions, prefix, tool.order, policy.prerelease) ?? fail invalid("no eligible release")
+    let selected = newest(versions, query.wanted, query.order, query.include_pre) ?? fail invalid("no eligible release")
     for item in versions { if item.version == selected { return item.clone() } }
     fail invalid("missing eligible release")
 }
 
-priv fn check_request(p: Project, o: UpdateOptions, v: mbl.tools.Version,
-    original: mbl.tools.Catalog, mut report: Report)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+priv fn prepare_update(p: Project, o: UpdateOptions, v: mbl.tools.Version, mut report: Report) -> Option<UpdateQuery>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc }
     fails { Problem, std.sys.IoError } {
     if v.linked || v.requested == "system" || v.requested.starts_with("path:") {
         fail invalid("externally managed")
     }
     let prefix = update_prefix(v.requested)?
     let policy = release_policy(p, v.name, o.offline)?
-    let explicit = o.preview && v.source.is_empty()
+    if !o.age.is_empty() { policy.age = o.age.clone() }
+    let explicit = o.upgrade && v.source.is_empty()
+    let inactive = v.source == "unknown"
     let bump = o.bump && (!o.named.is_empty() || policy.bump) && !explicit
-    let wanted = if bump { "latest" } else { prefix.clone() }
+    let wanted = if bump || inactive { "latest" } else { prefix.clone() }
     // An exact, installed version is already the only allowed version.
-    if !bump && v.installed && prefix.split(".").len() == 3 && !(explicit && o.bump) {
+    if !bump && !inactive && v.installed && prefix.split(".").len() == 3 && !(explicit && o.bump) {
         if !(current_order(v.version, prefix)? is .Equal) { fail invalid("request differs from installed pin") }
-        return
+        return .None
     }
-    let target = update_candidate(p, o, v, policy, wanted, mut report)?
+    let query = UpdateQuery { tool: v.clone(), wanted, prefix, explicit, inactive, bump, include_pre: policy.prerelease }
+    prepare_candidate(o, policy, mut query, mut report)?
+    .Some(query)
+}
+
+priv fn finish_update(o: UpdateOptions, query: UpdateQuery, original: mbl.tools.Catalog, mut report: Report)
+    fails { Problem } {
+    let target = update_candidate(query, report)?
+    let v = query.tool
     let next = target.version
     if !release_label(next) { fail invalid("invalid release label") }
     let current: Option<str> = if v.installed { .Some(v.version.clone()) } else { .None }
     let install = true
     if v.installed {
-        install = current_order(v.version, next)? is .Less
-    } else if (v.version != prefix || prefix.split(".").len() == 3) &&
+        let order = current_order(v.version, next)?
+        if order is .Greater { return }
+        install = order is .Less
+    } else if (v.version != query.prefix || v.release.is_some()) &&
         (current_order(v.version, next)? is .Greater) {
-        fail invalid("candidate predates the missing requested or locked version")
+        fail invalid("candidate predates the missing locked version")
     }
-    let changed: Option<str> = if bump { update_bump(v.requested, next)? } else { .None }
+    let changed: Option<str> = if query.bump { update_bump(v.requested, next)? } else { .None }
     let info = UpdateInfo {
         name: v.name.clone(), requested: v.requested.clone(), current, bump: changed.clone(),
         latest: next.clone(), release_url: target.release_url.clone(),
         source: mbl.tools.source_of(v.source, v.requested, v.idiomatic),
     }
+    if query.inactive {
+        info.source = Map.new()
+        info.source.insert("type", "unknown")
+    }
     let row = Change {
         info, backend: v.backend.clone(), source: v.source.clone(), install,
     }
-    if o.preview {
-        if explicit && original.requests.lookup(v.name) is .Some(req) {
+    if o.upgrade {
+        if query.explicit && original.requests.lookup(v.name) is .Some(req) {
             if req.versions.len() == 1 {
                 row.source = req.source.clone()
                 row.prior = req.versions[0].clone()
@@ -150,22 +190,26 @@ priv fn check_request(p: Project, o: UpdateOptions, v: mbl.tools.Version,
             } else {
                 report.unchecked.push("${v.name} (ambiguous configuration edit)")
             }
-        } else if bump && std.path.is_abs(v.source) {
+        } else if query.bump && std.path.is_abs(v.source) {
             let pin = o.pin && !v.requested.starts_with("prefix:") && next != v.requested
             row.write_request = if pin { .Some(next.clone()) } else { changed }
         }
     }
-    if row.install || row.write_request.is_some() { report.rows.push(row) }
+    if row.install || row.write_request.is_some() {
+        if o.apply && v.graph_pin { fail invalid("upgrade cannot regenerate this dependency graph") }
+        report.rows.push(row)
+    }
 }
 
 priv fn update_report(p: Project, cli: Cli) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.os.Libc }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.os.Libc, mbl.tools.Publish }
     fails { Problem, std.sys.IoError } {
     let .Some(o) = update_options(p, cli)? else {
-        std.sys.Stdio.eprintln("usage: outdated [--json] [--bump] [TOOL...] or upgrade --dry-run [--bump] [TOOL...]")
+        std.sys.Stdio.eprintln("usage: outdated [--json] [--bump] [TOOL...] or upgrade [--dry-run] [--bump] [TOOL...]")
         return 2
     }
     let original = update_catalog(p, o)?
+    let input: Option<UpgradeInput> = if o.apply { .Some(upgrade_input(p, cli, o, original)?) } else { .None }
     let catalog = original.clone()
     request_tools(mut catalog, o.explicit)?
     let selected = mbl.tools.resolve(catalog, !o.global && !o.local)?
@@ -180,12 +224,30 @@ priv fn update_report(p: Project, cli: Cli) -> u8
         }
     }
     let seen: Set<str> = Set.new()
+    if o.inactive {
+        let extras = mbl.tools.inactive_updates(selected, catalog.disabled, o.named)?
+        let schedule = if o.prune == "immediate" { Schedule {} } else { pending_retirements()? }
+        for v in extras {
+            if (schedule.pending.any { item =>
+                item.slot.name == v.name && item.slot.version == v.version && mbl.tools.still_scheduled(item.slot)
+            }) { continue }
+            selected.selected.push(v.clone())
+        }
+    }
+    let queries: Vec<UpdateQuery> = []
     for v in selected.selected {
         if !o.named.is_empty() && !o.named.contains(v.name) || o.exclude.contains(v.name) { continue }
         let _ = seen.insert(v.name.clone())
-        check_request(p, o, v, original, mut report) catch {
-            Problem { message } => report.unchecked.push("${v.name} ($message)")
-            std.sys.IoError { .. } => report.unchecked.push("${v.name} (metadata unavailable)")
+        let result = prepare_update(p, o, v, mut report) catch {
+            Problem { message } => { report.unchecked.push("${v.name} ($message)"); continue }
+            std.sys.IoError { .. } => { report.unchecked.push("${v.name} (metadata unavailable)"); continue }
+        }
+        if result is .Some(query) { queries.push(query.clone()) }
+    }
+    fetch_updates(mut report, o.jobs)?
+    for query in queries {
+        finish_update(o, query, original, mut report) catch {
+            Problem { message } => report.unchecked.push("${query.tool.name} ($message)")
         }
     }
     for name in o.named {
@@ -197,5 +259,6 @@ priv fn update_report(p: Project, cli: Cli) -> u8
             report.unchecked.push("$name (unresolved prefix)")
         }
     }
+    if input is .Some(before) { return apply_upgrade(p, cli, o, before, report)? }
     display_updates(o, report)?
 }

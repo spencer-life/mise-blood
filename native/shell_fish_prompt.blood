@@ -1,0 +1,100 @@
+namespace mbl
+
+priv const FISH_REGISTER: str = r#"    function __miseblood_prompt --on-event fish_prompt
+        __miseblood_hook
+    end
+    function __miseblood_pwd --on-variable PWD
+        __miseblood_hook
+    end
+"#
+
+priv const FISH_PROMPT: str = r#"if builtin test "$__MBL_ACTIVE" = v1-fish; and builtin contains -- __miseblood_hook (builtin functions --all --names)
+    if builtin test "$__MBL_BINDING" = (builtin string join ' ' -- (builtin string escape -- @EXE@ @MODE@))
+        @REFRESH@
+    else
+        builtin printf '%s\n' 'miseblood: deactivate before changing the shell binary, profile or activation mode' >&2
+        builtin false
+    end
+else if builtin set -q __MISEBLOOD_SHIMS_BEFORE; or builtin set -q __MISEBLOOD_SHIMS_AFTER; or builtin functions --all --names | builtin string match -rq '^__miseblood_(hook|remove|prompt|pwd)$'; or builtin set --names | builtin string match -rq '^__MBL_(ACTIVE|BINDING|MARKER_|WRAPPER|TOOL_)'
+    builtin printf '%s\n' 'miseblood: shell hook or shim state already exists' >&2
+    builtin false
+else if builtin set -qU __MISEBLOOD_SHELL; or begin; builtin set -q __MISEBLOOD_SHELL; and not builtin set -qgx __MISEBLOOD_SHELL; end
+    builtin printf '%s\n' 'miseblood: protected shell marker' >&2
+    builtin false
+else
+    builtin set -gu --unpath __MBL_ACTIVE v1-fish
+    builtin set -gu --unpath __MBL_BINDING (builtin string join ' ' -- (builtin string escape -- @EXE@ @MODE@))
+    if builtin test "$__MISEBLOOD_SHELL" != fish
+        if builtin set -qgx __MISEBLOOD_SHELL
+            builtin set -gu --unpath __MBL_MARKER_BEFORE $__MISEBLOOD_SHELL
+        end
+        builtin set -gx __MISEBLOOD_SHELL fish
+        builtin set -gu --unpath __MBL_MARKER_OWNED yes
+    end
+    function __miseblood_hook
+        builtin set -lu __prior ""
+        if builtin test "$__MBL_FRAME" = v1-fish
+            if builtin test "$PWD" = "$__MBL_DIRECTORY"; and __miseblood_restore unchanged
+                builtin set -l __fresh (__miseblood_restore original @EXE@ hook-env -s fish --_snapshot)
+                if builtin test $status -ne 0
+                    __miseblood_restore
+                    return 1
+                end
+                if builtin test "$__fresh" = "$__MBL_SNAPSHOT"
+                    return 0
+                end
+            end
+            builtin set __prior "$__MBL_REPORT"
+            __miseblood_restore; or return 1
+        end
+        if builtin test -n "$__prior"
+            builtin printf '%s' "$__prior" | command @EXE@ hook-env -s fish --_prior | builtin source
+            builtin test "$pipestatus" = '0 0 0'
+        else
+            command @EXE@ hook-env -s fish | builtin source
+            builtin test "$pipestatus" = '0 0'
+        end
+    end
+    if not builtin contains -- miseblood (builtin functions --all --names)
+@SESSION@        builtin set -gu --unpath __MBL_WRAPPER (builtin functions miseblood | builtin string collect)
+    end
+    function __miseblood_remove
+        if builtin test "$__MBL_FRAME" = v1-fish
+            __miseblood_restore; or return 1
+        end
+        if builtin set -qg __MBL_WRAPPER
+@SESSION_REMOVE@            if builtin contains -- miseblood (builtin functions --all --names); and builtin test "$__MBL_WRAPPER" = (builtin functions miseblood | builtin string collect)
+                builtin functions --erase miseblood
+            end
+            builtin set -eg __MBL_WRAPPER
+        end
+        if builtin test "$__MBL_MARKER_OWNED" = yes
+            if builtin set -qgx __MISEBLOOD_SHELL; and builtin test "$__MISEBLOOD_SHELL" = fish
+                if builtin set -qg __MBL_MARKER_BEFORE
+                    builtin set -gx __MISEBLOOD_SHELL $__MBL_MARKER_BEFORE
+                else
+                    builtin set -eg __MISEBLOOD_SHELL
+                end
+            end
+            builtin set -eg __MBL_MARKER_OWNED __MBL_MARKER_BEFORE
+        end
+        builtin set -eg __MBL_ACTIVE __MBL_BINDING
+        builtin functions --erase @UNREGISTER@__miseblood_hook __miseblood_remove
+    end
+@REGISTER@    @REFRESH@
+end
+"#
+
+priv fn fish_prompt(executable: str, opts: ShellOptions) -> str {
+    let mode = if opts.manual { "manual" } else { "auto" }
+    if opts.quiet { mode.push("-quiet") }
+    if opts.status { mode.push("-status") }
+    FISH_PROMPT.replace("@MODE@", mode)
+        .replace("@SESSION@", FISH_SESSION)
+        .replace("@SESSION_REMOVE@", FISH_SESSION_REMOVE)
+        .replace("@REGISTER@", if opts.manual { "" } else { FISH_REGISTER })
+        .replace("@UNREGISTER@", if opts.manual { "" } else { "__miseblood_prompt __miseblood_pwd " })
+        .replace("@REFRESH@", if opts.manual { "builtin true" } else { "__miseblood_hook" })
+        .replace("hook-env -s", if opts.quiet { "hook-env --quiet -s" } else if opts.status { "hook-env --status -s" } else { "hook-env -s" })
+        .replace("@EXE@", executable)
+}

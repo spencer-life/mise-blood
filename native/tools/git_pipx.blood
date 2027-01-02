@@ -4,7 +4,11 @@ namespace mbl.tools
 // Only recognize this one spelling in reviewed declarations. No credentials,
 // ports, fragments, options, revisions, escapes, or arbitrary URL schemes.
 priv fn pipx_repository(name: str) -> bool {
-    let url = std.text.strip_prefix(name, "pipx:git+https://github.com/") ?? return false
+    github_repository(std.text.strip_prefix(name, "pipx:git+") ?? return false)
+}
+
+pub fn github_repository(origin: str) -> bool {
+    let url = std.text.strip_prefix(origin, "https://github.com/") ?? return false
     let path = std.text.strip_suffix(url, ".git") ?? return false
     let parts = path.split("/")
     if parts.len() != 2 { return false }

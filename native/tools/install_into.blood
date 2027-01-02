@@ -1,0 +1,60 @@
+namespace mbl.tools
+
+@derive(std.Eq)
+pub struct StandaloneTarget {
+    path: str,
+    parent: str,
+    name: str,
+    existing: Option<std.sys.Stat> = .None,
+}
+
+// Verify path ownership before any network requests. Never authorize a
+// recursive replacement, including when --yes was supplied by a wrapper.
+pub fn standalone_target(path: str) -> StandaloneTarget
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let message = "install-into requires a new or empty, user-owned directory without links"
+    let parent = std.path.parent(path) ?? fail std.sys.io(.Invalid, message)
+    let name = std.path.file_name(path) ?? fail std.sys.io(.Invalid, message)
+    if name.is_empty() || name == "." || name == ".." || !std.path.is_normalized(path) {
+        fail std.sys.io(.Invalid, message)
+    }
+    ensure_store(parent, false) ?? fail std.sys.io(.Denied, message)
+    let target = StandaloneTarget { path: path.clone(), parent, name }
+    if !absent(path) {
+        if !(std.sys.Fs.lstat(path)?.kind is .Dir) || !canonical(path) { fail std.sys.io(.Denied, message) }
+        let dir = pinned_root(path) ?? fail std.sys.io(.Denied, message)
+        defer std.os.DirFd.close_quiet(move dir)
+        owned_dir(dir) ?? fail std.sys.io(.Denied, message)
+        if !writable_directory(dir) || !std.sys.Fs.list(path)?.is_empty() { fail std.sys.io(.Denied, message) }
+        target.existing = .Some(std.sys.Fs.lstat(path)?)
+    }
+    target
+}
+
+pub fn install_standalone(target: StandaloneTarget, item: Pending, archive: str)
+    needs { std.sys.Fs, std.sys.Process, std.os.Libc, Publish } fails { std.sys.IoError } {
+    let message = "standalone destination changed, is busy or cannot be written"
+    ensure_store(target.parent) ?? fail std.sys.io(.Denied, message)
+    let dir = pinned_root(target.parent) ?? fail std.sys.io(.Denied, message)
+    defer std.os.DirFd.close_quiet(move dir)
+    owned_dir(dir) ?? fail std.sys.io(.Denied, message)
+    let stage = std.r#test.TempDir.new_in(target.parent, "miseblood-standalone")?
+    defer std.r#test.TempDir.close_quiet(move stage)
+    stage_install(stage.path(), 0, item, archive, false)?
+    let source = pinned_root(stage.path()) ?? fail std.sys.io(.Denied, message)
+    defer std.os.DirFd.close_quiet(move source)
+    let lock = dir.open_at_bytes(".", std.os.o_directory() | std.os.o_nofollow() | std.os.O_RDONLY, 0) ??
+        fail std.sys.io(.Denied, message)
+    defer std.os.close_quiet(move lock)
+    std.os.flock(lock, .ExclusiveNonBlocking) ?? fail std.sys.io(.Denied, message)
+    let pinned = std.sys.stat_meta(dir.borrow().fstat() ?? fail std.sys.io(.Denied, message))
+    if pinned.file_id().is_none() || std.sys.Fs.lstat(target.parent)?.file_id() != pinned.file_id() ||
+        standalone_target(target.path)? != target { fail std.sys.io(.Denied, message) }
+    if target.existing.is_some() {
+        // Linux can only rename a directory over another empty directory.
+        // A concurrent addition prevents the atomic exchange.
+        source.rename_at_bytes("payload-0", dir, target.name) ?? fail std.sys.io(.Denied, message)
+    } else {
+        move_slot(source, "payload-0", dir, target.name) ?? fail std.sys.io(.Denied, message)
+    }
+}

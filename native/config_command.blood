@@ -1,0 +1,79 @@
+namespace mbl
+
+priv fn override_layer(layer: Layer) -> bool {
+    if !layer.global { return false }
+    let name = std.path.file_name(layer.source) ?? return false
+    name.starts_with("config.") && name.ends_with(".override.toml")
+}
+
+// Reads select one TOML document, independently of the environment merge.
+// An override is a separate tier and requires an explicit --override.
+priv fn read_target(p: Project, opts: FileOptions) -> str
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let path = ""
+    match opts.scope {
+        "file" => {
+            path = std.path.normalize(std.path.join(p.cwd, opts.path))
+            if std.sys.Fs.lstat(path)?.kind is .Dir {
+                let dir = path.clone()
+                path = std.path.join(dir, "mise.toml")
+                for name in ["mise.toml", ".mise.toml", ".mise/config.toml", ".config/mise.toml"] {
+                    let file = std.path.join(dir, name)
+                    if std.sys.Fs.exists(file)? { path = file; break }
+                }
+            }
+        }
+        "global" => path = mbl.layout.value("MISE_GLOBAL_CONFIG_FILE") ??
+            mbl.layout.value("MISE_CONFIG_FILE") ?? std.path.join(p.config_dir, "config.toml")
+        "override" => path = std.path.join(p.config_dir, "config.override.toml")
+        "system" => {
+            let dir = mbl.layout.value("MISE_SYSTEM_CONFIG_DIR") ?? mbl.layout.value("MISE_SYSTEM_DIR") ??
+                "/etc/${mbl.layout.namespace_dir()}"
+            path = mbl.layout.value("MISE_SYSTEM_CONFIG_FILE") ?? std.path.join(dir, "config.toml")
+        }
+        _ => {
+            for layer in p.files {
+                if layer.source.ends_with(".toml") && layer.version_file.is_none() && layer.asdf.is_empty() &&
+                    !override_layer(layer) { path = layer.source.clone() }
+            }
+        }
+    }
+    if path.is_empty() || !path.ends_with(".toml") { fail invalid("no TOML configuration file was selected") }
+    require_trust(p, path)?
+    if !std.path.is_abs(path) || std.path.resolve(path)? != path { fail invalid("expected a canonical TOML file") }
+    path
+}
+
+priv fn config_command(command: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let cli = command.clone()
+    let sub = cli.rest[0].clone()
+    let opts = config_file_options(cli.rest.slice(1, cli.rest.len()), "config")?
+    cli.rest = [sub.clone()]
+    for arg in opts.args { cli.rest.push(arg.clone()) }
+    let reading = sub == "get" || sub == "explain"
+    if cli.no_config { fail invalid("configuration commands require configuration access") }
+    if !reading {
+        writable_scope(cli)?
+        if opts.scope == "system" { fail unsupported("system-wide configuration edits") }
+        if opts.scope == "global" || opts.scope == "override" { return edit_user_config(cli, user_file(opts))? }
+    }
+    let p = if sub == "explain" && opts.scope == "file" {
+        // Explicit inspection must also work when settings loading fails.
+        let project = Project { cwd: std.path.resolve(cli.dir)?, config_dir: mbl.layout.config_dir() }
+        trust_roots(mut project, std.sys.Env.var_non_empty("HOME") ?? "")?
+        project
+    } else { discover(cli)? }
+    check_policy(p)?
+    if reading {
+        let file = read_target(p, opts)?
+        if sub == "explain" { explain_config(file, opts)?; return 0 }
+        let dir = std.path.parent(file) ?? fail invalid("invalid configuration path")
+        let name = std.path.file_name(file) ?? fail invalid("invalid configuration path")
+        return mbl.editor.run_file(dir, args_for(cli), p.trusted, name)?
+    }
+    task_settings(mut cli, p)?
+    let .Some(name) = selected_local_file(p, opts)? else { return outside_project() }
+    require_trust(p, std.path.join(p.cwd, name))?
+    mbl.editor.run_file(p.cwd, args_for(cli), p.trusted, name)?
+}

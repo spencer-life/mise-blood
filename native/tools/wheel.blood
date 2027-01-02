@@ -24,17 +24,28 @@ priv fn console_entry(text: str, name: str) -> Option<(str, str)> {
     .Some((target[0].clone(), target[1].clone()))
 }
 
-priv fn compatible_wheel(metadata: str, format: str, app: PythonApp) -> bool {
-    let PythonApp { name, version, python } = app
+priv fn compatible_wheel(metadata: str, format: str, pkg: LockedWheel, pin: WheelPin) -> bool {
+    let name = pkg.name
+    let version = pkg.version
+    let python = pin.python
+    let requirements: Set<str> = Set.new()
     let headers = std.text.splitn(metadata.replace("\r\n", "\n"), "\n\n", 2)
     let wanted: Vec<str> = ["Name: $name", "Version: $version"]
     let found: Set<str> = Set.new()
+    let bound = false
     for row in headers[0].lines() {
+        if bound && (row.starts_with(" ") || row.starts_with("\t")) { return false }
         let key = std.text.ascii_lower_str(std.text.splitn(row, ":", 2)[0].trim())
+        bound = key == "requires-dist" || key == "requires-python" || key == "name" || key == "version"
         // The wheel is the final artifact. Packaging tools also annotate
         // descriptive fields as Dynamic when the source was built.
-        if key == "requires-dist" || key == "requires" ||
+        if key == "requires" ||
             (key == "dynamic" && std.text.ascii_lower_str(row).contains("requires-dist")) { return false }
+        if key == "requires-dist" {
+            let raw = std.text.strip_prefix(row, "Requires-Dist: ") ?? return false
+            let child = wheel_requirement(raw, pkg, pin.packages) ?? return false
+            if !requirements.insert(child) { return false }
+        }
         if key == "name" || key == "version" {
             if !wanted.contains(row) || !found.insert(key.clone()) { return false }
         }
@@ -43,7 +54,9 @@ priv fn compatible_wheel(metadata: str, format: str, app: PythonApp) -> bool {
             if !python_satisfies(python, spec) || !found.insert(key.clone()) { return false }
         }
     }
-    if !found.contains("name") || !found.contains("version") { return false }
+    if !found.contains("name") || !found.contains("version") || requirements.len() != pkg.dependencies.len() {
+        return false
+    }
     let wheel: Set<str> = Set.new()
     for row in format.lines() {
         if row.is_empty() || row.starts_with("Generator: ") { continue }
@@ -79,12 +92,12 @@ priv fn wheel_launcher(root: std.os.DirFd, slot: str, name: str, python: str, en
     std.os.write_all(command, script)?
 }
 
-priv fn unpack_wheel(target: str, item: Pending, pin: WheelPin, raw: [u8])
+priv fn unpack_wheel(target: str, item: Pending, pin: WheelPin, pkg: LockedWheel, raw: [u8], mut expanded: u64)
     needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
-    let name = item.asset.layout.programs[0]
+    let name = pkg.name
     let v = item.version
     let stem = name.replace("-", "_")
-    let info = "$stem-${v.version}.dist-info"
+    let info = "$stem-${pkg.version}.dist-info"
     let root = pinned_root(target)?
     defer std.os.DirFd.close_quiet(move root)
     let opts = zip.Options {
@@ -104,6 +117,8 @@ priv fn unpack_wheel(target: str, item: Pending, pin: WheelPin, raw: [u8])
             (!file.starts_with("$stem/") && !file.starts_with("$info/") && file != "$stem.py") ||
             file.ends_with(".pth") || file.ends_with(".so") || file.ends_with(".pyc") { fail bad_archive() }
         let bytes = archive.bytes_at(i, opts) ?? fail bad_archive()
+        expanded += bytes.len()
+        if expanded > MAX_EXPANDED { fail bad_archive() }
         if file == "$info/entry_points.txt" { entry = bytes.to_str() ?? fail bad_archive() }
         if file == "$info/METADATA" { metadata = bytes.to_str() ?? fail bad_archive() }
         if file == "$info/WHEEL" { format = bytes.to_str() ?? fail bad_archive() }
@@ -111,8 +126,13 @@ priv fn unpack_wheel(target: str, item: Pending, pin: WheelPin, raw: [u8])
         defer std.os.close_quiet(move output)
         std.os.write_all(output, bytes)?
     }
-    let app = PythonApp { name: name.clone(), version: v.version.clone(), python: pin.python.clone() }
-    if !compatible_wheel(metadata, format, app) { fail bad_archive() }
+    if metadata.len() > 1048576 || format.len() > 8192 || !compatible_wheel(metadata, format, pkg, pin) {
+        fail bad_archive()
+    }
+    if name != item.asset.layout.programs[0] {
+        if !keys.contains("$stem.py") && !keys.contains("$stem/__init__.py") { fail bad_archive() }
+        return
+    }
     let point = console_entry(entry, name) ?? fail bad_archive()
     let (module, _) = point
     let path = module.replace(".", "/")
@@ -121,10 +141,27 @@ priv fn unpack_wheel(target: str, item: Pending, pin: WheelPin, raw: [u8])
     wheel_launcher(root, v.install_path, name, "$tools/python/${pin.python}/bin/python3", point)?
 }
 
-priv fn unpack_asset(target: str, item: Pending, raw: [u8]) needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
-    if item.version.release is .Some(source) && source.wheel is .Some(pin) {
-        unpack_wheel(target, item, pin, raw)?
-        return
+// Never invoke pip, uv, Python, an index resolver or a package build hook.
+// Each wheel is copied or downloaded into private storage and checked first.
+priv fn stage_wheels(stage: str, index: u64, item: Pending, pin: WheelPin, local: str)
+    needs { std.sys.Fs, std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
+    let target = "$stage/payload-$index"
+    let directory = !local.is_empty() && std.sys.Fs.lstat(local)?.kind is .Dir
+    if directory && (!std.path.is_normalized(local) || std.path.resolve(local)? != local) {
+        fail std.sys.io(.Denied, "expected a local wheel directory without symbolic links")
     }
-    unpack_release(target, item.asset.layout, item.asset.file, raw)?
+    if !local.is_empty() && !directory && pin.packages.len() != 1 {
+        fail std.sys.io(.Invalid, "supply a directory containing every locked wheel")
+    }
+    let single = local.clone()
+    let expanded: u64 = 0
+    for i in 0..pin.packages.len() {
+        let pkg = pin.packages[i]
+        let file = pyhost_file(pkg.url) ?? fail std.sys.io(.Invalid, "unsupported wheel URL")
+        let path = if directory { "$local/$file" } else { std.mem.take(mut single) }
+        let source = ArchiveSource { url: pkg.url.clone(), digest: pkg.sha256.clone(), size: pkg.size }
+        let raw = verified_archive(stage, "wheel-$index-$i", source, path)?
+        unpack_wheel(target, item, pin, pkg, raw, mut expanded) ??
+            fail std.sys.io(.Invalid, "invalid, unsafe or incompatible locked wheel: ${pkg.name}")
+    }
 }

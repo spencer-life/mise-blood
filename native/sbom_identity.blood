@@ -1,0 +1,146 @@
+namespace mbl
+
+priv struct BomIdentity {
+    purl: str = "",
+    vcs: str = "",
+}
+
+// Package URLs encode each path segment separately. A slash in a release
+// tag belongs to its version, unlike the slashes in a module path.
+priv fn bom_encode(value: str) -> str {
+    let encoded = ""
+    std.url.encode_component(mut encoded, value)
+    encoded.replace("%3A", ":")
+}
+
+priv fn bom_package(kind: str, name: str, version: str) -> str {
+    let path = std.text.join(name.split("/").map { part => bom_encode(part) }, "/")
+    if version.is_empty() { "pkg:$kind/$path" } else { "pkg:$kind/$path@${bom_encode(version)}" }
+}
+
+// Do not export logins, fragments, signed URL parameters, arbitrary
+// source options, headers, or non-web schemes into a shareable manifest.
+priv fn bom_url(text: str) -> str {
+    if (!text.starts_with("https://") && !text.starts_with("http://")) ||
+        text.contains("\\") || std.text.escape_term_hazards(text) != text { return "" }
+    let plain = std.text.splitn(text, "#", 2)[0].clone()
+    let pieces = std.text.splitn(plain, "?", 2)
+    let base = std.text.splitn(pieces[0], "://", 2)
+    let fields = std.text.splitn(base[1], "/", 2)
+    let host = fields[0].clone()
+    if host.contains("@") {
+        let login = std.text.rsplit_once(fields[0], "@") ?? return ""
+        host = login.after.clone()
+    }
+    let query = pieces.get(1) ?? ""
+    let path = fields.get(1) ?? ""
+    if host.is_empty() || host.contains("@") || host.contains("%") || host.contains(" ") { return "" }
+    let url = "${base[0]}://$host"
+    if !path.is_empty() { url.push("/$path") }
+    if (try std.url.parse(url)).is_err() { return "" }
+    let retained: Vec<str> = []
+    for pair in query.split("&") {
+        let parts = std.text.splitn(pair, "=", 2)
+        if parts.len() != 2 || !release_label(parts[1]) { continue }
+        match parts[0] {
+            "id" | "arch" | "os" | "platform" | "version" | "tag" | "target" | "download" => retained.push(pair.clone())
+            _ => {}
+        }
+    }
+    if !retained.is_empty() { url.push("?${std.text.join(retained, "&")}") }
+    url
+}
+
+priv fn bom_tag(repo: str, urls: Vec<str>) -> str {
+    let path = "https://github.com/$repo/"
+    for url in urls {
+        if !std.text.ascii_lower_str(url).starts_with(std.text.ascii_lower_str(path)) { continue }
+        let tail = url[path.len()..].clone()
+        let value = ""
+        if tail.starts_with("releases/download/") {
+            let rest = std.text.strip_prefix(tail, "releases/download/") ?? continue
+            value = std.text.splitn(rest, "/", 2)[0].clone()
+        } else if tail.starts_with("archive/refs/tags/") {
+            let rest = std.text.strip_prefix(tail, "archive/refs/tags/") ?? continue
+            value = std.text.strip_suffix(rest, ".tar.gz") ?? std.text.strip_suffix(rest, ".zip") ?? continue
+        } else { continue }
+        let tag = ""
+        std.enc.push_percent_decode(mut tag, value) catch { std.Malformed { .. } => continue }
+        if !tag.is_empty() && std.text.escape_term_hazards(tag) == tag { return tag }
+    }
+    ""
+}
+
+priv fn bom_github(repo: str, tag: str) -> BomIdentity {
+    BomIdentity { purl: bom_package("github", repo, tag), vcs: "https://github.com/$repo" }
+}
+
+priv fn bom_core(tool: str, version: str, urls: Vec<str>) -> BomIdentity {
+    let (repo, prefix) = match tool {
+        "node" => ("nodejs/node", "v"),
+        "python" => ("python/cpython", "v"),
+        "deno" => ("denoland/deno", "v"),
+        "bun" => ("oven-sh/bun", "bun-v"),
+        "erlang" => ("erlang/otp", "OTP-"),
+        "go" => ("", "v"),
+        _ => return BomIdentity {},
+    }
+    let plain = std.text.strip_prefix(version, prefix) ?? std.text.strip_prefix(version, "v") ?? version.clone()
+    if plain.is_empty() || !std.text.is_ascii_digit(plain.byte(0)) { return BomIdentity {} }
+    if tool == "go" { return BomIdentity { purl: bom_package("golang", "stdlib", plain) } }
+    let tag = bom_tag(repo, urls)
+    bom_github(repo, if tag.is_empty() { "$prefix$plain" } else { tag })
+}
+
+priv fn bom_python(name: str) -> str {
+    let words: Vec<str> = []
+    for part in std.text.ascii_lower_str(name).replace("_", "-").replace(".", "-").split("-") {
+        if !part.is_empty() { words.push(part.clone()) }
+    }
+    std.text.join(words, "-")
+}
+
+priv fn bom_identity(backend: str, version: str, urls: Vec<str>) -> BomIdentity {
+    if version.is_empty() || version == "system" || version.starts_with("path:") { return BomIdentity {} }
+    let pair = std.text.splitn(backend, ":", 2)
+    if pair.len() != 2 || pair[1].is_empty() { return BomIdentity {} }
+    let name = pair[1]
+    let purl = match pair[0] {
+        "core" => return bom_core(name, version, urls),
+        "npm" | "cargo" | "gem" => bom_package(pair[0], name, version),
+        "pipx" | "pypi" => bom_package("pypi", bom_python(name), version),
+        "dotnet" => bom_package("nuget", name, version),
+        "go" => {
+            let module = std.text.splitn(name, "/cmd/", 2)[0].clone()
+            let label = if std.text.is_ascii_digit(version.byte(0)) { "v$version" } else { version.clone() }
+            bom_package("golang", module, label)
+        }
+        "aqua" | "github" | "packslip" => {
+            let path = std.text.strip_prefix(name, "github.com/") ?? name.clone()
+            let parts = path.split("/")
+            if parts.len() < 2 || parts[0].contains(".") { return BomIdentity {} }
+            let repo = "${parts[0]}/${parts[1]}"
+            return bom_github(repo, bom_tag(repo, urls))
+        }
+        "gitlab" => {
+            let vcs = "https://gitlab.com/$name"
+            let project = std.path.file_name(name) ?? return BomIdentity {}
+            let encoded = bom_encode("git+$vcs").replace("%2F", "/")
+            return BomIdentity { purl: "${bom_package("generic", project, version)}?vcs_url=$encoded", vcs }
+        }
+        _ => "",
+    }
+    BomIdentity { purl }
+}
+
+test "CycloneDX identities retain observed release tags and avoid guessing forge versions" {
+    let urls: Vec<str> = ["https://github.com/cli/cli/releases/download/v2.4.0/tool.tar.gz"]
+    assert bom_identity("github:cli/cli", "2.4.0", urls).purl == "pkg:github/cli/cli@v2.4.0"
+    assert bom_identity("github:other/cli", "2.4.0", urls).purl == "pkg:github/other/cli"
+    assert bom_identity("core:bun", "1.5.0", []).purl == "pkg:github/oven-sh/bun@bun-v1.5.0"
+    assert bom_identity("npm:@scope/name", "1.2.3+meta", []).purl == "pkg:npm/%40scope/name@1.2.3%2Bmeta"
+    assert bom_identity("pipx:My_Pkg", "1.2.3", []).purl == "pkg:pypi/my-pkg@1.2.3"
+    assert bom_identity("go:example.com/mod/cmd/app", "1.2.3", []).purl == "pkg:golang/example.com/mod@v1.2.3"
+    assert bom_url("https://a:b@example.org/file?token=hidden&arch=x64#private") == "https://example.org/file?arch=x64"
+    assert bom_url("file:///tmp/private").is_empty()
+}

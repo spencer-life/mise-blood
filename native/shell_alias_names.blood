@@ -1,0 +1,29 @@
+namespace mbl.shell
+
+// These names go into both alias assignments and literal associative array
+// lookups. Do not let one redefine a control word used by a later hook.
+pub fn alias_name(name: str) -> bool {
+    if !mbl.shim_name(name) { return false }
+    match name {
+        "alias" | "unalias" | "builtin" | "command" | "eval" | "return" |
+        "typeset" | "declare" | "export" | "unset" | "local" | "exec" | "exit" | "read" | "printf" |
+        "true" | "false" | "if" | "then" | "elif" | "else" | "fi" | "for" | "in" | "done" | "do" |
+        "while" | "case" | "esac" | "function" | "continue" | "break" | "shift" | "set" | "source" |
+        "cd" | "pushd" | "popd" | "emulate" | "unsetopt" | "compdef" | "compadd" | "complete" |
+        "and" | "or" | "switch" | "end" | "begin" | "functions" | "string" | "test" => false
+        _ => true
+    }
+}
+
+pub fn alias_command(value: str) -> bool {
+    !value.trim().is_empty() && value.len() <= 65536 && std.text.escape_term_hazards(value) == value
+}
+
+test "shell alias keys are safe in Bash and Zsh alias maps" {
+    for name in ["ll", "g-status", "c++", "v2.0", "ab_cd"] { assert alias_name(name) }
+    for name in ["", "x[y]", "-g", "x/y", "a=b", "__miseblood_hook", "mise", "miseblood", "local", "function", "cd"] {
+        assert !alias_name(name)
+    }
+    assert !alias_command("bad\nline") && !alias_command("  ")
+    assert alias_command("echo 'hello there'")
+}

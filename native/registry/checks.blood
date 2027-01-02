@@ -1,0 +1,85 @@
+namespace mbl.registry
+
+// Generated rows are data. At no point is a registry command passed to a
+// shell, or any registry-supplied text accepted as an environment variable.
+pub struct RegistryCheck {
+    pub name: str,
+    pub command: str = "",
+    pub expected: str = "",
+    pub tools: Vec<str> = [],
+    pub completions: Vec<str> = [],
+    pub undefined: bool = false,
+}
+
+pub fn check_names() -> Vec<str> {
+    let names: Vec<str> = []
+    for row in ROWS.lines() {
+        if row.is_empty() { continue }
+        let fields = row.split("|")
+        if fields[0] == fields[1] { names.push(fields[0].clone()) }
+    }
+    names
+}
+
+// A project can name a backend explicitly. Keep the original storage
+// identity and borrow a registry recipe only for an unambiguous mapping.
+pub fn check_name(name: str) -> Option<str> {
+    if lookup(name) is .Some(tool) { return .Some(tool.canonical) }
+    if !name.contains(":") || name.len() > 255 { return .None }
+    let matched: Option<str> = .None
+    for line in ROWS.lines() {
+        if !line.contains(name) { continue }
+        let fields = line.split("|")
+        if fields[0] != fields[1] || !std.text.split_whitespace(fields[2]).contains(name) { continue }
+        if matched.is_some() { return .None }
+        matched = .Some(fields[0].clone())
+    }
+    matched
+}
+
+pub fn check_for(name: str, include_undefined: bool) -> Option<RegistryCheck> {
+    let tool = lookup(name) ?? return .None
+    let key = tool.canonical
+    if tool.backends.is_empty() || std.text.split_whitespace(TEST_EXCLUSIONS).contains(key) { return .None }
+    let rule = RegistryCheck { name: key.clone() }
+    let start: Option<u64> = .None
+    if TEST_ROWS.starts_with("$key|") { start = .Some(0) }
+    else if (try TEST_ROWS.find("\n$key|")).ok() is .Some(i) { start = .Some(i + 1) }
+    if start is .Some(at) {
+        let end = TEST_ROWS.find_from("\n", at) ?? TEST_ROWS.len()
+        let fields = TEST_ROWS[at..end].split("|")
+        rule.command = fields[1].clone()
+        rule.expected = fields[2].replace("\\n", "\n")
+        rule.tools = std.text.split_whitespace(fields[3])
+        if !fields[4].is_empty() { rule.completions = fields[4].split(";") }
+    }
+    if rule.command.is_empty() && include_undefined {
+        rule.command = "$key --version"
+        rule.undefined = true
+    }
+    if rule.command.is_empty() && rule.completions.is_empty() { return .None }
+    .Some(rule)
+}
+
+test "pinned Linux registry checks and shell coverage" {
+    let count: u64 = 0
+    let tests: u64 = 0
+    let completions: u64 = 0
+    let names = check_names()
+    assert names.len() == 1053
+    for name in names {
+        let .Some(rule) = check_for(name, false) else { continue }
+        count += 1
+        if !rule.command.is_empty() { tests += 1 }
+        if !rule.completions.is_empty() { completions += 1 }
+        assert !rule.command.contains("|") && !rule.command.contains("&&")
+        for recipe in rule.completions { assert recipe.contains("{shell}") }
+    }
+    assert count == 713 && tests == 666 && completions == 111
+    assert check_name("aqua:astral-sh/ruff") == .Some("ruff")
+    assert check_name("rg") == .Some("ripgrep")
+    assert check_for("node", false).is_none()
+    assert check_for("node", true) is .Some(rule) && rule.undefined
+    assert check_for("tart", true).is_none()
+    assert check_for("uv", false) is .Some(uv) && uv.completions.len() == 2
+}

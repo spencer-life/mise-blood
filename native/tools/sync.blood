@@ -1,0 +1,156 @@
+namespace mbl.tools
+
+pub struct SyncSource {
+    pub provider: str,
+    pub root: str,
+}
+
+@derive(std.Json)
+pub struct SyncChange {
+    pub action: str,
+    pub version: str,
+    pub provider: str,
+    pub target: str,
+    pub previous: str = "",
+}
+
+// Only the immediate target determines link ownership. In particular a
+// Homebrew opt symlink can redirect to a new Cellar path between syncs.
+priv fn sync_name(provider: str, tool: str, entry: str) -> str {
+    let value = match provider {
+        "Homebrew" => std.text.strip_prefix(entry, "$tool@") ?? "",
+        "nvm" => std.text.strip_prefix(entry, "v") ?? entry.clone(),
+        _ => entry.clone(),
+    }
+    if value.is_empty() || value.len() > 128 || value == "system" || value == "latest" ||
+        value.contains("..") || !std.text.is_ascii_alnum(value.byte(0)) { return "" }
+    for i in 1..value.len() {
+        let b = value.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '.' && b != '-' && b != '_' && b != '+' { return "" }
+    }
+    value
+}
+
+priv fn sync_owner(providers: Vec<SyncSource>, target: str) -> Option<str> {
+    if !std.path.is_abs(target) || !std.path.is_normalized(target) { return .None }
+    let parent = std.path.parent(target) ?? return .None
+    for source in providers {
+        if parent == source.root { return .Some(source.provider.clone()) }
+    }
+    .None
+}
+
+priv fn sync_target(dirs: Roots, data: str, target: str)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    check_local_dir(dirs, target)?
+    let physical = std.sys.Fs.resolve(target)?
+    if !mbl.separate_stores(data, true, [target.clone()]) || !mbl.separate_stores(physical, false) {
+        fail std.sys.io(.Denied, "external installation overlaps a protected store")
+    }
+    for name in ["bin", ".mise-bins"] {
+        let bin = "$target/$name"
+        if !absent(bin) { check_local_bin(dirs, bin)? }
+    }
+}
+
+priv fn sync_plan(dirs: Roots, data: str, tool: str, providers: Vec<SyncSource>) -> Vec<SyncChange>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    let root = "${dirs.installs}/$tool"
+    let desired: Map<str, SyncChange> = Map.new()
+    for source in providers {
+        if !approved(dirs, source.root) || !mbl.separate_stores(source.root, false) {
+            fail std.sys.io(.Denied, "sync requires a trusted external provider directory")
+        }
+        if absent(source.root) { continue }
+        check_local_dir(dirs, source.root)?
+        let names = std.sys.Fs.list(source.root)?.map { item => item.name.clone() }
+        names.sort()
+        for entry in names {
+            let version = sync_name(source.provider, tool, entry)
+            if version.is_empty() || desired.contains(version) { continue }
+            let target = "${source.root}/$entry"
+            if !installed_dir(target) { continue }
+            desired.insert(version.clone(), SyncChange {
+                action: "link", version, provider: source.provider.clone(), target,
+            })
+        }
+    }
+    let plan: Vec<SyncChange> = []
+    if !absent(root) {
+        for slot in std.sys.Fs.list(root)? {
+            let version = slot.name
+            if !(slot.kind is .Symlink) || sync_name("", tool, version).is_empty() { continue }
+            let previous = std.sys.Fs.read_link("$root/$version")?
+            let .Some(provider) = sync_owner(providers, previous) else { continue }
+            if desired.contains(version) { continue }
+            plan.push(SyncChange { action: "unlink", version: version.clone(), provider, previous, target: "" })
+        }
+    }
+    for version in desired.keys_view() {
+        let item = desired.lookup(version) ?? continue
+        let slot = "$root/$version"
+        if !absent(slot) {
+            if !(std.sys.Fs.lstat(slot)?.kind is .Symlink) { continue }
+            let previous = std.sys.Fs.read_link(slot)?
+            if sync_owner(providers, previous).is_none() { continue }
+            sync_target(dirs, data, item.target)?
+            if previous == item.target { continue }
+            item.action = "replace"
+            item.previous = previous
+        } else { sync_target(dirs, data, item.target)? }
+        plan.push(item)
+    }
+    for change in plan {
+        if !clean_slot(dirs, tool, change.version) { fail std.sys.io(.Denied, "incomplete sync slot") }
+    }
+    let ordered: Vec<SyncChange> = []
+    plan.sort_by { a, b => std.text.cmp(a.version, b.version) }
+    for source in providers {
+        for change in plan {
+            if change.provider == source.provider { ordered.push(change.clone()) }
+        }
+    }
+    ordered
+}
+
+pub fn sync_versions(c: Catalog, tool: str, providers: Vec<SyncSource>, sources: Vec<str>, dry: bool) -> Vec<SyncChange>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, Publish } fails { std.sys.IoError } {
+    if providers.is_empty() { return [] }
+    let dirs = roots()
+    dirs.trusted = c.trusted_lock_roots.clone()
+    dirs.other_grants = c.other_grants.clone()
+    let data = store_data(dirs)?
+    let protected = sources.clone()
+    let available: Vec<SyncSource> = []
+    for source in providers {
+        // An unconfigured provider with no directory is a no-op. Never
+        // treat an untrusted, missing namespace as authority to retire links.
+        if absent(source.root) && !approved(dirs, source.root) { continue }
+        protected.push(source.root.clone())
+        available.push(source.clone())
+    }
+    if available.is_empty() { return [] }
+    identity_destinations(protected, false)?
+    if !core_slot(dirs.installs, tool) || !absent("${dirs.installs}/.mise") {
+        fail std.sys.io(.Denied, "incompatible installation layout or backend")
+    }
+    let plan = sync_plan(dirs, data, tool, available)?
+    if !dry && !plan.is_empty() {
+        identity_destinations(protected, true)?
+        for change in plan {
+            apply_sync(dirs, data, tool, change) ?? fail std.sys.io(.Denied, "busy, changed or unsafe sync destination")
+        }
+    }
+    plan
+}
+
+test "sync recognizes provider names without treating runtime aliases as source links" {
+    let providers: Vec<SyncSource> = [SyncSource { provider: "nvm", root: "/opt/nvm/versions/node" }]
+    assert sync_name("nvm", "node", "v22.4.1") == "22.4.1"
+    assert sync_name("Homebrew", "ruby", "ruby@3.4") == "3.4"
+    assert sync_name("Homebrew", "ruby", "ruby").is_empty()
+    assert sync_name("pyenv", "python", "../escape").is_empty()
+    assert sync_owner(providers, "/opt/nvm/versions/node/v22.4.1") == .Some("nvm")
+    assert sync_owner(providers, "/opt/nvm/versions/node-old/v22.4.1").is_none()
+    assert sync_owner(providers, "./22.4.1").is_none()
+}

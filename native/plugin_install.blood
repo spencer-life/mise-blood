@@ -1,0 +1,159 @@
+namespace mbl
+
+priv struct PluginChange {
+    name: str,
+    source: PluginSource,
+    previous: Option<PluginSlot>,
+    required: str = "",
+}
+
+priv fn plugin_identifier(value: str) -> (str, str) {
+    for prefix in ["asdf", "vfox"] {
+        if value.starts_with("$prefix:") { return (value[prefix.len() + 1..].clone(), prefix.clone()) }
+    }
+    (value.clone(), "")
+}
+
+priv fn declared_plugin_kind(p: Project, name: str) -> str {
+    let kind = ""
+    for layer in p.files {
+        let .Some(.Table(entries)) = layer.doc.get("plugins") else { continue }
+        for entry in entries {
+            let (label, requested) = plugin_identifier(entry.key)
+            if label == name { kind = requested }
+        }
+    }
+    kind
+}
+
+priv fn plugin_declarations(p: Project) -> Map<str, str> fails { Problem } {
+    let declarations: Map<str, str> = Map.new()
+    for layer in p.files {
+        let .Some(value) = layer.doc.get("plugins") else { continue }
+        let .Table(entries) = value else { fail invalid("expected a [plugins] table") }
+        let seen: Set<str> = Set.new()
+        for entry in entries {
+            let (name, _) = plugin_identifier(entry.key)
+            if !plugin_name(name) || !seen.insert(name.clone()) {
+                fail invalid("unsupported or duplicate plugin declaration")
+            }
+            let .Str(url) = entry.value else { fail invalid("expected a plugin source string") }
+            declarations.insert(name, url.clone())
+        }
+    }
+    declarations
+}
+
+priv fn plugin_url(source: str) -> str fails { Problem } {
+    let .Some(pair) = (try std.text.split_once(source, ":")).ok() else { fail invalid("invalid plugin backend") }
+    if pair.before != "vfox" && pair.before != "asdf" { fail invalid("unknown plugin backend") }
+    let url = "https://github.com/${pair.after}.git"
+    if !mbl.tools.github_repository(url) { fail invalid("unsupported plugin source") }
+    url
+}
+
+priv fn plugin_default(p: Project, declarations: Map<str, str>, name: str, required: str) -> PluginSource
+    needs { std.sys.Env } fails { Problem } {
+    if declarations.lookup(name) is .Some(source) { return plugin_source(source)? }
+    let backends = plugin_registry(p)?.lookup(name) ?? []
+    for backend in backends {
+        if required.is_empty() || backend.starts_with("$required:") { return plugin_source(plugin_url(backend)?)? }
+    }
+    fail invalid("no configured plugin source for $name. Supply an explicit repository URL")
+}
+
+priv fn change_plugin(data: str, change: PluginChange, quiet: bool, update: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let stage = plugin_stage(data)?
+    errdefer std.r#test.TempDir.close_quiet(move stage)
+    let sha = plugin_checkout(stage.path(), change.source)?
+    if update && change.previous is .Some(old) && old.record.revision == sha &&
+        old.record.reference == change.source.reference {
+        std.r#test.TempDir.close_quiet(move stage)
+        return
+    }
+    let name = change.name
+    let path = "${stage.path()}/checkout"
+    let identity = grant_identity(path) ?? fail invalid("invalid plugin checkout")
+    let kind = plugin_kind(path)?
+    if !change.required.is_empty() && kind != change.required { fail invalid("unexpected plugin type for $name") }
+    let record = PluginRecord { name: name.clone(), kind, identity, origin: change.source.origin.clone(),
+        reference: change.source.reference.clone(), revision: sha.clone() }
+    publish_plugin(data, stage.path(), record, change.previous)?
+    let _ = std.r#test.TempDir.keep(move stage)
+    if !quiet {
+        std.sys.Stdio.eprintln("miseblood: installed plugin $name at $sha. Review and trust the checkout before running its scripts: ${std.text.escape_term_hazards(path)}")
+    }
+}
+
+priv fn plugin_install(p: Project, cli: Cli, args: Vec<str>, update: bool) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc, std.sys.Clock, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let force = false
+    let all = false
+    let names: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        match arg {
+            "-f" | "--force" if !update => force = true
+            "-a" | "--all" if !update => all = true
+            "-j" | "--jobs" => { let _ = numeric(option_value(args, mut i)?)? }
+            "--verbose" | "-v" if !update => {}
+            _ if arg.is_empty() || arg.starts_with("-") => return plugin_usage()
+            _ => names.push(arg.clone())
+        }
+        i += 1
+    }
+    if (!update && names.is_empty() && !all) || (all && (force || !names.is_empty())) { return plugin_usage() }
+    let data = plugin_store(p, cli)?
+    let declarations = if update { Map.new() } else { plugin_declarations(p)? }
+    if update && names.is_empty() { names = user_plugins()? }
+    if all {
+        let catalog = tool_catalog(p)?
+        let disabled = mbl.tools.disabled_names(catalog.disabled)
+        for name in catalog.requests.keys_view() {
+            if declarations.contains(name) && !disabled.contains(name) { names.push(name.clone()) }
+        }
+    }
+    let explicit: Option<PluginSource> = .None
+    if !update && names.len() == 1 && names[0].contains("://") {
+        let source = plugin_source(names[0])?
+        names = [infer_plugin(if source.local.is_empty() { source.origin } else { source.local })?]
+        explicit = .Some(source)
+    } else if !update && names.len() == 2 && names[1].contains("://") {
+        explicit = .Some(plugin_source(names[1])?)
+        names = [names[0].clone()]
+    }
+    let changes: Vec<PluginChange> = []
+    let seen: Set<str> = Set.new()
+    for arg in names {
+        let fields: Vec<str> = if update { std.text.splitn(arg, "#", 2) } else { [arg.clone()] }
+        let (label, required) = plugin_identifier(fields[0])
+        let name = plugin_label(label)?
+        let declared = declared_plugin_kind(p, name)
+        if required.is_empty() { required = declared.clone() }
+        if !declared.is_empty() && declared != required { fail invalid("plugin type differs from its declaration") }
+        if !seen.insert(name.clone()) { fail invalid("duplicate plugin request") }
+        let previous = plugin_slot(data, name)?
+        if previous is .Some(prior) && (update || !force) {
+            if !required.is_empty() && required != prior.record.kind { fail invalid("installed plugin type differs") }
+            required = prior.record.kind.clone()
+        }
+        let source: PluginSource = if update {
+            let .Some(slot) = previous else { fail invalid("plugin $name is not installed") }
+            if slot.record.origin.is_empty() { continue }
+            let reference = fields.get(1) ?? slot.record.reference.clone()
+            if !git_plugin_ref(reference) { fail invalid("invalid plugin ref") }
+            plugin_source("${slot.record.origin}#$reference")?
+        } else {
+            if previous.is_some() && !force { continue }
+            explicit.clone() ?? plugin_default(p, declarations, name, required)?
+        }
+        check_plugin_source(p, cli, data, source)?
+        changes.push(PluginChange { name, source, previous, required })
+    }
+    for change in changes { change_plugin(data, change, cli.quiet || cli.silent, update)? }
+    0
+}

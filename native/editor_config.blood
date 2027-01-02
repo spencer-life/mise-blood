@@ -1,0 +1,233 @@
+namespace mbl.editor
+
+priv fn config_request(args: Vec<str>) -> Request fails { Issue } {
+    let verb = args.get_cloned(1) ?? ""
+    if verb == "get" {
+        if args.len() == 2 { return Request { mode: .Get } }
+        if args.len() != 3 { fail usage() }
+        return Request { mode: .Get, parts: path_parts(args[2])?, join: !args[2].contains("\"") && !args[2].contains("'") }
+    }
+    if verb != "set" && verb != "unset" { fail usage() }
+    let r = Request { mode: if verb == "set" { .ConfigSet } else { .ConfigUnset } }
+    let rest: Vec<str> = []
+    let kind = ""
+    let i: u64 = 2
+    while i < args.len() {
+        let arg = args[i]
+        if !arg.starts_with("-") { rest.push(arg.clone()) }
+        else if verb != "set" { fail usage() }
+        else if arg == "--append" && !r.append { r.append = true }
+        else if arg == "--remove" && !r.remove { r.remove = true }
+        else if (arg == "--type" || arg == "-t") && kind.is_empty() {
+            i += 1
+            kind = args.get_cloned(i) ?? fail usage()
+        } else if arg.starts_with("--type=") && kind.is_empty() { kind = arg[7..].clone() }
+        else if arg.starts_with("-t") && kind.is_empty() { kind = arg[2..].clone() }
+        else { fail usage() }
+        i += 1
+    }
+    if (r.append && r.remove) || rest.is_empty() || rest.len() > 2 { fail usage() }
+    let key = rest[0].clone()
+    let value = ""
+    if verb == "unset" {
+        if rest.len() != 1 { fail usage() }
+    } else if rest.len() == 1 {
+        let pair = std.text.split_once(key, "=") ?? fail usage()
+        key = pair.before
+        value = pair.after
+    } else { value = rest[1].clone() }
+    r.parts = path_parts(key)?
+    r.join = !key.contains("\"") && !key.contains("'")
+    if !config_key(r.parts) { fail usage() }
+    if r.parts[0] == "settings" {
+        let name = std.text.join(r.parts.slice(1, r.parts.len()), ".")
+        let raw: Option<str> = if r.mode == .ConfigSet { .Some(value.clone()) } else { .None }
+        r.setting = mbl.setting_change(name, raw) catch { mbl.Problem { message } => fail Issue { message } }
+        if r.mode == .ConfigSet && name == "env_file" && (kind.is_empty() || kind == "infer") { kind = "list" }
+    }
+    if r.mode == .ConfigSet && (r.setting.is_none() || (!kind.is_empty() && kind != "infer")) {
+        r.setting = .Some(config_value(value, kind)?)
+    }
+    r
+}
+
+priv fn config_key(parts: Vec<str>) -> bool {
+    if parts.len() < 2 { return false }
+    for part in parts {
+        if std.text.escape_term_hazards(part) != part || part.contains("\n") || part.contains("\r") { return false }
+    }
+    match parts[0] {
+        "settings" => parts.len() <= 3 && !parts[1].contains(".") && (parts.len() == 2 || !parts[2].contains("."))
+        "tools" => parts.len() == 2 && simple_name(parts[1], true)
+        "tool_alias" => alias_key(parts)
+        "vars" => parts.len() == 2 && parts[1] != "_" && parts[1] != "mise"
+        "env" if parts.len() == 2 => simple_name(parts[1], false)
+        "env" => parts.len() == 3 && parts[1] == "_" && (parts[2] == "path" || parts[2] == "file")
+        "tasks" if parts.len() >= 3 => {
+            let last = parts[parts.len() - 1]
+            match last {
+                "run" | "depends" | "depends_post" | "wait_for" | "sources" | "outputs" |
+                "alias" | "description" | "dir" | "hide" | "raw" | "quiet" | "silent" => true
+                _ => false
+            }
+        }
+        _ => false
+    }
+}
+
+priv fn config_value(raw: str, requested: str) -> toml.Value fails { Issue } {
+    let kind = if requested.is_empty() || requested == "infer" {
+        if raw == "true" || raw == "false" { "bool" } else { "string" }
+    } else { requested.clone() }
+    match kind {
+        "string" => .Str(raw.clone())
+        "integer" => .Int(std.num.parse_i64(raw) ?? fail Issue { message: "expected an integer" })
+        "bool" => match std.text.ascii_lower_str(raw.trim()) {
+            "true" | "yes" | "1" => .Bool(true)
+            "false" | "no" | "0" => .Bool(false)
+            _ => fail Issue { message: "expected a boolean" }
+        }
+        "list" | "set" => {
+            let values: Vec<toml.Value> = []
+            let seen: Set<str> = Set.new()
+            if kind == "set" && raw.trim() == "[]" { return .Array(values) }
+            for word in raw.split(",") {
+                let item = word.trim()
+                if kind == "list" || (!item.is_empty() && seen.insert(item.clone())) { values.push(.Str(item)) }
+            }
+            .Array(values)
+        }
+        "float" => fail Issue { message: "the selected configuration field cannot hold a float" }
+        _ => fail usage()
+    }
+}
+
+priv fn string_values(value: toml.Value) -> Vec<str> fails { Issue } {
+    if value is .Str(item) { return [item.clone()] }
+    let .Array(items) = value else { fail usage() }
+    let names: Vec<str> = []
+    for item in items {
+        let .Str(name) = item else { fail usage() }
+        names.push(name.clone())
+    }
+    names
+}
+
+// Collection operations never replace an option table with a string.
+priv fn update_collection(previous: Option<toml.Value>, change: toml.Value, remove: bool)
+    -> Option<toml.Value> fails { Issue } {
+    let entries = string_values(change)?
+    let values: Vec<toml.Value> = []
+    let seen: Set<str> = Set.new()
+    if previous is .Some(old) {
+        if remove && old is .Str(single) {
+            if entries.contains(single) { return .None }
+            return .Some(old.clone())
+        }
+        for name in string_values(old)? {
+            if remove && entries.contains(name) { continue }
+            let _ = seen.insert(name.clone())
+            values.push(.Str(name.clone()))
+        }
+    }
+    if remove && values.is_empty() { return .None }
+    if !remove {
+        for item in entries {
+            if previous.is_none() || seen.insert(item.clone()) { values.push(.Str(item.clone())) }
+        }
+    }
+    .Some(.Array(values))
+}
+
+priv fn valid_config_value(parts: Vec<str>, value: toml.Value) -> bool {
+    match parts[0] {
+        "tool_alias" => {
+            let .Str(text) = value else { return false }
+            if parts.len() == 4 { mbl.tools.alias_value(text) } else { mbl.tools.alias_backend(text) }
+        }
+        "settings" => mbl.valid_setting_type(std.text.join(parts.slice(1, parts.len()), "."), value)
+        "tools" => {
+            let names = string_values(value) ?? return false
+            !names.is_empty() && !(names.any { name => name.is_empty() || name.contains("\n") || name.contains("\r") })
+        }
+        "env" if parts.len() == 3 => (try string_values(value)).is_ok()
+        "env" | "vars" => value is .Str(_) || value is .Int(_) || value is .Bool(_)
+        "tasks" => match parts[parts.len() - 1] {
+            "dir" | "description" => value is .Str(_)
+            "hide" | "raw" | "quiet" | "silent" => value is .Bool(_)
+            _ => (try string_values(value)).is_ok()
+        }
+        _ => false
+    }
+}
+
+priv fn edited_config(text: str, input: Request) -> str fails { Issue } {
+    let doc = parse(text)?
+    if input.alias { return alias_edit(text, doc, input)? }
+    edit_entry(text, doc, input)?
+}
+
+priv fn edit_entry(text: str, doc: toml.Value, input: Request) -> str fails { Issue } {
+    let r = input.clone()
+    if r.parts[0] == "tasks" && r.parts.len() > 3 {
+        let name = std.text.join(r.parts.slice(1, r.parts.len() - 1), ".")
+        if !r.join || !(doc.get_table("tasks") is .Some(tasks) && tasks.get_table(name).is_some()) { fail usage() }
+        r.parts = ["tasks", name, r.parts[r.parts.len() - 1].clone()]
+    }
+    let previous = lookup(doc, r.parts, 0, false)
+    if previous.is_none() && r.mode == .ConfigUnset { fail Issue { message: "configuration key not found" } }
+    if previous.is_none() && r.remove { return text.clone() }
+    if previous is .Some(old) {
+        if !valid_config_value(r.parts, old) { fail usage() }
+        // A scalar request must not silently discard a multi-version selection.
+        if r.parts[0] == "tools" && old is .Array(_) &&
+            !r.append && !r.remove && !(r.setting is .Some(.Array(_))) { fail usage() }
+    }
+    if r.append || r.remove {
+        let value = r.setting.clone() ?? fail usage()
+        r.setting = update_collection(previous, value, r.remove)?
+        r.append = false
+    }
+    if r.setting is .Some(value) {
+        if !valid_config_value(r.parts, value) { fail Issue { message: "incorrect value type for this configuration key" } }
+        if previous is .Some(old) && scalar(old, true) == scalar(value, true) { return text.clone() }
+    }
+    if r.parts[0] == "settings" {
+        // Apply all settings collision checks, even for a pruning unset.
+        let edited = edited_setting(text, r)?
+        if r.mode != .ConfigUnset { return edited }
+    }
+    let op: toml.EditOp = if r.setting is .Some(value) {
+        .Set { path: dotted(r.parts), raw_value: scalar(value, true), as_string: false }
+    } else {
+        let depth = r.parts.len()
+        if r.mode == .ConfigUnset {
+            // Remove empty enclosing tables only when their last key is removed.
+            while depth > 1 {
+                let .Some(.Table(fields)) = lookup(doc, r.parts.slice(0, depth - 1), 0, false) else { break }
+                if fields.len() != 1 { break }
+                depth -= 1
+            }
+        }
+        .Del { path: dotted(r.parts.slice(0, depth)), if_exists: false }
+    }
+    toml.edit(text, [op]) ?? fail Issue { message: "cannot safely edit this configuration entry" }
+}
+
+test "config updates protect structured directives and need explicit trust for task text" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mbl-config-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("mise.toml")?
+        let text = "[env]\nSAFE = {value = 'keep', redact = true}\n"
+        std.sys.write_text(path, text)?
+        let args: Vec<str> = ["config", "set", "tasks.deploy.run", "echo hello"]
+        assert run(dir.path(), args, [])? != 0
+        assert run(dir.path(), ["config", "unset", "env.SAFE"], [dir.path().clone()])? != 0
+        assert std.sys.Fs.read_text(path)? == text
+        assert run(dir.path(), args, [dir.path().clone()])? == 0
+        let doc = toml.parse(std.sys.Fs.read_text(path)?)?
+        assert toml.Value.select(doc, ["tasks", "deploy", "run"]) is .Some(.Str("echo hello"))
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}

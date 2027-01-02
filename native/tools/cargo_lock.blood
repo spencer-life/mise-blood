@@ -1,0 +1,146 @@
+namespace mbl.tools
+
+// Cargo lockfiles describe crates.io releases by package name, version and
+// checksum. The top-level application has no source entry in its own lock.
+priv struct Crate {
+    name: str,
+    version: str,
+    sha: str,
+}
+
+priv fn crate_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 || !std.text.is_ascii_alnum(name.byte(0)) { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' { return false }
+    }
+    true
+}
+
+priv fn crate_url(name: str, version: str) -> str {
+    "https://static.crates.io/crates/$name/$name-$version.crate"
+}
+
+priv fn crate_index(name: str) -> str {
+    let lower = std.text.ascii_lower_str(name)
+    let folder = match lower.len() {
+        1 => "1",
+        2 => "2",
+        3 => "3/${lower[0..1]}",
+        _ => "${lower[0..2]}/${lower[2..4]}",
+    }
+    "https://index.crates.io/$folder/$lower"
+}
+
+priv fn registry_checksum(text: str, name: str, version: str) -> Option<str> fails { std.json.Bad } {
+    let sha: Option<str> = .None
+    for line in text.lines() {
+        if line.is_empty() { continue }
+        let record = std.json.Cursor.new(line)
+        if record.field("vers")?.as_str()? != version { continue }
+        if sha.is_some() || record.field("name")?.as_str()? != name ||
+            record.field("yanked")?.as_bool()? { return .None }
+        let hex = record.field("cksum")?.as_str()?
+        if !valid_sha256(hex) { return .None }
+        sha = .Some(std.text.ascii_lower_str(hex))
+    }
+    sha
+}
+
+pub fn prepare_crate(v: Version, bin: str, local: str) -> Pending
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let name = std.text.strip_prefix(v.backend, "cargo:") ?? ""
+    let pin = v.release ?? fail std.sys.io(.Invalid, "Cargo install needs a locked version")
+    if !pin.reason.is_empty() { fail std.sys.io(.Invalid, pin.reason) }
+    if !crate_name(name) || v.name != v.backend || !stable_triple(v.version) || v.linked || v.graph_pin {
+        fail std.sys.io(.Invalid, "expected a locked cargo:NAME package at a stable version")
+    }
+    let url = crate_url(name, v.version)
+    let checksum = pin.sha256.clone()
+    if pin.cargo_registry {
+        if !local.is_empty() {
+            fail std.sys.io(.Invalid, "a local crate needs a locked crates.io URL and SHA-256")
+        }
+        let text = fetch_https(crate_index(name), "/", "", 8388608)?
+        checksum = (registry_checksum(text, name, v.version) ?? .None) ??
+            fail std.sys.io(.Invalid, "no unique, non-yanked crates.io release for $name@${v.version}")
+    } else if pin.url != url || !valid_sha256(checksum) {
+        fail std.sys.io(.Invalid, "Cargo source must match the locked crates.io URL and SHA-256")
+    }
+    let file = "$name-${v.version}.crate"
+    let asset = Asset { url, checksum, file, layout: Layout { programs: [] } }
+    Pending { version: v.clone(), asset, cargo_bin: bin.clone() }
+}
+
+priv fn cargo_lock(doc: toml.Value, app: Crate) -> Option<Vec<Crate>> {
+    let format = doc.get_int("version") ?? return .None
+    if (format != 3 && format != 4) || !only_fields(doc, ["version", "package"]) { return .None }
+    let .Array(packages) = doc.get("package") ?? return .None else { return .None }
+    if packages.is_empty() || packages.len() > 257 { return .None }
+    let deps: Vec<Crate> = []
+    let seen: Set<str> = Set.new()
+    let found = false
+    for pkg in packages {
+        if !only_fields(pkg, ["name", "version", "source", "checksum", "dependencies"]) { return .None }
+        let name = pkg.get_str("name") ?? return .None
+        let version = pkg.get_str("version") ?? return .None
+        if !crate_name(name) || !asset_label(version) || (try semver.Version.parse(version)).is_err() ||
+            !seen.insert("$name-$version") { return .None }
+        if pkg.get("source").is_none() {
+            if name != app.name || version != app.version || pkg.get("checksum").is_some() { return .None }
+            found = true
+            continue
+        }
+        let hash = pkg.get_str("checksum") ?? return .None
+        if !valid_sha256(hash) ||
+            pkg.get_str("source") != .Some("registry+https://github.com/rust-lang/crates.io-index") { return .None }
+        deps.push(Crate { name, version, sha: std.text.ascii_lower_str(hash) })
+    }
+    if !found { return .None }
+    .Some(deps)
+}
+
+priv fn cargo_manifest(path: str, crate: Crate) -> toml.Value needs { std.sys.Fs } fails { std.sys.IoError } {
+    let doc = read_toml("$path/Cargo.toml")?
+    let pkg = doc.get_table("package") ?? fail std.sys.io(.Invalid, "missing crate manifest")
+    if pkg.get_str("name") != .Some(crate.name.clone()) || pkg.get_str("version") != .Some(crate.version.clone()) ||
+        pkg.get("workspace").is_some() || doc.get("patch").is_some() || doc.get("replace").is_some() ||
+        !absent("$path/.cargo") {
+        fail std.sys.io(.Invalid, "crate manifest identity or configuration mismatch")
+    }
+    doc
+}
+
+priv fn cargo_programs(doc: toml.Value, name: str) -> Option<Vec<str>> {
+    let programs: Vec<str> = []
+    if doc.get("bin") is .Some(value) {
+        let .Array(entries) = value else { return .None }
+        for entry in entries {
+            let binary = entry.get_str("name") ?? return .None
+            if entry.get("required-features").is_some() || programs.contains(binary) { return .None }
+            programs.push(binary)
+        }
+    } else { programs.push(name.clone()) }
+    if programs.is_empty() || programs.len() > 64 { return .None }
+    for program in programs {
+        if !asset_label(program) || program == "mise" || program == "miseblood" || program == "mise-blood" { return .None }
+    }
+    .Some(programs)
+}
+
+test "Cargo sparse registry paths and exact non-yanked identities" {
+    assert crate_index("A") == "https://index.crates.io/1/a"
+    assert crate_index("ab") == "https://index.crates.io/2/ab"
+    assert crate_index("syn") == "https://index.crates.io/3/s/syn"
+    assert crate_index("Moon-Beam") == "https://index.crates.io/mo/on/moon-beam"
+    assert !crate_name("demo/other") && !crate_name("..") && !crate_name("-flag")
+    let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let row = "{\"name\":\"beam\",\"vers\":\"1.2.3\",\"cksum\":\"$sha\",\"yanked\":false}"
+    let old = row.replace("1.2.3", "1.2.2")
+    assert registry_checksum("$old\n$row\n", "beam", "1.2.3")? == .Some(sha.clone())
+    assert registry_checksum("$row\n$row\n", "beam", "1.2.3")?.is_none()
+    assert registry_checksum(row, "beam", "1.2.4")?.is_none()
+    assert registry_checksum(row, "Beam", "1.2.3")?.is_none()
+    assert registry_checksum(row.replace("false", "true"), "beam", "1.2.3")?.is_none()
+    assert registry_checksum(row.replace(sha, "not-a-digest"), "beam", "1.2.3")?.is_none()
+}

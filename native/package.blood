@@ -10,6 +10,9 @@ Package {
         Dep { name: "config", source: .Blood, caps: [.Env, .Fs] },
         Dep { name: "graph", source: .Blood },
         Dep { name: "tar", source: .Blood },
-        Dep { name: "zip", source: .Blood }
+        Dep { name: "zip", source: .Blood },
+        Dep { name: "yaml", source: .Blood },
+        Dep { name: "ansi", source: .Blood },
+        Dep { name: "lua", source: .Blood }
     ]
 }

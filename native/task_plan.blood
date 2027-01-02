@@ -19,11 +19,50 @@ priv struct PlannedTask {
     argument_count: u64,
     depends_on: Vec<u64>,
     configured_skip: bool,
+    @std.Json(omit_empty)
+    phase: Option<str> = .None,
     checks: Vec<str> = [],
+    @std.Json(omit_empty)
+    steps: Vec<PlannedStep> = [],
+}
+
+// Only structural information belongs in the plan. Never project run entry
+// arguments, environment overrides, rendered scripts or paths into JSON.
+@derive(std.Json)
+priv struct PlannedStep {
+    kind: str,
+    @std.Json(omit_empty)
+    tasks: Vec<u64> = [],
+    @std.Json(omit_empty)
+    commands: Option<u64> = .None,
+}
+
+priv fn describe_steps(t: Task, job: mbl.runner.Job, ids: Vec<u64>) -> Vec<PlannedStep> fails { Problem } {
+    let steps: Vec<PlannedStep> = []
+    if job.skip || t.entries.is_empty() { return steps }
+    let stage: u64 = 0
+    for i in 0..t.run.len() {
+        if t.entries.get_view(i) is .Some(entry) {
+            if stage >= job.stages.len() { fail invalid("missing task stage") }
+            let members = job.stages[stage].members
+            if entry.get("parallel").is_some() {
+                steps.push(PlannedStep { kind: "parallel", commands: .Some(members.len()) })
+            } else {
+                let kind = if entry.get("task").is_some() { "task" } else { "tasks" }
+                let step = PlannedStep { kind }
+                for position in members { step.tasks.push(ids[position]) }
+                steps.push(step)
+            }
+            stage += 1
+        } else { steps.push(PlannedStep { kind: "script" }) }
+    }
+    steps
 }
 
 priv fn describe_plan(b: Book, ready: PreparedTasks, force: bool) -> PlanReport fails { Problem } {
     let report = PlanReport { roots: ready.plan.roots.clone(), order: ready.plan.order.clone() }
+    let ids: Vec<u64> = Vec.filled(ready.jobs.len(), 0)
+    for i in 0..ready.positions.len() { ids[ready.positions[i]] = i }
     for id in 0..ready.plan.calls.len() {
         let call = ready.plan.calls[id]
         let .Some(task) = b.tasks.get_view(call.name) else { fail invalid("missing task") }
@@ -32,10 +71,13 @@ priv fn describe_plan(b: Book, ready: PreparedTasks, force: bool) -> PlanReport 
         let row = PlannedTask {
             id, name: call.name.clone(), kind, argument_count: call.args.len(),
             depends_on: call.deps.clone(), configured_skip: job.skip,
+            phase: if call.post { .Some("post") } else { .None },
+            steps: describe_steps(task, job, ids)?,
         }
         // At runtime, changed dependencies can bypass a freshness check,
         // and fresh outputs can bypass skip_if. Neither probe belongs here.
-        if !force && !job.commands.is_empty() && !job.sources.is_empty() && !job.outputs.is_empty() {
+        if !force && (!job.commands.is_empty() || !job.stages.is_empty()) && !job.sources.is_empty() &&
+            (!job.outputs.is_empty() || job.freshness.is_some()) {
             row.checks.push("freshness")
         }
         if job.condition { row.checks.push("skip_if") }
@@ -50,7 +92,7 @@ priv fn inspect_plan(mut cli: Cli) -> PlanReport
     check_policy(p)?
     task_settings(mut cli, p)?
     let b = task_book(p, cli)?
-    let requested = task_requests(cli, cli.rest)?
+    let requested = task_requests(b, cli, cli.rest)?
     let ready = prepare_tasks(p, cli, b, requested)?
     describe_plan(b, ready, cli.force)?
 }

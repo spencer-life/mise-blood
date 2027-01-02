@@ -1,5 +1,6 @@
 """Offline comparisons and filesystem safeguards for local configuration edits."""
 
+import json
 import os
 import shutil
 import stat
@@ -466,6 +467,201 @@ class EditorCompatibility(unittest.TestCase):
         self.invoke(self.blood, "set", "A=new", "B=removed", status=2)
         self.invoke(self.blood, "unset", "A", "B", status=2)
         self.assertEqual(self.config.read_text(), structured)
+
+    def test_stdin_input_preserves_multiline_literals_and_strips_one_newline(self):
+        for text in ("", "x\n", "x\r\n", "a\nb\n\n", "a\n[env]\nOTHER='v'\n"):
+            expected = []
+            for binary in (self.rust, self.blood):
+                self.config.write_text(SOURCE)
+                self.invoke(binary, "set", "--stdin", "MESSAGE", stdin=text)
+                expected.append(tomllib.loads(self.config.read_text()))
+            self.assertEqual(*expected)
+        before = self.config.read_bytes()
+        for args in (
+            ("--stdin", "A", "B"),
+            ("--stdin", "A=bad"),
+            ("--prompt", "A"),
+            ("--age-encrypt", "A=bad"),
+        ):
+            self.invoke(self.blood, "set", *args, stdin="private", status=1)
+            self.assertEqual(self.config.read_bytes(), before)
+
+    def test_explicit_local_files_profiles_and_removals(self):
+        self.config.write_text(SOURCE)
+        profile = self.project / "mise.dev.toml"
+        for binary in (self.rust, self.blood):
+            profile.write_text('[env]\nX="original"\n')
+            self.invoke(binary, "set", "-E", "dev", "Y=profile")
+            self.assertEqual(
+                self.invoke(binary, "set", "--env=dev", "Y").stdout, "profile\n"
+            )
+            self.assertEqual(
+                self.invoke(binary, "set", "--file", profile.name, "X").stdout,
+                "original\n",
+            )
+            self.invoke(
+                binary, "set", "--file", profile.name, "--remove", "X", "ADDED=one"
+            )
+            self.invoke(binary, "unset", "-f", profile.name, "Y")
+            self.assertEqual(
+                tomllib.loads(profile.read_text())["env"], {"ADDED": "one"}
+            )
+            self.assertEqual(self.config.read_text(), SOURCE)
+        self.compare("set", "--file", profile.name)
+        self.compare("set", "--complete")
+
+    def test_explicit_environment_paths_cannot_override_file_checks(self):
+        self.config.write_text(SOURCE)
+        outside = self.root / "outside.toml"
+        outside.write_text(SOURCE)
+        linked = self.project / "redirect.toml"
+        linked.symlink_to(outside)
+        self.env["MISE_TRUSTED_CONFIG_PATHS"] = str(self.root)
+        for verb, argument in (("set", "A=wrong"), ("unset", "A")):
+            self.invoke(self.blood, verb, "--file", str(outside), argument, status=2)
+            self.invoke(
+                self.blood, verb, "--file", "../outside.toml", argument, status=2
+            )
+            self.invoke(self.blood, verb, "--file", linked.name, argument, status=1)
+        self.invoke(self.blood, "set", "-E", "../outside", "A=wrong", status=1)
+        self.assertEqual(self.config.read_text(), SOURCE)
+        self.assertEqual(outside.read_text(), SOURCE)
+        self.assertTrue(linked.is_symlink())
+
+    def test_scoped_config_reads_and_tiers(self):
+        self.config.write_text(SOURCE)
+        local = self.project / "mise.local.toml"
+        local.write_text('[env]\nA="local"\n')
+        user = Path(self.env["MISE_CONFIG_DIR"])
+        (user / "config.toml").write_text('[env]\nA="user"\n')
+        (user / "config.override.toml").write_text('[env]\nA="override"\n')
+        self.env["MISE_TRUSTED_CONFIG_PATHS"] += f":{user}"
+        for args in (
+            ("cfg", "ls"),
+            ("config", "ls", "--no-truncate"),
+            ("config", "-J"),
+            ("config", "get", "env.A"),
+            ("config", "get", "-f", "mise.toml", "env.A"),
+            ("config", "get", "--path=.", "env.A"),
+            ("config", "get", "--global", "env.A"),
+            ("config", "get", "--override", "env.A"),
+        ):
+            with self.subTest(args=args):
+                expected = self.invoke(self.rust, *args)
+                actual = self.invoke(self.blood, *args)
+                self.assertEqual(expected.stdout, actual.stdout)
+        self.invoke(self.blood, "config", "set", "-f", local.name, "env.A=new")
+        self.assertEqual(self.config.read_text(), SOURCE)
+        self.assertEqual(tomllib.loads(local.read_text())["env"]["A"], "new")
+
+    def test_config_typed_and_collection_edits(self):
+        actions = (
+            ("set", "env.BUILD_NUMBER", "7", "-t", "integer"),
+            ("set", "env.FLAG", "yes", "--type=bool"),
+            ("set", "--type", "string", "env.TEXT", "true"),
+            ("set", "vars.tag", "release"),
+            ("set", "--append", "tools.node", "22"),
+            ("set", "--append", "tools.node", "22"),
+            ("set", "--remove", "tools.node", "20"),
+            ("set", "settings.jobs", "3"),
+            ("set", "settings.task.history=false"),
+            ("set", "--append", "settings.disable_hints", "x"),
+            ("set", "tasks.build.sh.description", "safe"),
+            ("set", 'tasks."build.sh".run', "echo a,echo b", "--type=list"),
+            ("set", "tasks.build.sh.depends", "prepare,upload,prepare", "--type=set"),
+            ("set", "--remove", "tasks.build.sh.depends", "upload"),
+            ("set", "env._.path", "one,two", "--type=list"),
+            ("set", "--append", "env._.path", "other"),
+            ("unset", "env.FLAG"),
+            ("unset", "tasks.build.sh.description"),
+            ("unset", "settings.task.history"),
+            ("unset", "vars.tag"),
+        )
+        expected = []
+        for binary in (self.rust, self.blood):
+            self.config.write_text(SOURCE)
+            for i, args in enumerate(actions):
+                with self.subTest(args=args, binary=binary):
+                    self.invoke(binary, "config", *args)
+                    parsed = tomllib.loads(self.config.read_text())
+                    if binary == self.rust:
+                        expected.append(parsed)
+                    else:
+                        self.assertEqual(parsed, expected[i])
+                        self.assertIn('A = "old" # keep', self.config.read_text())
+
+    def test_config_invalid_input_never_removes_guards_or_runs_commands(self):
+        guarded = SOURCE + '[env.SECRET]\nvalue="private"\nredact=true\n'
+        self.config.write_text(guarded)
+        for args, status in (
+            (("set", "env.SECRET=changed"), 2),
+            (("unset", "env.SECRET"), 2),
+            (("set", "settings.sandbox.deny_net=false"), 1),
+            (("set", "settings.jobs", "2\\n[env]\\nBAD=1"), 1),
+            (("set", "--type", "float", "env.COUNT", "2.0"), 1),
+            (("set", "--type", "integer", "env.COUNT", "private"), 1),
+            (("set", "--append", "--remove", "tools.node", "22"), 2),
+            (("set", "--system", "env.A=changed"), 1),
+        ):
+            with self.subTest(args=args):
+                proc = self.invoke(self.blood, "config", *args, status=status)
+                self.assertNotIn("private", proc.stderr)
+                self.assertEqual(self.config.read_text(), guarded)
+        self.invoke(self.blood, "config", "set", "tasks.sample.run", "touch marker")
+        self.assertFalse((self.project / "marker").exists())
+
+    def test_config_explain_preserves_file_order_shape_and_typo_hints(self):
+        source = """env=[{FIRST="hidden"},{SECOND={value="never-print",redat=true}}]
+[tasks.hello]
+run="touch marker"
+[tools]
+node=["22","23"]
+python={version="3.13",venv=".venv"}
+[tasks."hello.sh"]
+run="echo test"
+descripton="typo"
+[hooks]
+enter={script="touch marker"}
+cd={script="touch marker",shell="bash"}
+[settings]
+experimantal=true
+"""
+        options = ("config", "explain", "--file", "mise.toml")
+        text = self.compare(*options, source=source)
+        self.assertNotIn("never-print", text)
+        self.assertFalse((self.project / "marker").exists())
+        rows = json.loads(self.compare(*options, "--json", source=source))
+        indexed = {row["key"]: row for row in rows}
+        lines = [row["line"] for row in rows]
+        self.assertEqual(lines, sorted(lines))
+        self.assertEqual(indexed["env.1.SECOND.redat"]["suggestion"], "redact")
+        self.assertFalse(indexed["settings.experimantal"]["known"])
+        self.assertTrue(indexed["hooks.enter.script"]["deprecated"])
+        self.assertFalse(indexed["hooks.cd.script"]["deprecated"])
+        for key in (
+            "tasks.hello",
+            'tasks."hello.sh"',
+            "tasks.hello.sh",
+            r'tasks."hello\u002esh"',
+        ):
+            with self.subTest(key=key):
+                self.compare(*options, key, "--json", source=source)
+        self.invoke(self.blood, *options, "missing", status=1)
+
+    def test_config_explain_reads_invalid_settings_safely_by_explicit_name(self):
+        source = r"""[settings.status]
+missing_tools="sometimes"
+[tasks."a\u009b2J"]
+run="true"
+"""
+        for extra in ((), ("--json",)):
+            out = self.compare(
+                "config", "explain", "--file", "mise.toml", *extra, source=source
+            )
+            self.assertNotIn("\u009b", out)
+            self.assertIn(r"\u009B", out)
+        self.env.pop("MISE_TRUSTED_CONFIG_PATHS")
+        self.invoke(self.blood, "config", "explain", "--file", "mise.toml", status=1)
 
 
 if __name__ == "__main__":

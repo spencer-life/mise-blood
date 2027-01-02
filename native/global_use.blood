@@ -42,7 +42,7 @@ priv fn select_over_defaults(p: Project, cli: Cli) -> u8
     for layer in p.files {
         if layer.global && mbl.editor.plain_defaults(layer.doc, layer.source) { continue }
         if layer.global || layer.source != target {
-            fail invalid("local tool selection supports only a trusted, tools-only global config.toml alongside mise.toml")
+            fail invalid("local tool selection supports only a trusted global config.toml containing only tools or shell aliases alongside mise.toml")
         }
     }
     if cli.verb == "use" { check_tree_policy(p)? }

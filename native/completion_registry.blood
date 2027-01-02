@@ -1,0 +1,22 @@
+namespace mbl.registry
+
+pub fn backend_names() -> str { TYPES.clone() }
+
+// Work entirely from the compiled registry snapshot. Only decode a full
+// row when completing an explicit backend identifier.
+pub fn completion_names(prefix: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let qualified = prefix.contains(":")
+    for row in ROWS.lines() {
+        if qualified {
+            let tool = decode(row)
+            for name in tool.backends {
+                if name.starts_with(prefix) { out.push(name.clone()) }
+            }
+        } else if row.starts_with(prefix) {
+            let end = row.find("|") ?? continue
+            out.push(row[0..end].clone())
+        }
+    }
+    out
+}

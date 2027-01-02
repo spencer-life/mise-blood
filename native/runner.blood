@@ -1,5 +1,12 @@
 namespace mbl.runner
 
+/// A parent releases its slot and waits for all these jobs immediately
+/// before the given command. Position commands.len() means after the last one.
+pub struct Stage {
+    pub before: u64,
+    pub members: Vec<u64> = [],
+}
+
 /// Commands already hold their working directory, argument vector and environment.
 /// Dependency indices point to earlier jobs in the caller's topological order.
 pub struct Job {
@@ -7,6 +14,11 @@ pub struct Job {
     /// The stable task identity can differ from the displayed label.
     pub history_key: str = "",
     pub deps: Vec<u64> = [],
+    /// Parent completion barriers and ordinary task dependencies are both
+    /// in deps, but have different behavior during failure cleanup.
+    pub triggers: Vec<u64> = [],
+    pub required: Vec<u64> = [],
+    pub stages: Vec<Stage> = [],
     pub commands: Vec<std.sys.Command> = [],
     pub scripts: Map<u64, Script> = Map.new(),
     pub cwd: str = ".",
@@ -14,11 +26,20 @@ pub struct Job {
     pub outputs: Vec<str> = [],
     pub quiet: bool = false,
     pub silent: bool = false,
+    pub retry: u64 = 0,
+    pub style: OutputStyle = .Interleave,
+    pub timing: bool = false,
+    pub rank: u64 = 0,
+    pub log_key: str = "",
+    pub mute_stdout: bool = false,
+    pub mute_stderr: bool = false,
     /// Step zero is a silent skip_if check. Only an ordinary exit can decide it.
     pub condition: bool = false,
     pub skip: bool = false,
     /// A skipped dependency-only group has no runnable action to record.
     pub group: bool = false,
+    pub artifact: Option<mbl.ArtifactConfig> = .None,
+    pub freshness: Option<mbl.Freshness> = .None,
     /// Absolute paths of defining configuration and file tasks, for freshness.
     pub definitions: Vec<str> = [],
     /// Human-readable labels, separate from the potentially sensitive argv.
@@ -32,6 +53,7 @@ pub struct Options {
     pub silent: bool = false,
     pub dry_run: bool = false,
     pub timings: bool = false,
+    pub total_timing: bool = false,
     pub force: bool = false,
     pub continue_on_error: bool = false,
     pub equal_mtime_is_fresh: bool = false,
@@ -43,6 +65,14 @@ priv struct Schedule {
     priv dependents: Vec<Vec<u64>>,
     priv ready: std.BinaryHeap<std.Reverse<u64>>,
     priv step: Vec<u64>,
+    priv owner: Vec<Option<u64>>,
+    priv stage: Vec<u64>,
+    priv waiting: Vec<u64>,
+    priv started: Vec<bool>,
+    priv succeeded: Vec<bool>,
+    priv complete: Vec<bool>,
+    priv cleanup: Vec<bool>,
+    priv failed_child: Vec<bool>,
     priv changed: Vec<bool>,
 }
 
@@ -54,20 +84,52 @@ priv fn schedule(jobs: Vec<Job>) -> Option<Schedule> {
         dependents: Vec.filled(n, []),
         ready: std.BinaryHeap.new(),
         step: Vec.filled(n, 0),
+        owner: Vec.filled(n, .None),
+        stage: Vec.filled(n, 0),
+        waiting: Vec.filled(n, 0),
+        started: Vec.filled(n, false),
+        succeeded: Vec.filled(n, false),
+        complete: if (jobs.any { job => job.style is .KeepOrder }) { Vec.filled(n, false) } else { [] },
+        cleanup: Vec.filled(n, false),
+        failed_child: Vec.filled(n, false),
         changed: Vec.filled(n, false),
     }
+    // A stage is an independent subgraph. It may only depend on its own
+    // earlier members, and each member must have exactly one parent.
+    let gate: Vec<u64> = Vec.filled(n, n)
     for i in 0..n {
+        let prior: u64 = if jobs[i].condition { 1 } else { 0 }
+        for stage in jobs[i].stages {
+            if stage.before < prior || stage.before > jobs[i].commands.len() { return .None }
+            prior = stage.before
+            for child in stage.members {
+                if child <= i || child >= n || gate[child] != n { return .None }
+                gate[child] = stage.members[0]
+                plan.owner[child] = .Some(i)
+            }
+        }
         for d in jobs[i].deps {
-            if d >= i { return .None }
+            if d >= i || gate[i] != gate[d] { return .None }
             plan.dependents[d].push(i)
         }
+        for d in jobs[i].triggers { if !jobs[i].deps.contains(d) { return .None } }
+        for d in jobs[i].required { if !jobs[i].deps.contains(d) { return .None } }
+        plan.cleanup[i] = !jobs[i].triggers.is_empty()
+        if plan.owner[i] is .Some(parent) && plan.cleanup[parent] { plan.cleanup[i] = true }
         plan.pending[i] = jobs[i].deps.len()
-        if plan.pending[i] == 0 { plan.ready.push(std.Reverse.new(i)) }
+        if plan.pending[i] == 0 && plan.owner[i].is_none() { plan.ready.push(std.Reverse.new(i)) }
     }
     .Some(plan)
 }
 
-priv fn finish(mut plan: Schedule, id: u64, ran: bool) {
+priv fn finish(mut plan: Schedule, id: u64, ran: bool, success: bool = true) {
+    plan.succeeded[id] = success
+    if !plan.complete.is_empty() { plan.complete[id] = true }
+    if plan.owner[id] is .Some(parent) {
+        if !success { plan.failed_child[parent] = true }
+        plan.waiting[parent] -= 1
+        if plan.waiting[parent] == 0 { plan.ready.push(std.Reverse.new(parent)) }
+    }
     for d in plan.dependents[id] {
         if ran || plan.changed[id] { plan.changed[d] = true }
         plan.pending[d] -= 1
@@ -80,6 +142,8 @@ priv struct Active {
     priv child: std.sys.IoChild,
     priv script_dir: str,
     priv deadline: u64,
+    priv capture: bool,
+    priv silent: bool,
 }
 
 @derive(Copy)
@@ -106,7 +170,7 @@ priv fn restore(mask: std.sys.SigSet) needs { std.sys.ProcSys } {
 // cancellation signal without periodic wakeups. Hold SIGCHLD only during the
 // wait so the next child inherits the original mask. Check for exits after
 // blocking SIGCHLD to close the launch-to-wait race.
-priv fn completed(active: Vec<Active>, fd: i32) -> Result<Completion, u8> needs {
+priv fn completed(mut active: Vec<Active>, fd: i32, mut logs: Vec<Transcript>) -> Result<Completion, u8> needs {
     std.sys.ProcSys, std.os.EpollSys, std.sys.Stdio, std.os.Libc, std.sys.Clock,
 } {
     let blocked = child_mask()
@@ -122,18 +186,30 @@ priv fn completed(active: Vec<Active>, fd: i32) -> Result<Completion, u8> needs 
     }
     let limit = active[next].deadline
     loop {
+        let recording = false
+        let pending_output = false
         for i in 0..active.len_linear() {
             let ready = std.sys.peek_child_exit(active[i].child.pid().to_i32()) catch {
                 e => { return .Err(failure("waitid", e)) }
+            }
+            if active[i].capture {
+                recording = true
+                let id = active[i].id
+                let more = pump(mut active[i], mut logs[id]) catch {
+                    e => { return .Err(failure("task output", e)) }
+                }
+                if more { pending_output = true; continue }
             }
             if ready is .Some(outcome) {
                 return .Ok(Completion { index: i, status: exit_code(outcome), exited: outcome is .Code(_) })
             }
         }
-        if limit != std.u64.MAX {
+        if limit != std.u64.MAX || recording {
             let now = std.sys.Clock.now()
             if now >= limit { return .Ok(Completion { index: next, status: 1, expired: true }) }
-            let ms = std.sys.poll_timeout_ms(.Some(limit - now))
+            let remaining = if pending_output { 0 } else if recording { std.num.min(limit - now, 2_000_000) }
+                else { limit - now }
+            let ms = std.sys.poll_timeout_ms(.Some(remaining))
             let rc = std.os.term_poll(fd, std.os.POLLIN, ms)
             if rc == 0 || rc == -std.os.EINTR { continue }
             if rc < 0 { return .Err(failure("poll", std.sys.io_of(-rc, "signalfd"))) }
@@ -153,10 +229,11 @@ priv fn launch(
 ) -> Active needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let checking = job.condition && step == 0
     let silent = checking || job.silent || opts.silent
+    let capture = !checking && reads_output(job)
     let spawn = std.sys.SpawnOptions {
         stdin: if checking { .Null } else { stdin },
-        stdout: if silent { .Null } else { .Inherit },
-        stderr: if silent { .Null } else { .Inherit },
+        stdout: if capture { .Capture } else if silent || job.mute_stdout { .Null } else { .Inherit },
+        stderr: if capture { .Capture } else if silent || job.mute_stderr { .Null } else { .Inherit },
         own_group: true,
         reset_sigpipe: true,
     }
@@ -165,10 +242,10 @@ priv fn launch(
         let script_dir = write_script(script, mut cmd)?
         errdefer remove_script(script_dir)
         let child = std.sys.spawn_io(cmd, spawn)?
-        return Active { id, child, deadline, script_dir }
+        return Active { id, child, deadline, capture, silent, script_dir }
     }
     let child = std.sys.spawn_io(job.commands[step], spawn)?
-    Active { id, child, deadline, script_dir: "" }
+    Active { id, child, deadline, capture, silent, script_dir: "" }
 }
 
 priv fn failure(name: str, e: std.sys.IoError) -> u8 needs { std.sys.Stdio } {
@@ -206,9 +283,18 @@ priv fn execute(
     jobs: Vec<Job>, opts: Options, mut plan: Schedule, mut active: Vec<Active>,
     watch: std.sys.SignalWatcher, fd: i32, mut records: Vec<Observation>,
 ) -> u8 needs {
-    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals,
+    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals, std.sys.Env,
     std.os.EpollSys, std.os.Libc, std.sys.Clock,
 } {
+    let caching = jobs.any { job => job.artifact.is_some() }
+    let tracking = jobs.any { job => job.freshness.is_some() }
+    let sampled: Vec<mbl.FreshnessRun> = if tracking { Vec.filled(jobs.len(), mbl.FreshnessRun {}) } else { [] }
+    let capture = caching || jobs.any { job => !job.log_key.is_empty() || reads_output(job) }
+    let logs: Vec<Transcript> = if capture { Vec.filled(jobs.len(), Transcript {}) } else { [] }
+    let ordered = output_queue(jobs)
+    defer advance_output(mut ordered, mut logs, jobs, plan, true)
+    let artifacts: Vec<mbl.ArtifactRun> = if caching { Vec.filled(jobs.len(), mbl.ArtifactRun {}) } else { [] }
+    let retried: Vec<u64> = Vec.filled(jobs.len(), 0)
     let code: u8 = 0
     // This deadline spans the entire graph, including checks and children
     // still running when another command finishes. Keep-going cannot reset it.
@@ -217,11 +303,13 @@ priv fn execute(
     }
     // Track each task from its first launched step to its final successful
     // step, independently of other concurrent tasks and prerequisite time.
-    let starts: Vec<u64> = if opts.timings { Vec.filled(jobs.len(), 0) } else { [] }
+    let timing = opts.timings || jobs.any { job => job.timing }
+    let starts: Vec<u64> = if timing { Vec.filled(jobs.len(), 0) } else { [] }
     // A child in its own process group cannot read its parent's controlling
     // terminal. Inherit files and pipes, including redirected interactive input.
     let stdin: std.sys.StdinMode = if std.sys.Stdio.is_tty(0) { .Null } else { .Inherit }
     loop {
+        advance_output(mut ordered, mut logs, jobs, plan, false)
         while active.len_linear() < opts.jobs {
             let .Some(slot) = plan.ready.pop() else { break }
             let interrupted = std.sys.Signals.try_recv(watch) catch { e => { return failure("signals", e) } }
@@ -231,31 +319,99 @@ priv fn execute(
                 return 1
             }
             let id = slot.value
+            if code != 0 && !opts.continue_on_error && !owes_cleanup(jobs[id], plan, id) {
+                if plan.failed_child[id] { observe_end(mut records, id, .Failed, .Some(code)) }
+                else { observe_end(mut records, id, .Cancelled, .None) }
+                finish(mut plan, id, false, false)
+                continue
+            }
             let step = plan.step[id]
             let verbose = !(opts.quiet || opts.silent || jobs[id].quiet || jobs[id].silent)
-            if step == 0 { observe_start(mut records, id, jobs[id]) }
-            if jobs[id].skip || jobs[id].commands.is_empty() {
+            let first = step == 0 && plan.stage[id] == 0 && retried[id] == 0
+            if first { observe_start(mut records, id, jobs[id]) }
+            if jobs[id].skip || (jobs[id].commands.is_empty() && jobs[id].stages.is_empty()) {
                 if jobs[id].skip && verbose { std.sys.Stdio.eprintln("[${jobs[id].name}] skipping task") }
                 observe_end(mut records, id, .Skipped, .None)
                 finish(mut plan, id, false)
                 continue
             }
-            if step == 0 && !opts.force && !plan.changed[id] && fresh(jobs[id], opts) {
+            let current = false
+            if first && jobs[id].freshness is .Some(cfg) {
+                sampled[id] = mbl.freshness_probe(jobs[id], cfg, opts, plan.changed[id])
+                current = sampled[id].fresh
+            } else if first && jobs[id].artifact.is_none() && !opts.force && !plan.changed[id] {
+                current = fresh(jobs[id], opts)
+            }
+            if current {
                 if verbose { std.sys.Stdio.eprintln("[${jobs[id].name}] sources up-to-date, skipping") }
                 observe_end(mut records, id, .Skipped, .None)
                 finish(mut plan, id, false)
                 continue
             }
-            if opts.timings && step == 0 { starts[id] = std.sys.Clock.now() }
-            if opts.dry_run {
-                if verbose {
-                    for s in 0..jobs[id].commands.len() { report(jobs[id], s) }
+            let before_body = if jobs[id].condition { step == 1 && plan.stage[id] == 0 && retried[id] == 0 } else { first }
+            if before_body && !opts.dry_run && jobs[id].freshness is .Some(cfg) {
+                mbl.start_freshness(cfg, mut sampled[id])
+            }
+            if before_body && !opts.dry_run && jobs[id].artifact is .Some(config) {
+                let keys: Vec<str> = []
+                let eligible = for dep in jobs[id].required {
+                    if !plan.succeeded[dep] || (!jobs[dep].sources.is_empty() && artifacts[dep].key.is_empty()) {
+                        break false
+                    }
+                    if !artifacts[dep].key.is_empty() { keys.push(artifacts[dep].key.clone()) }
+                } else { true }
+                if eligible {
+                    let state = mbl.start_artifact(jobs[id], config, keys, opts, mut logs[id]) catch {
+                        e => { return failure(jobs[id].name, e) }
+                    }
+                    artifacts[id] = state
+                    if artifacts[id].hit {
+                        if verbose {
+                            if jobs[id].style is .Summary { std.sys.Stdio.eprintln("[${jobs[id].name}] passed (cached)") }
+                            else { std.sys.Stdio.eprintln("[${jobs[id].name}] cache hit") }
+                        }
+                        observe_end(mut records, id, .Cached, .Some(0))
+                        finish(mut plan, id, artifacts[id].restored)
+                        continue
+                    }
                 }
-                if opts.timings { std.sys.Stdio.eprintln("[${jobs[id].name}] Finished in ${elapsed(starts[id])}") }
+                if verbose && !(jobs[id].style is .Summary) { std.sys.Stdio.eprintln("[${jobs[id].name}] cache miss: running task") }
+            }
+            plan.started[id] = true
+            if timing && first { starts[id] = std.sys.Clock.now() }
+            // A stage never consumes a process slot. This also works with
+            // one job, recursive groups and a condition before the first child.
+            while plan.stage[id] < jobs[id].stages.len() {
+                let stage = jobs[id].stages[plan.stage[id]]
+                if stage.before != step { break }
+                plan.stage[id] += 1
+                if stage.members.is_empty() { continue }
+                plan.waiting[id] = stage.members.len()
+                for child in stage.members {
+                    if plan.pending[child] == 0 { plan.ready.push(std.Reverse.new(child)) }
+                }
+                break
+            }
+            if plan.waiting[id] != 0 { continue }
+            if step == jobs[id].commands.len() {
+                if !opts.dry_run && jobs[id].freshness is .Some(cfg) {
+                    mbl.finish_freshness(jobs[id], cfg, sampled[id])
+                }
+                observe_end(mut records, id, .Ok, .Some(0))
+                let start = if timing { starts[id] } else { 0 }
+                if capture { finish_output(jobs[id], opts, mut logs[id], start, 0, retried[id]) }
+                if regular_timing(jobs[id], opts) { std.sys.Stdio.eprintln("[${jobs[id].name}] Finished in ${elapsed(start)}") }
                 finish(mut plan, id, true)
                 continue
             }
-            if verbose && !(jobs[id].condition && step == 0) { report(jobs[id], step) }
+            if opts.dry_run {
+                if verbose { report(jobs[id], step) }
+                plan.step[id] += 1
+                plan.ready.push(std.Reverse.new(id))
+                continue
+            }
+            if verbose && !(jobs[id].condition && step == 0) &&
+                !(jobs[id].style is .Summary) && !(jobs[id].style is .KeepOrder) { report(jobs[id], step) }
             let budget = jobs[id].commands[step].timeout_ns
             let now = if budget == 0 && limit == std.u64.MAX { 0 } else { std.sys.Clock.now() }
             if now >= limit {
@@ -269,16 +425,19 @@ priv fn execute(
                 e => {
                     let rc = failure(jobs[id].name, e)
                     observe_end(mut records, id, .Failed, .Some(rc))
-                    if !opts.continue_on_error { return rc }
+                    if !opts.continue_on_error { stop_ordinary(mut plan, mut active, mut records) }
                     if code == 0 { code = rc }
-                    finish(mut plan, id, true)
+                    finish(mut plan, id, true, false)
                     continue
                 }
+            }
+            if capture && !(jobs[id].condition && step == 0) {
+                start_stream(mut logs[id], jobs[id], step, task.capture, !verbose)
             }
             active.push_linear(move task)
         }
         if active.is_empty_linear() { break }
-        let done = match completed(active, fd) {
+        let done = match completed(mut active, fd, mut logs) {
             .Ok(event) => event,
             .Err(rc) => { return rc },
         }
@@ -303,6 +462,9 @@ priv fn execute(
             }
         }
         remove_script(script_dir)
+        if capture && logs[id].spawned {
+            close_stream(mut logs[id]) catch { e => { return failure("task output", e) } }
+        }
         if jobs[id].condition && plan.step[id] == 0 {
             // A shell may exit normally with 128 + signal. Only a genuine
             // signal, timeout or wait error leaves the decision unknown.
@@ -312,8 +474,9 @@ priv fn execute(
                         std.sys.Stdio.eprintln("[${jobs[id].name}] skip_if condition met, skipping")
                     }
                     observe_end(mut records, id, .Skipped, .None)
+                    plan.started[id] = false
                     finish(mut plan, id, false)
-                } else if jobs[id].commands.len() > 1 {
+                } else if jobs[id].commands.len() > 1 || !jobs[id].stages.is_empty() {
                     plan.step[id] += 1
                     plan.ready.push(std.Reverse.new(id))
                 } else { finish(mut plan, id, false) }
@@ -322,21 +485,60 @@ priv fn execute(
             rc = 1
             std.sys.Stdio.eprintln("[${jobs[id].name}] ERROR skip_if failed")
         }
+        // Restart the whole script sequence, retaining resolved prerequisites,
+        // history identity and the run deadline. Never repeat a skip probe,
+        // a signal interruption, or work cancelled by another failure.
+        let quiet = opts.quiet || opts.silent || jobs[id].quiet || jobs[id].silent
+        if rc != 0 && rc != 130 && (done.exited || done.expired) &&
+            retried[id] < jobs[id].retry && jobs[id].stages.is_empty() &&
+            (!jobs[id].condition || plan.step[id] > 0) &&
+            (code == 0 || opts.continue_on_error || plan.cleanup[id]) {
+            retried[id] += 1
+            plan.step[id] = if jobs[id].condition { 1 } else { 0 }
+            if caching {
+                logs[id].out.clear()
+                logs[id].err.clear()
+                logs[id].overflow = false
+            }
+            if !quiet {
+                std.sys.Stdio.eprintln("[${jobs[id].name}] attempt ${retried[id]} of ${jobs[id].retry + 1} failed, retrying")
+            }
+            plan.ready.push(std.Reverse.new(id))
+            continue
+        }
         if rc != 0 {
             observe_end(mut records, id, .Failed, .Some(rc))
-            std.sys.Stdio.eprintln("[${jobs[id].name}] ERROR task failed")
-            if !opts.continue_on_error { return rc }
+            if !opts.continue_on_error { stop_ordinary(mut plan, mut active, mut records) }
             if code == 0 { code = rc }
         }
         plan.step[id] += 1
-        if rc == 0 && plan.step[id] < jobs[id].commands.len() {
+        if rc == 0 && (plan.step[id] < jobs[id].commands.len() || plan.stage[id] < jobs[id].stages.len()) {
             plan.ready.push(std.Reverse.new(id))
         } else {
-            if rc == 0 { observe_end(mut records, id, .Ok, .Some(0)) }
-            if opts.timings && rc == 0 {
+            if rc == 0 && jobs[id].freshness is .Some(cfg) {
+                mbl.finish_freshness(jobs[id], cfg, sampled[id])
+            }
+            if rc == 0 && jobs[id].artifact is .Some(config) && !artifacts[id].key.is_empty() {
+                if !mbl.finish_artifact(jobs[id], config, artifacts[id], logs[id]) {
+                    artifacts[id].key = ""
+                    if !(opts.quiet || opts.silent || jobs[id].quiet || jobs[id].silent) {
+                        std.sys.Stdio.eprintln("[${jobs[id].name}] inputs changed or outputs unavailable, not caching")
+                    }
+                }
+            }
+            let start = if timing { starts[id] } else { 0 }
+            if capture { finish_output(jobs[id], opts, mut logs[id], start, rc, retried[id]) }
+            if rc != 0 { std.sys.Stdio.eprintln("[${jobs[id].name}] ERROR task failed") }
+            if rc == 0 {
+                if retried[id] != 0 && !opts.silent && !jobs[id].silent && !(jobs[id].style is .Summary) {
+                    std.sys.Stdio.eprintln("[${jobs[id].name}] passed on attempt ${retried[id] + 1} (flaky)")
+                }
+                observe_end(mut records, id, .Ok, .Some(0))
+            }
+            if regular_timing(jobs[id], opts) && rc == 0 {
                 std.sys.Stdio.eprintln("[${jobs[id].name}] Finished in ${elapsed(starts[id])}")
             }
-            finish(mut plan, id, true)
+            finish(mut plan, id, true, rc == 0)
         }
     }
     code
@@ -345,7 +547,7 @@ priv fn execute(
 /// Run each task at most once, its commands in order. Never leave children
 /// behind when a different task fails or cannot be started.
 priv fn run_graph(jobs: Vec<Job>, opts: Options, mut records: Vec<Observation>) -> u8 needs {
-    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals,
+    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals, std.sys.Env,
     std.os.EpollSys, std.os.Libc, std.sys.Clock,
 } {
     if opts.jobs == 0 {
@@ -368,7 +570,7 @@ priv fn run_graph(jobs: Vec<Job>, opts: Options, mut records: Vec<Observation>) 
     // signal dispositions. The second descriptor above includes SIGCHLD.
     let watch = std.sys.Signals.open(signals) catch { e => { return failure("signals", e) } }
     let active = Vec.new_linear<Active>()
-    let start = if opts.timings { std.sys.Clock.now() } else { 0 }
+    let start = if opts.total_timing { std.sys.Clock.now() } else { 0 }
     let rc = execute(jobs, opts, mut plan, mut active, watch, fd, mut records)
     // Any task still between its first and last step is being stopped.
     // Deferred work that never started remains absent from history.
@@ -381,7 +583,7 @@ priv fn run_graph(jobs: Vec<Job>, opts: Options, mut records: Vec<Observation>) 
         remove_script(script_dir)
     }
     std.sys.Signals.close(move watch) catch { e => { return failure("signals", e) } }
-    if rc == 0 && opts.timings && !opts.quiet && !opts.silent && jobs.len() > 1 {
+    if rc == 0 && opts.total_timing && !opts.quiet && !opts.silent {
         std.sys.Stdio.eprintln("Finished in ${elapsed(start)}")
     }
     rc
@@ -398,6 +600,11 @@ priv fn fresh(job: Job, opts: Options) -> bool needs { std.sys.Fs } {
         let .Some(time) = file_time(path) else { return false }
         latest = std.num.max(latest, time)
     }
+    outputs_newer(job, opts, latest)
+}
+
+pub fn outputs_newer(job: Job, opts: Options, latest: i64) -> bool needs { std.sys.Fs } {
+    if job.outputs.is_empty() { return false }
     for output in job.outputs {
         let .Some(time) = stamp(job.cwd, output, false) else { return false }
         if time < latest || (time == latest && !opts.equal_mtime_is_fresh) { return false }
@@ -413,7 +620,7 @@ priv fn file_time(path: str) -> Option<i64> needs { std.sys.Fs } {
 
 // Keep the literal prefix out of the matcher. A shallow pattern such as
 // "*.c" should not walk unrelated build directories.
-priv fn matches(base: str, pattern: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+pub fn artifact_matches(base: str, pattern: str) -> Option<Vec<str>> needs { std.sys.Fs } {
     let paths: Vec<str> = []
     if !pattern.contains("/") && !pattern.contains("**") {
         let listing = std.sys.Fs.list_lossless(base) catch { std.sys.IoError { .. } => { return .None } }
@@ -453,7 +660,7 @@ priv fn stamp(cwd: str, pattern: str, newest: bool) -> Option<i64> needs { std.s
     if !wildcard && info.kind is .File && info.modified.ns > 0 { return .Some(info.modified.ns) }
     if !(info.kind is .Dir) { return .None }
     let glob = if wildcard { pattern[split..pattern.len()].clone() } else { "**/*" }
-    let paths = matches(base, glob)?
+    let paths = artifact_matches(base, glob)?
     let result: i64 = 0
     for path in paths {
         let time = file_time(path)?

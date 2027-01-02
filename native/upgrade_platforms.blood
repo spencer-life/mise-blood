@@ -1,0 +1,47 @@
+namespace mbl
+
+// Only declarations in the edited document may contribute a lock binding.
+// Preserve each tool's OS filter when projecting the lockfile platform set.
+priv fn upgrade_lock_target(input: UpgradeInput, rows: Vec<Change>, text: str) -> LockTarget fails { Problem } {
+    let target = LockTarget { path: "mise.lock", root: "" }
+    if !input.write_lock { return target }
+    let .Some(pair) = input.pair else { fail invalid("missing configuration owner for lockfile") }
+    target.path = std.path.join(pair.cwd, pair.lock_file)
+    target.root = pair.cwd.clone()
+    let doc = parsed(text, pair.config_file)?
+    let .Some(.Table(entries)) = doc.get("tools") else { return target }
+    for row in rows {
+        if !std.path.is_abs(row.source) { continue }
+        for entry in entries {
+            let .Some((name, _)) = mbl.tools.lock_selector(entry.key) else { continue }
+            if name != row.info.name { continue }
+            target.requests.push(LockRequest {
+                name, key: entry.key.clone(), spec: upgrade_request(row), source: row.source.clone(),
+                task: false, editable: false, os: field_list(entry.value, "os")?,
+            })
+        }
+    }
+    target
+}
+
+priv fn upgrade_builds(v: mbl.tools.Version, target: LockTarget, keys: Vec<str>, o: LockOptions,
+    lock: toml.Value, pins: Vec<mbl.tools.Pin>, selected: Option<u64>) -> UpgradeArtifact
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Problem, std.sys.IoError } {
+    let requests = target.requests.filter { req => req.name == v.name }
+    if requests.len() != 1 { fail invalid("expected one verified upgrade request") }
+    let platforms = request_platforms(requests[0], keys, true).filter { key => !implicit_exclusion(v.name, key, o) }
+    if !platforms.contains("linux-x64") { fail invalid("cannot update this release on the host") }
+    if selected is .Some(index) {
+        let old = lock_row(lock, v.name, index)?
+        for key in platforms {
+            if lock_platform(old, key)?.is_some() && !complete_platform(v.name, pins[index], old, key)? {
+                fail invalid("incomplete $key metadata for ${v.name}")
+            }
+        }
+    }
+    let builds = mbl.tools.lock_downloads(v.name, v.version, platforms)?
+    let host = builds.filter { item => item.platform == "linux-x64" }
+    if host.len() != 1 { fail invalid("expected exactly one verified host release") }
+    let extra = builds.filter { item => item.platform != "linux-x64" }
+    UpgradeArtifact { release: host[0].release.clone(), additional: extra }
+}

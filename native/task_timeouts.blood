@@ -1,0 +1,109 @@
+namespace mbl
+
+priv fn timeout_factor(unit: str, iso: bool, time: bool) -> u64 fails { Problem } {
+    if iso {
+        return match unit {
+            "Y" if !time => std.u64.MAX
+            "M" if !time => std.u64.MAX - 1
+            "W" if !time => 604800000000000
+            "D" if !time => 86400000000000
+            "H" if time => 3600000000000
+            "M" if time => 60000000000
+            "S" if time => 1000000000
+            _ => fail invalid("invalid ISO duration")
+        }
+    }
+    match std.text.ascii_lower_str(unit) {
+        "y" | "yr" | "yrs" | "year" | "years" => std.u64.MAX
+        "mo" | "mos" | "month" | "months" => std.u64.MAX - 1
+        "w" | "wk" | "wks" | "week" | "weeks" => 604800000000000
+        "d" | "day" | "days" => 86400000000000
+        "h" | "hr" | "hrs" | "hour" | "hours" => 3600000000000
+        "m" | "min" | "mins" | "minute" | "minutes" => 60000000000
+        "s" | "sec" | "secs" | "second" | "seconds" => 1000000000
+        "ms" | "millis" | "millisecond" | "milliseconds" => 1000000
+        "us" | "µs" | "μs" | "micros" | "microsecond" | "microseconds" => 1000
+        "ns" | "nanos" | "nanosecond" | "nanoseconds" => 1
+        _ => fail invalid("invalid timeout unit")
+    }
+}
+
+priv fn checked_timeout(total: u64, amount: u64, factor: u64) -> u64 fails { Problem } {
+    if amount > (std.u64.MAX - total) / factor { fail invalid("timeout out of range") }
+    total + amount * factor
+}
+
+// Supplied durations are positive. The scheduler reserves zero for the
+// absence of a deadline. Parse decimal fractions without floating point.
+priv fn timeout_ns(raw: str) -> u64 fails { Problem } {
+    if raw.is_empty() { return 0 }
+    let s = raw.trim()
+    let iso = s.starts_with("P")
+    let time = false
+    let i: u64 = if iso { 1 } else { 0 }
+    let total: u64 = 0
+    let months: u64 = 0
+    let previous: u64 = 0
+    while i < s.len() {
+        if iso && !time && s.byte(i) == 'T' { time = true; i += 1 }
+        let start = i
+        while i < s.len() && std.text.is_ascii_digit(s.byte(i)) { i += 1 }
+        if i == start { fail invalid("expected a timeout amount") }
+        let whole = numeric(s[start..i])?
+        let part: u64 = 0
+        let scale: u64 = 1
+        if i < s.len() && s.byte(i) == '.' {
+            i += 1
+            let at = i
+            while i < s.len() && std.text.is_ascii_digit(s.byte(i)) {
+                if scale >= 1000000000 { fail invalid("timeout precision exceeds nanoseconds") }
+                scale *= 10
+                i += 1
+            }
+            part = numeric(s[at..i])?
+        }
+        if !iso { while i < s.len() && std.text.is_ascii_space(s.byte(i)) { i += 1 } }
+        let unit = i
+        while i < s.len() && !std.text.is_ascii_digit(s.byte(i)) && !std.text.is_ascii_space(s.byte(i)) &&
+            !(iso && s.byte(i) == 'T') { i += 1 }
+        let factor = if unit == i && start == 0 && scale == 1 && i == s.len() { 1000000000u64 }
+            else { timeout_factor(s[unit..i], iso, time)? }
+        if previous != 0 && factor >= previous { fail invalid("expected descending timeout units") }
+        previous = factor
+        if !iso { while i < s.len() && std.text.is_ascii_space(s.byte(i)) { i += 1 } }
+        if factor >= std.u64.MAX - 1 {
+            if scale > 1 { fail invalid("expected whole years or months") }
+            months = checked_timeout(months, whole, if factor == std.u64.MAX { 12 } else { 1 })?
+            continue
+        }
+        total = checked_timeout(total, whole, factor)?
+        if scale > 1 {
+            if i < s.len() || factor > 3600000000000 { fail invalid("invalid fractional duration") }
+            // The remainder product is bounded by scale squared.
+            let ns = part * (factor / scale) + (part * (factor % scale)) / scale
+            total = checked_timeout(total, ns, 1)?
+        }
+    }
+    if months != 0 {
+        // mise 2026.12.19 anchors calendar-dependent spans at this date.
+        if months > 7200 { fail invalid("timeout out of range") }
+        let origin = std.time.date(2025, 1, 1) ?? fail invalid("invalid duration origin")
+        let end = std.time.add_months(origin, months.to_i64())
+        let days = std.time.days_from_civil(end) - std.time.days_from_civil(origin)
+        total = checked_timeout(total, days.to_u64(), 86400000000000)?
+    }
+    if total == 0 { fail invalid("timeout must be positive") }
+    total
+}
+
+test "task timeout calendar units, ISO values and decimal precision" {
+    assert timeout_ns("1h 20m 1.25s")? == 4801250000000
+    assert timeout_ns("PT1H20M1.25S")? == 4801250000000
+    assert timeout_ns("100 milliseconds")? == 100000000
+    assert timeout_ns("1.000000001s")? == 1000000001
+    assert timeout_ns("1month")? == timeout_ns("31 days")?
+    assert timeout_ns("P1Y2M")? == timeout_ns("424d")?
+    for bad in ["1.5", "1ss", "12h3h", "PT", "PT1M1H", "0s", "1.2s3ms", "18446744073709551615ns1s"] {
+        assert (try timeout_ns(bad)).is_err()
+    }
+}

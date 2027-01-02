@@ -1,0 +1,59 @@
+namespace mbl.tools
+
+// Archive downloads always use the public browser URL. Validate an API URL
+// if present without making it an alternate, credential-bearing endpoint.
+priv fn valid_api_url(url: str, api: str) -> bool {
+    let path = std.text.strip_prefix(url, "https://github.com/") ?? return false
+    let parts = std.text.splitn(path, "/releases/download/", 2)
+    if parts.len() != 2 { return false }
+    let repo = parts[0].split("/")
+    if repo.len() != 2 || !asset_label(repo[0]) || !asset_label(repo[1]) { return false }
+    let id = std.text.strip_prefix(api, "https://api.github.com/repos/${parts[0]}/releases/assets/") ?? return false
+    if id.is_empty() || id.len() > 20 || id.byte(0) == '0' { return false }
+    for i in 0..id.len() { if !std.text.is_ascii_digit(id.byte(i)) { return false } }
+    true
+}
+
+// A versions-host digest is an expectation, never proof that existing
+// bytes were verified. stage_install compares both fresh downloads and
+// private copies of user archives using the system SHA-256 utility.
+pub fn lock_metadata_issue(asset: toml.Value) -> str {
+    let url = asset.get_str("url") ?? ""
+    if asset.get("checksum_source").is_some() && asset.get_str("checksum_source") != .Some("mise-versions") {
+        return "unknown lockfile checksum source"
+    }
+    if asset.get("url_api").is_some() && !valid_api_url(url, asset.get_str("url_api") ?? "") {
+        return "invalid GitHub release API URL"
+    }
+    if asset.get("size").is_some() && (asset.get_int("size") ?? 0) <= 0 { return "invalid locked archive size" }
+    if asset.get("provenance_verified").is_some() && asset.get_bool("provenance_verified").is_none() {
+        return "invalid legacy provenance flag"
+    }
+    if asset.get("github_attestations").is_some() && (!url.starts_with("https://github.com/") ||
+        asset.get_str("github_attestations") != .Some("unavailable") || asset.get("provenance").is_some()) {
+        return "invalid GitHub attestation status"
+    }
+    ""
+}
+
+// Resolve a shorthand only through the bundled registry. A repository name
+// and a program name can differ, as in cli/cli (gh) and ripgrep (rg).
+priv fn github_programs(name: str, backend: str, repo: str) -> Option<Vec<str>> {
+    let binary = std.path.file_name(repo) ?? return .None
+    if name == backend {
+        return match repo {
+            "BurntSushi/ripgrep" => .Some(["rg"])
+            "cli/cli" => .Some(["gh"])
+            "astral-sh/uv" => .Some(["uv", "uvx"])
+            _ => .Some([binary])
+        }
+    }
+    if binary == name && guess_backend(name) == backend {
+        return if binary == "uv" { .Some(["uv", "uvx"]) } else { .Some([binary]) }
+    }
+    if mbl.registry.lookup(name) is .Some(tool) && tool.backends.contains(backend) &&
+        tool.bins.len() == 1 && asset_label(tool.bins[0]) {
+        return .Some(tool.bins.clone())
+    }
+    .None
+}

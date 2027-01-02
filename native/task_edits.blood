@@ -1,0 +1,205 @@
+namespace mbl.editor
+
+@derive(std.Json)
+pub struct TaskReport {
+    pub task: str,
+    pub action: str,
+    pub kind: str = "toml",
+    pub path: str,
+    pub table: Option<std.json.Value> = .None,
+    pub newly_trusted: bool = false,
+    pub dry_run: bool,
+}
+
+pub fn print_task_edits(edit: mbl.TaskEdit, reports: Vec<TaskReport>)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if edit.json {
+        let json = if edit.action == "rm" { std.json.encode_pretty(reports) }
+            else { std.json.encode_pretty(reports[0]) }
+        std.sys.Stdio.write_out("$json\n")?
+        return
+    }
+    let prefix = if edit.dry { "would be " } else { "" }
+    for row in reports {
+        let detail = "${row.task} $prefix${row.action} (${row.path})"
+        std.sys.Stdio.eprintln("miseblood: task ${std.text.escape_term_hazards(detail)}")
+    }
+}
+
+priv fn task_map(value: toml.Value) -> Map<str, toml.Value> fails { Issue } {
+    let fields: Map<str, toml.Value> = Map.new()
+    let .Table(entries) = value else { fail Issue { message: "expected a task table" } }
+    for field in entries { fields.insert(field.key.clone(), field.value.clone()) }
+    fields
+}
+
+priv fn field_table(fields: Map<str, toml.Value>) -> toml.Value {
+    let entries: Vec<toml.Entry> = []
+    for key in fields.keys_view() {
+        let .Some(value) = fields.get_view(key) else { continue }
+        entries.push(toml.Entry { key: key.clone(), value: value.to_owned() })
+    }
+    .Table(entries)
+}
+
+priv fn same_fields(a: toml.Value, b: toml.Value) -> bool {
+    if a is .Table(left) && b is .Table(right) {
+        if left.len() != right.len() { return false }
+        for e in left {
+            let .Some(other) = b.get(e.key) else { return false }
+            if !same_fields(e.value, other) { return false }
+        }
+        return true
+    }
+    toml.encode_json(a, true) == toml.encode_json(b, true)
+}
+
+priv fn apply_task_fields(edit: mbl.TaskEdit, old: Option<toml.Value>) -> toml.Value fails { Issue } {
+    let fields: Map<str, toml.Value> = Map.new()
+    if edit.action == "set" {
+        let .Some(value) = old else { fail Issue { message: "missing task" } }
+        if value is .Table(_) { fields = task_map(value)? }
+        else if value is .Str(_) || value is .Array(_) { fields.insert("run", value.clone()) }
+        else { fail Issue { message: "expected a task table or shorthand command" } }
+    }
+    for key in edit.fields.keys_view() {
+        let .Some(value) = edit.fields.get_view(key) else { continue }
+        if value is .Table(entries) && fields.get_view(key) is .Some(prior) {
+            let merged = task_map(prior)?
+            for entry in entries { merged.insert(entry.key.clone(), entry.value.clone()) }
+            fields.insert(key.clone(), field_table(merged))
+        } else { fields.insert(key.clone(), value.to_owned()) }
+    }
+    for key in edit.unset { let _ = fields.shift_remove(key) }
+    field_table(fields)
+}
+
+priv fn task_operations(edit: mbl.TaskEdit, name: str, old: Option<toml.Value>, value: toml.Value)
+    -> Vec<toml.EditOp> {
+    let root = dotted(["tasks", name.clone()])
+    let ops: Vec<toml.EditOp> = []
+    if edit.action != "set" || !(old is .Some(.Table(_))) {
+        if old is .Some(.Table(_)) { ops.push(.Del { path: root.clone(), if_exists: false }) }
+        ops.push(.Set { path: root, raw_value: scalar(value, true), as_string: false })
+        return ops
+    }
+    // Field-level edits keep comments on untouched lines, including nested
+    // [tasks.NAME.tools] and [tasks.NAME.env] tables and inline definitions.
+    for key in edit.fields.keys_view() {
+        if edit.unset.contains(key) { continue }
+        let .Some(field) = edit.fields.get_view(key) else { continue }
+        if field is .Table(entries) && old is .Some(previous) && previous.get_table(key).is_some() {
+            for entry in entries {
+                let path = dotted(["tasks", name.clone(), key.clone(), entry.key.clone()])
+                ops.push(.Set { path, raw_value: scalar(entry.value, true), as_string: false })
+            }
+        } else {
+            let path = dotted(["tasks", name.clone(), key.clone()])
+            ops.push(.Set { path, raw_value: scalar(field, true), as_string: false })
+        }
+    }
+    for key in edit.unset {
+        ops.push(.Del { path: dotted(["tasks", name.clone(), key.clone()]), if_exists: true })
+    }
+    ops
+}
+
+priv fn task_document(edit: mbl.TaskEdit, source: str, before: str, mut reports: Vec<TaskReport>) -> str fails { Issue } {
+    let doc = parse(before)?
+    let old_tasks = doc.get("tasks") ?? toml.Value.Table([])
+    let tasks = task_map(old_tasks)?
+    let ops: Vec<toml.EditOp> = []
+    for name in edit.names {
+        let old = tasks.lookup(name)
+        if old.is_none() && edit.action != "add" { fail Issue { message: "task $name not defined in $source" } }
+        let action = "added"
+        let reported = if edit.action == "rm" {
+            action = "removed"
+            ops.push(.Del { path: dotted(["tasks", name.clone()]), if_exists: false })
+            tasks.shift_remove(name) ?? fail Issue { message: "missing task" }
+        } else {
+            let next = apply_task_fields(edit, old)?
+            if old is .Some(previous) {
+                if same_fields(previous, next) { action = "unchanged" }
+                else if edit.action == "set" { action = "updated" }
+                else {
+                    if !edit.force && !edit.dry { fail Issue { message: "use tasks set to update a field or --force to replace the task" } }
+                    action = "replaced"
+                }
+            }
+            if action != "unchanged" {
+                ops = task_operations(edit, name, old, next)
+                tasks.insert(name.clone(), next.clone())
+            }
+            next
+        }
+        let table = std.json.Value.parse(toml.encode_json(reported, false)) ?? fail Issue { message: "cannot report the task as JSON" }
+        reports.push(TaskReport { task: name.clone(), action, path: source.clone(), table: .Some(table), dry_run: edit.dry })
+    }
+    if ops.is_empty() { return before.clone() }
+    if tasks.is_empty() { ops = [.Del { path: "tasks", if_exists: false }] }
+    let after = toml.edit(before, ops) ?? fail Issue { message: "cannot safely edit this task definition" }
+    // Reparse the complete file and check the task map including all untouched
+    // siblings. A quoted task name with a dot must stay a single key.
+    let changed = parse(after)?
+    let actual = changed.get("tasks") ?? toml.Value.Table([])
+    if !same_fields(actual, field_table(tasks)) {
+        fail Issue { message: "unexpected task change. Original file retained" }
+    }
+    after
+}
+
+priv fn edit_task_target(edit: mbl.TaskEdit, source: str, trusted: Vec<str>) -> Vec<TaskReport>
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, Issue } {
+    let invalid_target = Issue { message: "expected a canonical TOML task file" }
+    let cwd = std.path.parent(source) ?? fail invalid_target.clone()
+    let file = std.path.file_name(source) ?? fail invalid_target.clone()
+    if !std.path.is_abs(cwd) || std.path.resolve(cwd)? != cwd || !file.ends_with(".toml") ||
+        std.path.join(cwd, file) != source || std.path.resolve(source)? != source {
+        fail invalid_target
+    }
+    if edit.global {
+        if file != "config.toml" { fail ambiguous_global() }
+        global_location(cwd)?
+    } else {
+        authorize(cwd, trusted, file)?
+        if global_target(cwd, source)? { fail Issue { message: "global target requires --global" } }
+    }
+
+    // Share the project directory lock with config, settings and use. Verify
+    // the descriptor and file identity again immediately before publication.
+    let dir = std.sys.Fs.open(cwd, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move dir)
+    let pinned = "/proc/self/fd/${dir.borrow().raw_fd()}"
+    if std.path.resolve(pinned)? != cwd { fail Issue { message: "project directory changed" } }
+    if edit.global { global_guard(cwd, dir, pinned)? }
+    if !edit.dry {
+        if (std.sys.Fs.stat_fd(dir)?.mode & 0o222u16) == 0 { fail Issue { message: "read-only task directory" } }
+        std.sys.Fs.lock(dir, .ExclusiveNonBlocking) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => fail Issue { message: "project is being edited. Retry the command" }
+            e => fail e
+        }
+    }
+    let path = "$pinned/$file"
+    let previous = snapshot(path, !edit.dry, edit.global)?
+    let before = if previous.is_some() { utf8(std.sys.Fs.read_regular_bounded_nofollow(path, LIMIT)?)? } else { "" }
+    let reports: Vec<TaskReport> = []
+    let after = task_document(edit, source, before, mut reports)?
+    if after.len() > LIMIT { fail Issue { message: "edited task document exceeds 16 MiB" } }
+    if edit.dry || before == after { return reports }
+    if edit.global { global_location(cwd)?; global_guard(cwd, dir, pinned)? }
+    if std.path.resolve(pinned)? != cwd || snapshot(path, true, edit.global)? != previous {
+        fail Issue { message: "project changed while editing. Retry the command" }
+    }
+    std.sys.write_text(path, after)?
+    reports
+}
+
+pub fn edit_tasks(edit: mbl.TaskEdit, source: str, trusted: Vec<str>)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Stdio } fails { std.sys.IoError, mbl.Problem } {
+    let reports = edit_task_target(edit, source, trusted) catch {
+        Issue { message, .. } => fail mbl.Problem { message }
+        _ => ?
+    }
+    print_task_edits(edit, reports)?
+}

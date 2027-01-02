@@ -1,0 +1,149 @@
+namespace mbl
+
+priv struct PruneOptions {
+    dry: bool = false,
+    status: bool = false,
+    quiet: bool = false,
+    json: bool = false,
+    scheduled: bool = false,
+    configs: bool = false,
+    tools: bool = false,
+    names: Vec<str> = [],
+    specs: Vec<str> = [],
+}
+
+priv fn prune_options(cli: Cli) -> PruneOptions fails { Problem } {
+    if cli.global_only || cli.local_only || cli.no_config || !cli.profile.is_empty() {
+        fail invalid("prune requires the full configuration view")
+    }
+    let o = PruneOptions { dry: cli.dry, quiet: cli.quiet || cli.silent }
+    for arg in cli.rest {
+        match arg {
+            "--dry-run" | "-n" => o.dry = true
+            "--dry-run-code" => { o.dry = true; o.status = true }
+            "--tools" => o.tools = true
+            "--configs" => o.configs = true
+            "--scheduled" => o.scheduled = true
+            "--quiet" | "-q" | "--silent" | "-S" => o.quiet = true
+            "--json" | "-J" => o.json = true
+            "--offline" => {}
+            _ if arg.starts_with("-") => fail unsupported("prune option $arg")
+            _ => {
+                let .Some((name, version)) = mbl.tools.release_request(arg, "") else { fail invalid("invalid tool name") }
+                if version.is_empty() { o.names.push(name) }
+                else if mbl.tools.retirement_name(arg) { o.specs.push(arg.clone()) }
+                else { fail invalid("expected TOOL or TOOL@X.Y.Z") }
+            }
+        }
+    }
+    if o.json && !o.dry { fail invalid("prune --json requires --dry-run or --dry-run-code") }
+    if o.configs && (o.tools || o.scheduled || !o.names.is_empty() || !o.specs.is_empty()) {
+        fail invalid("prune config records separately from tool versions")
+    }
+    o
+}
+
+// Trust records are touched only by an explicit --configs request. A changed
+// or inaccessible path is not evidence that a grant has disappeared.
+priv fn missing_grant(grant: Grant) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let parent = std.path.parent(grant.path) ?? return false
+    let name = std.path.file_name(grant.path) ?? return false
+    let dir = walk_directory(parent, false) ?? return false
+    defer std.os.DirFd.close_quiet(move dir)
+    let _ = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        std.os.Errno { code } => return code == std.os.ENOENT
+    }
+    false
+}
+
+priv fn prune_grants(dry: bool) -> u64
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.os.Errno } {
+    if std.sys.Env.var_bytes("MISEBLOOD_TRUSTED_CONFIG_PATHS").is_some() { return 0 }
+    let dir = state_dir(["miseblood"], true, false) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return 0
+        e => fail e
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let lock = lock_state(dir, false)?
+    defer std.os.close_quiet(move lock)
+    let grants = read_grants(dir)?
+    let before = grants.roots.len()
+    grants.roots = grants.roots.filter { grant => !missing_grant(grant) }
+    let count = before - grants.roots.len()
+    if !dry && count != 0 { publish_state(dir, TRUST_FILE, std.json.encode(grants), TRUST_BYTES, true)? }
+    count
+}
+
+priv fn prune_candidates(scan: PruneScan, schedule: Schedule, o: PruneOptions) -> Vec<mbl.tools.Retirement>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
+    fails { std.sys.IoError } {
+    let now = std.sys.Clock.wall().ns
+    let pending: Map<str, Scheduled> = Map.new()
+    for item in schedule.pending { pending.insert(retirement_spec(item.slot), item.clone()) }
+    let selected = mbl.tools.resolve(scan.catalog)?
+    let candidates: Vec<mbl.tools.Retirement> = []
+    for v in mbl.tools.inactive_updates(selected, scan.catalog.disabled, [])? {
+        let spec = "${v.name}@${v.version}"
+        if (!o.names.is_empty() || !o.specs.is_empty()) && !o.names.contains(v.name) && !o.specs.contains(spec) { continue }
+        if scan.keep.contains(spec) || scan.keep.contains(v.name) ||
+            scan.keep.contains(v.backend) { continue }
+        let old = pending.lookup(spec)
+        if o.scheduled && (old.is_none() || (old is .Some(entry) && entry.due > now)) { continue }
+        let .Some(slot) = mbl.tools.retirement(scan.catalog, spec, scan.sources) else { continue }
+        if slot.backend != v.backend || needed(scan, slot) { continue }
+        if old is .Some(entry) && entry.slot != slot { continue }
+        candidates.push(slot)
+    }
+    candidates
+}
+
+@derive(std.Json)
+priv struct PrunePlan {
+    schema_version: u64 = 1,
+    tools: Vec<str> = [],
+    missing_grants: u64 = 0,
+}
+
+priv fn show_prune(o: PruneOptions, plan: PrunePlan) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if o.json { output("${std.json.encode_pretty(plan)}\n")? }
+    else if !o.quiet {
+        if o.configs {
+            let action = if o.dry { "would forget" } else { "forgot" }
+            output("$action ${plan.missing_grants} missing configuration directories\n")?
+        }
+        let action = if o.dry { "would move" } else { "moved" }
+        for spec in plan.tools { output("$action $spec to recovery\n")? }
+    }
+    if o.status && !plan.tools.is_empty() { 1 } else { 0 }
+}
+
+priv fn prune_command(p: Project, cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let o = prune_options(cli)?
+    if !p.unfiltered.is_empty() { fail invalid("prune requires all configuration sources") }
+    if o.configs {
+        if !separate_stores(mbl.layout.data_dir(), true, p.files.map { f => f.source.clone() }) {
+            fail invalid("prune --configs requires private miseblood state")
+        }
+        let count = prune_grants(o.dry) ?? fail invalid("cannot safely prune the private trust records")
+        return show_prune(o, PrunePlan { missing_grants: count })?
+    }
+    let schedule = pending_retirements()?
+    let scan = prune_scan(p, schedule)?
+    let slots = prune_candidates(scan, schedule, o)?
+    let plan = PrunePlan { tools: slots.map { slot => retirement_spec(slot) } }
+    if o.dry || slots.is_empty() { return show_prune(o, plan)? }
+    let current = prune_scan(discover(cli)?, pending_retirements()?)?
+    let completed: Vec<Scheduled> = []
+    for slot in slots {
+        let spec = retirement_spec(slot)
+        if needed(current, slot) || mbl.tools.retirement(current.catalog, spec, current.sources, .Some(slot.clone())).is_none() {
+            fail invalid("kept $spec because its slot or selection changed. Check the recovery directory for earlier moves")
+        }
+        for item in schedule.pending { if item.slot == slot { completed.push(item.clone()) } }
+    }
+    save_schedule([], completed) ?? fail invalid("tools are in recovery but their schedule could not be refreshed")
+    show_prune(o, plan)?
+}

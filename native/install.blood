@@ -9,6 +9,7 @@ priv struct Installation {
     locked: bool = false,
     offline: bool = false,
     local: str = "",
+    aube: str = "",
 }
 
 // A release archive checksum does not verify a tree that may have changed
@@ -26,7 +27,7 @@ priv fn check_tree_policy(p: Project) needs { std.sys.Env } fails { Problem } {
 
 priv fn install_options(p: Project, cli: Cli) -> Installation needs { std.sys.Env } fails { Problem } {
     check_tree_policy(p)?
-    let opts = Installation { quiet: cli.quiet || cli.silent, offline: cli.offline || flag_env("MISE_OFFLINE")? }
+    let opts = Installation { locked: cli.locked || flag_env("MISE_LOCKED")?, quiet: cli.quiet || cli.silent, offline: cli.offline || flag_env("MISE_OFFLINE")? }
     let i: u64 = 0
     while i < cli.rest.len() {
         let arg = cli.rest[i]
@@ -35,6 +36,7 @@ priv fn install_options(p: Project, cli: Cli) -> Installation needs { std.sys.En
             "--dry-run-code" => opts.status = true
             "--json" | "-J" => opts.json = true
             "--quiet" | "-q" | "--silent" | "-S" => opts.quiet = true
+            "--yes" | "-y" if cli.verb == "install-into" => {}
             "--locked" => opts.locked = true
             "--offline" => opts.offline = true
             "--archive" => {
@@ -63,11 +65,33 @@ priv fn install_options(p: Project, cli: Cli) -> Installation needs { std.sys.En
     opts
 }
 
+// Node's verification policy accepts an exact lock URL and digest. The
+// release planner checks the version-specific URL and SHA-256 before
+// publication. The public archive downloader never uses account settings.
+priv fn frozen_setting(settings: toml.Value, key: str) -> bool {
+    if key != "node" && key != "github" { return false }
+    let .Some(.Table(entries)) = settings.get(key) else { return false }
+    for item in entries {
+        if key == "node" {
+            if item.key != "verify" || !(item.value is .Bool(true)) { return false }
+        } else {
+            match item.key {
+                "use_git_credentials" | "gh_cli_tokens" if item.value is .Bool(_) => {}
+                "oauth_client_id" | "oauth_export_env" if item.value is .Str(_) => {}
+                _ => return false
+            }
+        }
+    }
+    true
+}
+
 // A checksum in a project lock is a trust decision. Only use the trusted
 // layout, without redirecting an existing policy to a different mirror.
-priv fn check_download_policy(p: Project) needs { std.sys.Env } fails { Problem } {
+priv fn check_download_policy(p: Project, locking: bool = false, npm_only: bool = false,
+    pins: bool = false) needs { std.sys.Env } fails { Problem } {
     for (key, _) in std.sys.Env.vars() {
         if key == "MISE_VERIFY_INSTALLS" { continue } // Parsed before selection in install_options.
+        if locking && key == "MISE_LOCKFILE_PLATFORMS" { continue } // Parsed by lock_settings.
         for override in ["MISE_OS", "MISE_ARCH", "MISE_LIBC", "MISE_PLATFORM", "MISE_LOCKED_SCOPES",
             "NODE_BUILD_MIRROR_URL", "BUN_INSTALL_MIRROR", "BUN_DOWNLOAD_MIRROR", "BUN_INSTALL_URL",
             "DENO_INSTALL_MIRROR", "DENO_DOWNLOAD_MIRROR", "DENO_INSTALL_URL",
@@ -76,6 +100,7 @@ priv fn check_download_policy(p: Project) needs { std.sys.Env } fails { Problem 
         }
         for prefix in ["MISE_BACKENDS_", "MISE_NODE_", "MISE_GO_", "MISE_PYTHON_", "MISE_AQUA_", "MISE_BUN_", "MISE_DENO_",
             "MISE_GITHUB_", "MISE_PIPX_", "MISE_UV_", "MISE_LOCKFILE_", "MISE_URL_REPLACEMENTS", "MISE_ALWAYS_KEEP_", "MISE_VERIFY_"] {
+            if npm_only && unrelated_npm_policy(prefix) { continue }
             if key.starts_with(prefix) && key != "MISE_BUN_VERSION" && key != "MISE_DENO_VERSION" &&
                 key != "MISE_NODE_VERSION" && key != "MISE_GO_VERSION" && key != "MISE_PYTHON_VERSION" {
                 fail unsupported("install with $key")
@@ -87,6 +112,10 @@ priv fn check_download_policy(p: Project) needs { std.sys.Env } fails { Problem 
         for key in ["arch", "os", "libc", "platform", "locked_verify_provenance", "locked_scopes", "gpg_verify",
             "all_compile", "trust_lockfiles", "provenance_api_failures_fatal", "github_attestations", "url_replacements", "node", "go", "python", "bun", "deno", "aqua", "github", "pipx", "uv", "verify",
             "always_keep_install", "always_keep_download", "lockfile_mode", "generate_lockfiles"] {
+            if pins && frozen_setting(settings, key) { continue }
+            if npm_only && unrelated_npm_policy(key) {
+                continue
+            }
             if settings.get(key).is_some() { fail unsupported("install with settings.$key") }
         }
     }
@@ -102,7 +131,8 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
     fails { Problem, std.sys.IoError } {
     let opts = install_options(p, cli)?
-    let catalog = c.clone()
+    if mbl.tools.identity_layout(c) { return identity_install(p, cli, opts)? }
+    let catalog = plugin_install_catalog(p, c)?
     catalog.require_lock = opts.locked
     catalog.installing = true
     // A task-only tool has no [tools] entry. Bind an explicit locked
@@ -114,12 +144,32 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
             if !layer.global && layer.source == local { owner = local.clone() }
         }
     }
+    let preview = opts.dry || opts.status
+    let skills_only = catalog.requests.is_empty() && opts.specs.is_empty() &&
+        (p.files.any { f => f.doc.get("skills").is_some() && f.doc.get("bootstrap").is_none() }) &&
+        !(p.files.any { f => f.doc.get("bootstrap").is_some() })
+    if catalog.management_unsupported && (preview || opts.locked || skills_only) {
+        // Do not change the catalog used by link, editing or uninstall.
+        // Locked installs consume existing bindings. They never refresh
+        // the lock, run bootstrap services or start an automatic update.
+        for layer in p.files {
+            if !mbl.tools.install_layer(layer.doc, preview, opts.specs) {
+                fail invalid("unsupported tool configuration for install")
+            }
+        }
+        if !preview && (catalog.requests.values_view().any { req => catalog.version_files.contains(req.source) }) {
+            fail unsupported("installation from a version file")
+        }
+        catalog.management_unsupported = false
+    }
     let versions = mbl.tools.install_selection(catalog, opts.specs, owner)?
-    if opts.json { return show_install_plan(versions, opts.status)? }
+    let skills = prepare_install_skills(p, cli, opts)?
+    if opts.json { return show_install_plan(versions, opts.status, skills.missing)? }
     let missing: Vec<mbl.tools.Version> = []
     for v in versions {
-        if !v.installed { missing.push(v.clone()) }
-        if opts.quiet { continue }
+        let refresh = refresh_plugin_tool(p, cli, opts, v)?
+        if !v.installed || refresh { missing.push(v.clone()) }
+        if opts.quiet || refresh { continue }
         if !v.installed && (opts.dry || opts.status) {
             std.sys.Stdio.eprintln("miseblood ${v.name}@${v.version}  ⇢ would install")
         } else if v.installed && !opts.specs.is_empty() {
@@ -127,27 +177,53 @@ priv fn install_tools(p: Project, cli: Cli, c: mbl.tools.Catalog) -> u8
         }
     }
     if missing.is_empty() {
+        if opts.status && !skills.missing.is_empty() { return 1 }
+        if !preview { finish_install_skills(p, cli, skills)? }
         if !opts.quiet && opts.specs.is_empty() { std.sys.Stdio.eprintln("miseblood all tools are installed") }
         return 0
     }
     if opts.status { return 1 }
     if opts.dry { return 0 }
+    if install_cargo_tool(p, catalog, opts, missing)? || install_plugin_tools(p, cli, opts, missing)? {
+        finish_install_skills(p, cli, skills)?
+        return 0
+    }
+    if (missing.any { v => v.release is .Some(src) && src.aube.is_some() }) &&
+        std.sys.Env.var_non_empty("MISEBLOOD_AUBE_BIN").is_none() && catalog.requests.lookup("aube").is_some() {
+        for manager in mbl.tools.install_selection(catalog, ["aube"])? {
+            opts.aube = mbl.tools.installed_aube(manager)
+        }
+    }
     let _ = install_missing(p, opts, missing)?
+    finish_install_skills(p, cli, skills)?
     0
 }
 
-// Return the exact identities that reached the store. A subsequent local
-// selection must not accept a different version installed concurrently.
-priv fn install_missing(p: Project, opts: Installation, selected: Vec<mbl.tools.Version>, project: str = "") -> Vec<str>
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
+// A standalone destination uses the same release policy, graph and signature
+// checks as an ordinary installation. Its publisher checks its own target.
+priv fn installation_assets(p: Project, opts: Installation, selected: Vec<mbl.tools.Version>, project: str = "",
+    locking: bool = false, standalone: bool = false) -> Vec<mbl.tools.Pending>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
     fails { Problem, std.sys.IoError } {
-    check_download_policy(p)?
-    if opts.offline && opts.local.is_empty() { fail invalid("offline: supply a locked local release with --archive PATH") }
-    if opts.local.is_empty() && (flag_env("MISE_PREFER_OFFLINE")? ||
-        (settings_layers(p).any { layer => layer.doc.get_table("settings") is .Some(s) && (s.get_bool("prefer_offline") ?? false) })) {
+    let graphs = selected.filter { v => v.release is .Some(src) && src.aube.is_some() }
+    let npm_only = !graphs.is_empty() && graphs.len() == selected.len()
+    let pins = !selected.is_empty() && !(selected.any { v => v.release.is_none() })
+    check_download_policy(p, locking, npm_only, pins)?
+    if !graphs.is_empty() { check_npm_policy(p, opts)? }
+    if !npm_only && opts.offline && opts.local.is_empty() { fail invalid("offline: supply a locked local release with --archive PATH") }
+    let prefer_offline = flag_env("MISE_PREFER_OFFLINE")? ||
+        (settings_layers(p).any { layer => layer.doc.get_table("settings") is .Some(s) && (s.get_bool("prefer_offline") ?? false) })
+    if !npm_only && opts.local.is_empty() && prefer_offline {
         fail invalid("prefer_offline: specify a locked local archive")
     }
     let missing = mbl.tools.prepare_wheels(selected)?
+    for i in 0..missing.len() {
+        let v = missing[i]
+        if v.release is .Some(source) && source.aube is .Some(pin) {
+            let release = mbl.tools.prepare_aube(v, source, pin, opts.aube, opts.offline || prefer_offline)?
+            missing[i].release = .Some(release)
+        }
+    }
     let pending: Vec<mbl.tools.Pending> = []
     // Refuse unsupported requests in the whole batch before any network IO.
     for v in missing {
@@ -167,7 +243,7 @@ priv fn install_missing(p: Project, opts: Installation, selected: Vec<mbl.tools.
             let _ = release_cutoff(policy.age, std.sys.Clock.wall().ns)?
         }
     }
-    if opts.local.is_empty() { mbl.tools.check_destinations(missing, project)? }
+    if opts.local.is_empty() && !standalone { mbl.tools.check_destinations(missing, project)? }
     for item in missing {
         let v = item.clone()
         let release = if item.release is .Some(pin) { pin.clone() } else {
@@ -181,6 +257,16 @@ priv fn install_missing(p: Project, opts: Installation, selected: Vec<mbl.tools.
         let asset = mbl.tools.plan_asset(v, release) ?? fail invalid("unsupported release or URL mismatch")
         pending.push(mbl.tools.Pending { version: v, asset })
     }
+    pending
+}
+
+// Return the exact identities that reached the store. A subsequent local
+// selection must not accept a different version installed concurrently.
+priv fn install_missing(p: Project, opts: Installation, selected: Vec<mbl.tools.Version>, project: str = "",
+    locking: bool = false) -> Vec<str>
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let pending = installation_assets(p, opts, selected, project, locking)?
     mbl.tools.install_all(pending, opts.local, opts.quiet)?
     let installed: Vec<str> = []
     for item in pending { installed.push("${item.version.name}@${item.version.version}") }

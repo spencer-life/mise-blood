@@ -1,0 +1,165 @@
+namespace mbl
+
+// Keep the literal directory separate from the pattern. A '*' in the cwd,
+// a user's home directory, or an expanded variable is never a wildcard.
+priv struct FileSearch {
+    start: str,
+    name: str,
+    pattern: str = "",
+}
+
+priv fn glob_start(input: str) -> Option<u64> fails { Problem } {
+    let split: u64 = 0
+    let i: u64 = 0
+    while i < input.len() {
+        let ch = input.byte(i)
+        if ch == '/' { split = i + 1 }
+        else if ch == '{' && i + 1 < input.len() && input.byte(i + 1) == '{' {
+            let end = input.find_from("}}", i + 2) ?? fail expr_error()
+            i = end + 1
+        } else if ch == 36 && i + 1 < input.len() && input.byte(i + 1) == '{' {
+            i = dot_end(input, i + 2)?
+        } else if ch == '*' || ch == '?' || ch == '[' || ch == '{' { return .Some(split) }
+        i += 1
+    }
+    .None
+}
+
+priv fn file_literal(input: str, changes: Changes) -> str needs { std.sys.Env } fails { Problem } {
+    if !changes.expand || !input.contains("$") { return input.clone() }
+    let i: u64 = 0
+    while i < input.len() {
+        let dollar = input.find_from("$", i) ?? break
+        i = dollar + 1
+        if i < input.len() && input.byte(i) == '{' { i += 1 }
+        let end = var_end(input, i)
+        if changes.data_only.contains("env.${input[i..end]}") {
+            fail unsupported("a computed value in a filename")
+        }
+        i = end
+    }
+    expand_env(input, changes)?
+}
+
+priv fn file_path_text(input: str, changes: Changes, root: str, cwd: str) -> str needs { std.sys.Env } fails { Problem } {
+    if input.contains("{%") || input.contains("{#") { fail unsupported("template directive") }
+    let path = ""
+    let i: u64 = 0
+    while i < input.len() {
+        let start = input.find_from("{{", i) ?? input.len()
+        path.push(file_literal(input[i..start].clone(), changes)?)
+        if start == input.len() { break }
+        let end = input.find_from("}}", start + 2) ?? fail expr_error()
+        path.push(render(input[start..end + 2].clone(), root, cwd, changes)?)
+        if path.len() > EXPR_LIMIT { fail invalid("expanded filename too long") }
+        i = end + 2
+    }
+    if path.contains("\0") { fail invalid("invalid environment filename") }
+    if path.starts_with("~/") {
+        let home = std.sys.Env.var_non_empty("HOME") ?? fail invalid("HOME is unset")
+        return std.path.join(home, path[2..].clone())
+    }
+    path
+}
+
+priv fn file_search(input: str, changes: Changes, root: str, cwd: str) -> FileSearch
+    needs { std.sys.Env } fails { Problem } {
+    let split = glob_start(input)? ?? input.len()
+    let pattern = input[split..].clone()
+    if pattern.contains("{{") || pattern.contains("{%") || pattern.contains("{#") || has_dollar_reference(pattern) {
+        fail unsupported("template or variable in a filename glob")
+    }
+    let name = file_path_text(input[..split].clone(), changes, root, cwd)?
+    if !std.path.is_abs(name) { return FileSearch { start: root.clone(), name, pattern } }
+    let absolute = std.path.normalize(name)
+    if !pattern.is_empty() { return FileSearch { start: absolute, name: "", pattern } }
+    let start = std.path.parent(absolute) ?? fail invalid("expected an environment filename")
+    let leaf = std.path.file_name(absolute) ?? fail invalid("expected an environment filename")
+    FileSearch { start, name: leaf }
+}
+
+// Enumerate only as deep as the authored pattern requires. Never follow a
+// directory symlink while walking. Matched links go through read_env_file's
+// normal logical and physical trust checks before any content is read.
+priv fn matching_files(p: Project, base: str, pattern: str) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if !std.sys.Fs.exists(base)? { return [] }
+    require_trust(p, base)?
+    if !(std.sys.Fs.stat(base)?.kind is .Dir) { return [] }
+    let recursive = pattern.contains("**")
+    let levels = std.text.count(pattern, "/")
+    let dirs: Vec<(str, u64)> = [("", 0)]
+    let paths: Vec<str> = []
+    let visited: u64 = 0
+    while !dirs.is_empty() {
+        let (rel, depth) = dirs.pop() ?? break
+        let dir = std.path.join(base, rel)
+        require_trust(p, dir)?
+        if depth > 64 || visited >= 65536 { fail invalid("environment glob walk limit exceeded") }
+        visited += 1
+        let listing = std.sys.Fs.list_lossless(dir)?
+        if !listing.invalid.is_empty() { fail invalid("invalid UTF-8 in environment directory") }
+        for entry in listing.entries {
+            let name = std.path.join(rel, entry.name)
+            if entry.kind is .Dir {
+                if recursive || depth < levels { dirs.push((name, depth + 1)) }
+            } else if (entry.kind is .File || entry.kind is .Symlink) &&
+                walk.glob_at(pattern, 0, name, 0, .Sensitive) {
+                if paths.len() >= 4096 { fail invalid("too many environment files") }
+                paths.push(std.path.join(base, name))
+            }
+        }
+    }
+    paths.sort()
+    paths
+}
+
+// Consecutive names sharing a start directory form one group. Search the
+// farthest trusted directory first and apply the group in declaration order.
+priv fn load_env_files(mut changes: Changes, files: EnvFiles, p: Project, root: str)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let names: Vec<FileSearch> = []
+    for item in files.paths { names.push(file_search(item, changes, root, p.cwd)?) }
+    let i: u64 = 0
+    while i < names.len() {
+        let end = i + 1
+        while end < names.len() && names[end].start == names[i].start { end += 1 }
+        let dirs: Vec<str> = [names[i].start.clone()]
+        if files.find_up {
+            let dir = names[i].start.clone()
+            require_trust(p, dir)?
+            while true {
+                let parent = std.path.parent(dir) ?? break
+                if parent == dir || !authorized(p, parent)? { break }
+                dirs.push(parent.clone())
+                dir = parent
+            }
+            dirs.reverse()
+        }
+        for dir in dirs {
+            for index in i..end {
+                let item = names[index]
+                let path = std.path.normalize(std.path.join(dir, item.name))
+                if item.pattern.is_empty() {
+                    read_env_file(mut changes, p, path, files.expand)?
+                } else {
+                    for file in matching_files(p, path, item.pattern)? {
+                        read_env_file(mut changes, p, file, files.expand)?
+                    }
+                }
+            }
+        }
+        i = end
+    }
+}
+
+test "authored glob components do not include rendered directory wildcards" {
+    provide { std.sys.Env.Test } {
+        let changes = Changes {}
+        let search = file_search("{{cwd}}/nested/*.env", changes, "/project", "/project/src*")?
+        assert search.start == "/project/src*/nested" && search.pattern == "*.env"
+        let plain = file_search("{{cwd}}/named.env", changes, "/project", "/project/src*")?
+        assert plain.start == "/project/src*" && plain.name == "named.env" && plain.pattern.is_empty()
+        assert (try file_search("profiles/{{env.PROFILE}}.*", changes, "/p", "/p")).is_err()
+    }
+}

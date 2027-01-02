@@ -1,0 +1,118 @@
+namespace mbl
+
+@derive(std.Json)
+priv struct AgentSkill {
+    name: str,
+    tool: str,
+    version: str,
+    path: str,
+    @std.Json(omit_empty)
+    excluded: Vec<str> = [],
+}
+
+priv struct SkillSet {
+    rows: Vec<AgentSkill> = [],
+    targets: Map<str, Vec<str>> = Map.new(),
+    missing: Vec<str> = [],
+}
+
+priv fn skill_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 128 || name.contains("..") || !std.text.is_ascii_alnum(name.byte(0)) {
+        return false
+    }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' { return false }
+    }
+    true
+}
+
+priv fn skill_subdir(name: str) -> bool {
+    if name.is_empty() || std.path.is_abs(name) || !std.path.is_normalized(name) ||
+        name == ".." || name.starts_with("../") || name.contains("\\") || name.contains(":") ||
+        std.text.escape_term_hazards(name) != name { return false }
+    true
+}
+
+priv fn skill_package(name: str) -> bool {
+    if (try std.text.strip_prefix(name, "@")).ok() is .Some(scoped) {
+        let pair = scoped.split("/")
+        return pair.len() == 2 && skill_name(pair[0]) && skill_name(pair[1])
+    }
+    skill_name(name)
+}
+
+priv fn usable_skill(path: str) -> bool needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let .Some(node) = status_stat("$path/SKILL.md")? else { return false }
+    node.kind is .File && node.nlink == 1 && node.len > 0 && node.len <= 1048576 &&
+        (std.sys.Fs.resolve(path) ?? "") == path
+}
+
+priv fn remember_skill(mut found: SkillSet, row: AgentSkill, dirs: Vec<str> = [])
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if !skill_name(row.name) { fail invalid("invalid skill name") }
+    if found.targets.lookup(row.name).is_some() { return }
+    found.targets.insert(row.name.clone(), dirs.clone())
+    if usable_skill(row.path)? { found.rows.push(row.clone()) }
+    else { found.missing.push(row.name.clone()) }
+}
+
+priv fn local_skill_path(p: Project, f: Layer, key: str, source: str, spec: toml.Value) -> Option<str>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let path = ""
+    if (try std.text.strip_prefix(source, "path:")).ok() is .Some(dir) {
+        if spec.get("path").is_some() { fail invalid("a path skill names the directory directly") }
+        if (try std.text.strip_prefix(dir, "~/")).ok() is .Some(relative) {
+            if !skill_subdir(relative) { fail invalid("invalid home-relative skill") }
+            path = std.path.join(std.sys.home_dir() ?? fail invalid("missing home directory"), relative)
+        } else if std.path.is_abs(dir) { path = dir.clone() }
+        else if skill_subdir(dir) { path = std.path.normalize(std.path.join(f.root, dir)) }
+        else { fail invalid("invalid project skill path") }
+    } else if (try std.text.strip_prefix(source, "node_modules:")).ok() is .Some(name) {
+        let sub = spec.get_str("path") ?? "skills/$key"
+        if !skill_package(name) || !skill_subdir(sub) { fail invalid("invalid npm skill declaration") }
+        let root = "${f.root}/node_modules/$name"
+        path = if sub == "." { root } else { std.path.join(root, sub) }
+    } else if source.starts_with("github:") || source.starts_with("git::") { return .None }
+    else { fail invalid("unknown skill source") }
+    if !mbl.shell.safe_path(path) || !std.path.is_normalized(path) || !authorized(p, path)? {
+        fail invalid("skill $key requires an approved source directory")
+    }
+    .Some(path)
+}
+
+priv fn declared_skills(mut result: SkillSet, p: Project, f: Layer, table: toml.Value, opts: SkillOptions)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let .Table(entries) = table else { fail invalid("expected a skills table") }
+    for entry in entries {
+        let key = entry.key.clone()
+        if !skill_name(key) { fail invalid("invalid skill name in the project") }
+        if result.targets.lookup(key).is_some() { continue }
+        let spec = entry.value
+        let .Table(fields) = spec else { fail invalid("expected a skill declaration table") }
+        for field in fields {
+            match field.key {
+                "source" | "path" | "dirs" | "ref" | "version" => {}
+                _ => fail unsupported("skill transformation or filter")
+            }
+        }
+        let source = spec.get_str("source") ?? fail invalid("missing skill source")
+        let dirs = if spec.get("dirs") is .Some(data) { as_list(data, "skill directories")? } else { [] }
+        let .Some(path) = local_skill_path(p, f, key, source, spec)? else {
+            let req = request_from_skill(key, spec)?
+            let data = skill_data(p)?
+            let lock = if opts.lockfile == .Some(false) { "" } else { skill_lock_input(f)? }
+            if skill_chosen(data, req, lock, false)? is .Some(pin) && installed_skill(data, pin)? {
+                let dir = skill_path(data, pin)?
+                let version = if pin.tag.is_empty() { pin.commit[0..12].clone() } else { pin.tag.clone() }
+                remember_skill(mut result, AgentSkill { name: key, tool: source, version, path: dir }, dirs)?
+            } else {
+                result.missing.push(key.clone())
+                result.targets.insert(key, dirs)
+            }
+            continue
+        }
+        if spec.get("ref").is_some() || spec.get("version").is_some() { fail invalid("local skills cannot select a release") }
+        remember_skill(mut result, AgentSkill { name: key, tool: source, version: "local", path }, dirs)?
+    }
+}

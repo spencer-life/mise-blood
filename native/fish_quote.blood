@@ -1,0 +1,15 @@
+namespace mbl.shell
+
+// Fish preserves backslashes inside single quotes unless they precede a
+// backslash or a quote. Quote each word independently, including empty ones.
+pub fn fish_quote(value: str) -> str {
+    let text = value.replace("\\", "\\\\").replace("'", "\\'")
+    "'$text'"
+}
+
+test "fish words preserve literal apostrophes, backslashes and command text" {
+    assert fish_quote("") == "''"
+    assert fish_quote("a'b\\c") == "'a\\'b\\\\c'"
+    assert fish_quote("x\\'") == "'x\\\\\\''"
+    assert fish_quote(r"$NAME (printenv X)") == r"'$NAME (printenv X)'"
+}

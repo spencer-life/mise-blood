@@ -7,6 +7,7 @@ pub struct Request {
     pub root: str = "",
     pub lock_owner: str = "",
     pub versions: Vec<str>,
+    pub identity_options: bool = false,
     pub cli: bool = false,
     pub excluded: Vec<str> = [],
 }
@@ -20,12 +21,14 @@ pub struct VersionFile {
 }
 
 pub struct Catalog {
+    pub aliases: ToolAliases = ToolAliases {},
     pub version_files: Map<str, VersionFile> = Map.new(),
     pub cwd: str = "",
     pub requests: Map<str, Request> = Map.new(),
     pub unsupported: Vec<str> = [],
     pub disabled: Vec<str> = [],
     pub identity: bool = false,
+    pub experimental: bool = false,
     pub management_unsupported: bool = false,
     pub trusted_lock_roots: Vec<str> = [],
     pub other_grants: Vec<mbl.Grant> = [],
@@ -54,6 +57,8 @@ pub struct Version {
 }
 
 pub struct Roots {
+    identity: bool = false,
+    identities: Vec<IdentityEntry> = [],
     pub trusted: Vec<str> = [],
     pub other_grants: Vec<mbl.Grant> = [],
     pub tilde_home: str = "",
@@ -63,6 +68,7 @@ pub struct Roots {
 }
 
 pub struct Resolved {
+    pub aliases: ToolAliases = ToolAliases {},
     pub runtime_env: Map<str, str> = Map.new(),
     pub paths: Vec<str> = [],
     pub missing: Vec<str> = [],
@@ -117,6 +123,12 @@ priv fn valid_version(v: str) -> bool {
 }
 
 // Match mise's legacy directory labels (e.g. aqua:BurntSushi/ripgrep).
+pub fn cache_tool(name: str) -> Option<str> {
+    if !valid_name(name) || name.ends_with("/") { return .None }
+    let result = folder(name)
+    if result.is_empty() { .None } else { .Some(result) }
+}
+
 priv fn folder(name: str) -> str {
     let buf = std.bytes.Bytes.new()
     let dash = false
@@ -174,9 +186,10 @@ priv fn include_version(v: toml.Value) -> bool {
     false
 }
 
-pub fn load(mut c: Catalog, doc: toml.Value, source: str, root: str = "") {
-    if !local_config(doc) { c.management_unsupported = true }
-    for key in ["include", "tool_alias", "wrappers"] {
+pub fn load(mut c: Catalog, doc: toml.Value, source: str, root: str = "", retiring: bool = false) {
+    if !local_config(doc, retiring) { c.management_unsupported = true }
+    load_aliases(mut c, doc)
+    for key in ["include", "wrappers"] {
         if doc.get(key).is_some() { c.unsupported.push("unsupported tool configuration: $key") }
     }
     if doc.get_table("tool_config") is .Some(config) {
@@ -196,6 +209,7 @@ pub fn load(mut c: Catalog, doc: toml.Value, source: str, root: str = "") {
             else { c.unsupported.push("invalid lockfile setting") }
         }
         if settings.get_str("install_layout") is .Some(layout) { c.identity = layout == "identity" }
+        if settings.get_bool("experimental") is .Some(enabled) { c.experimental = enabled }
         if settings.get_array("disable_tools") is .Some(disabled) {
             c.disabled.clear()
             for item in disabled {
@@ -223,22 +237,27 @@ pub fn load(mut c: Catalog, doc: toml.Value, source: str, root: str = "") {
         }
         let versions: Vec<str> = []
         let excluded: Vec<str> = []
+        let identity_options = false
         if entry.value is .Array(items) {
             for item in items {
                 if !valid_request_shape(item) { c.unsupported.push("invalid tool selectors for $key") }
-                if !local_spec(item) { c.management_unsupported = true }
-                if include_version(item) { versions.push(spec_from(item)) }
+                if !local_spec(item, retiring) { c.management_unsupported = true }
+                if include_version(item) {
+                    if item is .Table(_) && !local_spec(item, true) { identity_options = true }
+                    versions.push(spec_from(item))
+                }
                 else { excluded.push(spec_from(item)) }
             }
         } else if !valid_request_shape(entry.value) {
             c.unsupported.push("invalid tool selectors for $key")
         } else if include_version(entry.value) {
-            if !local_spec(entry.value) { c.management_unsupported = true }
+            if !local_spec(entry.value, retiring) { c.management_unsupported = true }
+            if entry.value is .Table(_) && !local_spec(entry.value, true) { identity_options = true }
             versions.push(spec_from(entry.value))
         } else {
             excluded.push(spec_from(entry.value))
         }
-        layer.insert(key, Request { source: source.clone(), root: root.clone(), versions, excluded })
+        layer.insert(key, Request { source: source.clone(), root: root.clone(), versions, excluded, identity_options })
     }
     merge(mut c, move layer)
 }
@@ -286,6 +305,7 @@ pub fn set_request(mut c: Catalog, spec: str, explicit_owner: str = "") -> bool 
     let source = if c.requests.get_view(name) is .Some(prior) {
         if prior.lock_owner.is_empty() { prior.source.clone() } else { prior.lock_owner.clone() }
     } else if named { explicit_owner.clone() } else { "" }
-    c.requests.insert(name, Request { source: "", lock_owner: source, versions: [requested], cli: true })
+    let identity_options = c.requests.get_view(name) is .Some(prior) && prior.identity_options
+    c.requests.insert(name, Request { source: "", lock_owner: source, versions: [requested], cli: true, identity_options })
     true
 }

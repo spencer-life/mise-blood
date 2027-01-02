@@ -22,9 +22,9 @@ test "static shim helper only accepts explicit shim and deactivation forms" {
         std.sys.Env.Test.set("HOME", "/fixture/home")
         let cases: Vec<Vec<str>> = [
             [], ["activate"], ["activate", "bash"], ["activate", "--shims"],
-            ["activate", "fish", "--shims"], ["activate", "bash", "--shims", "--status"],
+            ["activate", "unknown", "--shims"], ["activate", "bash", "--shims", "--status"],
             ["activate", "zsh", "--shims", "--no-hook-env"], ["deactivate"],
-            ["deactivate", "fish"], ["deactivate", "bash", "--shims"], ["hook-env"],
+            ["deactivate", "unknown"], ["deactivate", "bash", "--shims"], ["hook-env"],
         ]
         for args in cases { assert run(args)? == 2 }
         assert std.sys.Stdio.Capture.stdout_bytes().is_empty()

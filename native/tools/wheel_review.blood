@@ -19,10 +19,12 @@ priv fn review_wheel(v: Version, pin: WheelPin, dirs: Roots) -> Release
         fail std.sys.io(.Denied, "uv lockfile checksum mismatch")
     }
     let app = PythonApp { name, version: v.version.clone(), python: pin.python.clone() }
-    let release = pinned_wheel(body, app) ??
-        fail std.sys.io(.Invalid, "expected a single locked, dependency-free PyPI wheel")
+    let packages = locked_wheels(body, app) ??
+        fail std.sys.io(.Invalid, "expected a complete lock of universal PyPI wheels")
+    let release = Release { url: packages[0].url.clone(), sha256: packages[0].sha256.clone(), size: packages[0].size }
     let text = body.replace("\r\n", "\n")
     let checked = pin.clone()
+    checked.packages = packages
     checked.identity = graph_label(uv_without_cutoff(text) ?? text.clone())
     checked.slot = wheel_slot(dirs, v.version, checked)
     if v.install_path != "${dirs.installs}/${folder(v.name)}/${checked.slot}" {
@@ -60,6 +62,10 @@ pub fn prepare_wheels(input: Vec<Version>) -> Vec<Version>
 
 priv fn publication_slot(v: Version) -> str {
     if !v.graph_pin { return v.version.clone() }
+    if v.release is .Some(source) && source.aube is .Some(pin) && valid_label(pin.digest) &&
+        v.backend.starts_with("npm:") && v.backend == v.name {
+        return aube_slot(v.version, pin.digest)
+    }
     if v.release is .Some(source) && source.wheel is .Some(pin) &&
         pin.slot != v.version && display_version(v.backend, pin.slot) == v.version {
         return pin.slot.clone()

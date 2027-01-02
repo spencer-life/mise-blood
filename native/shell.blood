@@ -79,24 +79,24 @@ priv fn supported_environment() -> bool needs { std.sys.Env } {
     true
 }
 
-/// Both shells use the same cleanup code. It must still work after the user
+/// Cleanup must still work after the user
 /// leaves a project, changes policy, or removes the original tool directory.
-pub fn deactivation() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(DEACTIVATE)?
+pub fn deactivation(shell: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(if shell == "fish" { FISH_DEACTIVATE } else { DEACTIVATE })?
     0
 }
 
 /// Emit a static shim snippet or explicitly named shell deactivation.
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
-    let shells: Vec<str> = ["bash", "zsh"]
+    let shells: Vec<str> = ["bash", "fish", "zsh"]
     let activate = args.len() == 3 && args[0] == "activate" &&
         ((shells.contains(args[1]) && args[2] == "--shims") || (args[1] == "--shims" && shells.contains(args[2])))
     let deactivate = args.len() == 2 && args[0] == "deactivate" && shells.contains(args[1])
     if !activate && !deactivate {
-        std.sys.Stdio.eprintln("miseblood: expected activate bash|zsh --shims or deactivate bash|zsh")
+        std.sys.Stdio.eprintln("miseblood: expected activate bash|fish|zsh --shims or deactivate bash|fish|zsh")
         return 2
     }
-    if deactivate { return deactivation()? }
+    if deactivate { return deactivation(args[1])? }
     if !supported_environment() {
         std.sys.Stdio.eprintln("miseblood: unsupported shim settings or shell state")
         return 1
@@ -111,7 +111,21 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio } fails { st
         return 1
     }
     if path != dir && !path.starts_with("$dir:") {
-        std.sys.Stdio.write_out(ACTIVATE.replace("@SHIMS@", std.os.shell_quote(dir)))?
+        let script = if args.contains("fish") { FISH_ACTIVATE.replace("@SHIMS@", fish_quote(dir)) }
+            else { ACTIVATE.replace("@SHIMS@", std.os.shell_quote(dir)) }
+        std.sys.Stdio.write_out(script)?
     }
     0
+}
+
+pub fn word(shell: str, value: str) -> str {
+    if shell == "fish" { fish_quote(value) } else { std.os.shell_quote(value) }
+}
+
+// The activated shell can differ from the user's login shell.
+pub fn inferred() -> str needs { std.sys.Env } {
+    let current = std.sys.Env.var_non_empty("__MISEBLOOD_SHELL") ??
+        std.sys.Env.var_non_empty("MISEBLOOD_SHELL") ?? std.sys.Env.var_non_empty("MISE_SHELL") ??
+        std.sys.Env.var("SHELL") ?? ""
+    std.path.file_name(current) ?? ""
 }

@@ -1,0 +1,33 @@
+namespace mbl.runner
+
+// Once a task has failed, only cleanup for a started parent remains
+// eligible. A cleanup task's own prerequisites must still succeed. A
+// post task that launches structured calls also needs all those calls.
+priv fn owes_cleanup(job: Job, plan: Schedule, id: u64) -> bool {
+    if !plan.cleanup[id] || plan.failed_child[id] { return false }
+    for dep in job.required {
+        if !plan.succeeded[dep] { return false }
+    }
+    if job.triggers.is_empty() { return true }
+    for trigger in job.triggers {
+        if plan.started[trigger] { return true }
+    }
+    false
+}
+
+// Cancel unrelated processes immediately, releasing their completion
+// barriers before evaluating cleanup. Keep cleanup already in progress.
+priv fn stop_ordinary(
+    mut plan: Schedule, mut active: Vec<Active>, mut records: Vec<Observation>,
+) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let i: u64 = 0
+    while i < active.len_linear() {
+        if plan.cleanup[active[i].id] { i += 1; continue }
+        let task = active.swap_remove(i) catch { NotFound {} => break }
+        let Active { id, child, script_dir, .. } = move task
+        std.sys.IoChild.abort(move child)
+        remove_script(script_dir)
+        observe_end(mut records, id, .Cancelled, .None)
+        finish(mut plan, id, false, false)
+    }
+}

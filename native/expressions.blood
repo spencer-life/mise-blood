@@ -122,6 +122,15 @@ priv fn expr_join(mut e: Expression, root: str, cwd: str, source: str) -> str fa
     path
 }
 
+// Rust reverses its activation diff for pristine lookups. Never guess a
+// value by reading a variable a foreign shell hook has replaced.
+priv fn pristine_value(name: str) -> Option<str> needs { std.sys.Env } fails { Problem } {
+    if std.sys.Env.var_non_empty("__MISE_DIFF").is_some() {
+        fail unsupported("a pristine environment lookup in an activated Rust mise shell")
+    }
+    std.sys.Env.var(name)
+}
+
 priv fn expr_atom(mut e: Expression, root: str, cwd: str, source: str, env: Changes) -> Option<str>
     needs { std.sys.Env } fails { Problem } {
     expr_space(mut e)
@@ -133,11 +142,12 @@ priv fn expr_atom(mut e: Expression, root: str, cwd: str, source: str, env: Chan
         "cwd" => .Some(cwd.clone())
         "config_root" => .Some(root.clone())
         "config_source" => .Some(source.clone())
+        "tools" => tool_expression(mut e, env.tool_values)?
         "env" | "vars" => {
             let name = if expr_take(mut e, '.') { expr_name(mut e)? }
                 else if expr_take(mut e, '[') {
                     let key = expr_string(mut e)?
-                    if !expr_take(mut e, ']') || !variable_name(key) { fail expr_error() }
+                    if !expr_take(mut e, ']') || (base == "env" && !variable_name(key)) { fail expr_error() }
                     key
                 } else { fail expr_error() }
             if base == "env" { lookup(env, name) } else { env.vars.lookup(name) }
@@ -146,12 +156,7 @@ priv fn expr_atom(mut e: Expression, root: str, cwd: str, source: str, env: Chan
             let args = expr_args(mut e, "name", "default")?
             let name = args.lookup("name") ?? fail expr_error()
             if !variable_name(name) { fail expr_error() }
-            // Rust reverses its activation diff here. Never guess a pristine
-            // value by reading a variable a foreign shell hook has replaced.
-            if std.sys.Env.var_non_empty("__MISE_DIFF").is_some() {
-                fail unsupported("get_env in an activated Rust mise shell")
-            }
-            let value = std.sys.Env.var(name) ?? args.lookup("default") ?? fail invalid("missing environment variable")
+            let value = pristine_value(name)? ?? args.lookup("default") ?? fail invalid("missing environment variable")
             .Some(value)
         }
         _ => fail expr_error()
@@ -215,6 +220,7 @@ priv fn expr_filter(mut e: Expression, incoming: Option<str>, cwd: str) -> str f
         fail unsupported("Unicode case conversion")
     }
     match name {
+        "quote" => std.os.shell_quote(value)
         "upper" => std.text.ascii_upper_str(value)
         "lower" => std.text.ascii_lower_str(value)
         "capitalize" => if value.is_empty() { "" } else {

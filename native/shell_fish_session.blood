@@ -1,0 +1,146 @@
+namespace mbl
+
+// Ordinary commands preserve argv. Only recognized session verbs can change
+// this shell. Parse the pinned binary's selector output as data, never Fish
+// source. Preflight the whole batch before replacing the active environment.
+priv const FISH_SESSION: str = r#"        builtin set -gu --unpath __MBL_TOOL_KEYS
+        function miseblood
+            builtin set -l __binding @EXE@
+            builtin set -l __verb ''
+            builtin set -l __tail
+            builtin set -l __skip no
+            builtin set -l __scope no
+            for __arg in $argv
+                if builtin test -n "$__verb"
+                    builtin set -a __tail "$__arg"
+                    continue
+                end
+                if builtin test "$__skip" = yes
+                    builtin set __skip no
+                    continue
+                end
+                switch "$__arg"
+                    case -q --quiet -S --silent --offline --no-color --no-config-warnings -v -vv --verbose --debug --trace '-j?*' '--jobs=*'
+                    case -j --jobs
+                        builtin set __skip yes
+                    case -C --cd -E -P --env --profile
+                        builtin set __skip yes
+                        builtin set __scope yes
+                    case '-C?*' '--cd=*' '-E?*' '-P?*' '--env=*' '--profile=*' -g -l --local --global --no-env --no-config
+                        builtin set __scope yes
+                    case '*'
+                        builtin set __verb "$__arg"
+                        builtin contains -- "$__verb" shell sh deactivate; or break
+                end
+            end
+            if builtin test "$__scope" = yes; and builtin contains -- "$__verb" shell sh deactivate
+                builtin printf '%s\n' 'miseblood: use the active directory and profile for shell changes' >&2
+                return 1
+            end
+            if builtin test "$__verb" = deactivate
+                if not builtin set -q __tail[1]; or begin; builtin test "$__tail[1]" = fish; and not builtin set -q __tail[2]; end
+                    __miseblood_remove
+                    return $status
+                end
+            end
+            if not builtin contains -- "$__verb" shell sh; or builtin contains -- --help $argv; or builtin contains -- -h $argv
+                if builtin set -q __binding[3]; and builtin test "$__verb" != --upstream
+                    builtin set -fx MISE_ENV "$__binding[3]"
+                end
+                command "$__binding[1]" $argv
+                return $status
+            end
+            builtin set -l __lines
+            if builtin test "$__MBL_FRAME" = v1-fish
+                builtin set __lines (__miseblood_restore original @EXE@ $argv); or return $status
+            else
+                builtin set __lines (command @EXE@ $argv); or return $status
+            end
+            builtin set -q __lines[1]; or return 0
+            builtin set -l __keys
+            builtin set -l __action
+            for __line in $__lines
+                builtin set -l __parts (builtin string split ' ' -- "$__line")
+                builtin set -l __key "$__parts[3]"
+                builtin test "$__parts[1]" = set; or return 1
+                builtin string match -rq '^MISEBLOOD_TOOL_[A-Z0-9]+(_[A-Z0-9]+)*$' -- "$__key"; or return 1
+                if builtin set -q __action[1]; and builtin test "$__action" != "$__parts[2]"
+                    return 1
+                end
+                builtin set __action "$__parts[2]"
+                switch "$__action"
+                    case -gx
+                        builtin string match -rq '^[a-zA-Z0-9._+-]+$' -- "$__parts[4]"; or return 1
+                        builtin set -q __parts[5]; and return 1
+                        builtin set -f __next_$__key "$__parts[4]"
+                    case -eg
+                        builtin set -q __parts[4]; and return 1
+                    case '*'
+                        return 1
+                end
+                if builtin set -qU $__key; or begin; builtin set -q $__key; and not builtin set -qgx $__key; end
+                    builtin printf '%s\n' 'miseblood: protected shell tool variable' >&2
+                    return 1
+                end
+                builtin contains -- "$__key" $__keys; or builtin set -a __keys "$__key"
+            end
+            if builtin test "$__action" = -gx
+                for __key in $__keys
+                    builtin set -l __next __next_$__key
+                    builtin set -fx $__key $$__next
+                end
+                builtin set -l __frame
+                if builtin test "$__MBL_FRAME" = v1-fish
+                    builtin set __frame (__miseblood_restore original @EXE@ hook-env -s fish); or return $status
+                    __miseblood_restore; or return 1
+                else
+                    builtin set __frame (command @EXE@ hook-env -s fish); or return $status
+                end
+                for __key in $__keys
+                    builtin set -ef $__key
+                end
+                builtin printf '%s\n' $__frame | builtin source
+                if builtin test "$pipestatus" != '0 0'
+                    __miseblood_hook
+                    return 1
+                end
+            end
+            for __key in $__keys
+                builtin set -l __old __MBL_TOOL_OLD_$__key
+                builtin set -l __last __MBL_TOOL_LAST_$__key
+                if builtin test "$__action" = -eg
+                    builtin set -eg $__key $__old $__last
+                else
+                    builtin set -l __next __next_$__key
+                    if not builtin set -qgx $__key
+                        builtin set -eg $__old
+                    else if not builtin set -qg $__last; or builtin test "$$__key" != "$$__last"
+                        builtin set -gu --unpath $__old $$__key
+                    end
+                    builtin contains -- "$__key" $__MBL_TOOL_KEYS; or builtin set -ag __MBL_TOOL_KEYS "$__key"
+                    builtin set -gu --unpath $__last $$__next
+                    builtin set -gx $__key $$__next
+                end
+            end
+            if builtin test "$__action" = -eg
+                __miseblood_hook
+            end
+            return 0
+        end
+"#
+
+priv const FISH_SESSION_REMOVE: str = r#"            for __key in $__MBL_TOOL_KEYS
+                builtin string match -rq '^MISEBLOOD_TOOL_[A-Z0-9]+(_[A-Z0-9]+)*$' -- "$__key"; or continue
+                builtin set -l __old __MBL_TOOL_OLD_$__key
+                builtin set -l __last __MBL_TOOL_LAST_$__key
+                if builtin set -qg $__last; and builtin set -qgx $__key; and builtin test "$$__key" = "$$__last"
+                    if builtin set -qg $__old
+                        builtin set -gx $__key $$__old
+                    else
+                        builtin set -eg $__key
+                    end
+                end
+                builtin set -eg $__old $__last
+            end
+            builtin set -eg __MBL_TOOL_KEYS
+"#

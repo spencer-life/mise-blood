@@ -49,10 +49,21 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
     if (args.get_cloned(0) ?? "") == "--_shim" { return run_shim(args)? }
     if (args.get_cloned(0) ?? "") == "--complete-line" { return complete_line(args)? }
     let cli = options(args) catch { problem => return doctor_option_error(args, move problem)? }
-    if cli.verb == "version" {
-        output("${cli_identity()} (mise 2026.12.19 compatibility target)\n")?
-        return 0
+    // Keep prefix policy flags scoped to this invocation. The parser never
+    // scans a child argument vector for installation or confirmation flags.
+    let flags = std.sys.EnvPatch.new()
+    if cli.locked { flags = std.sys.EnvPatch.set(move flags, "MISE_LOCKED", "1") ?? fail invalid("locked mode") }
+    if cli.no_hooks { flags = std.sys.EnvPatch.set(move flags, "MISE_NO_HOOKS", "1") ?? fail invalid("no hooks") }
+    if cli.verb == "en" || cli.verb == "exec" { prepare_shell_command(mut cli)? }
+    if flags.is_empty() { return dispatch_cli(move cli, inherited)? }
+    provide { std.sys.Env.Overlay(move flags) } {
+        dispatch_cli(move cli, inherited)?
     }
+}
+
+priv fn dispatch_cli(move cli: Cli, inherited: Option<std.sys.EnvMap>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random,
+    std.sys.Process, std.sys.ProcSys, ExecDir, mbl.tools.Publish, std.sys.Signals, std.os.EpollSys, std.os.Libc, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    if cli.verb == "version" { return show_version(cli.rest)? }
     if cli.verb == "capabilities" { print_capabilities(cli.rest)?; return 0 }
     if cli.verb == "dirs" { print_dirs(cli.rest)?; return 0 }
     if cli.verb == "status" { return status_command(cli)? }
@@ -63,23 +74,40 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
     }
     if cli.plan_json { return show_task_plan(mut cli)? }
     if cli.verb == "trust" || cli.verb == "untrust" { return grant_command(cli)? }
-    if cli.verb == "completion" || cli.verb == "completions" { return completion_script(cli)? }
+    if cli.verb == "completion" || cli.verb == "complete" || cli.verb == "completions" { return completion_script(cli)? }
+    if cli.verb == "generate" || cli.verb == "gen" || cli.verb == "g" { return generate_command(cli)? }
+    if cli.verb == "bootstrap" || cli.verb == "bs" { return bootstrap_command(cli)? }
     if cli.verb == "deactivate" {
-        if cli.rest.is_empty() { return mbl.shell.deactivation()? }
+        if cli.rest.is_empty() { return mbl.shell.deactivation(mbl.shell.inferred())? }
         return mbl.shell.run(args_for(cli))?
     }
     if cli.verb == "activate" && cli.rest.contains("--shims") {
         check_policy(Project { cwd: "", config_dir: "" })?
-        return mbl.shell.run(args_for(cli))?
+        let opts = shell_options(cli)?
+        return mbl.shell.run(["activate", opts.name.clone(), "--shims"])?
     }
     if cli.verb == "activate" || cli.verb == "hook-env" { return dynamic_shell(cli)? }
+    if cli.verb == "cache" { return cache_command(cli)? }
+    if cli.verb == "shell-alias" { return shell_alias_command(cli)? }
     if cli.verb == "shell" || cli.verb == "sh" { return select_shell_tools(cli)? }
+    if updating_vars(cli) { return update_vars(cli)? }
+    if cli.verb == "set" || cli.verb == "unset" { return environment_command(cli)? }
     let sub = cli.rest.get_cloned(0) ?? ""
+    if cli.verb == "tasks" && (sub == "add" || sub == "set" || sub == "rm" || sub == "remove") {
+        return author_tasks(cli)?
+    }
+    if cli.verb == "tool-alias" || cli.verb == "alias" || cli.verb == "aliases" {
+        match sub {
+            "set" | "add" | "create" | "unset" | "remove" | "rm" | "del" | "delete" => return edit_user_config(cli)?
+            _ => {}
+        }
+    }
+    if cli.verb == "config" && (sub == "get" || sub == "set" || sub == "unset" || sub == "explain") {
+        return config_command(cli)?
+    }
     let selecting = cli.verb == "use" || cli.verb == "unuse"
-    let reading_values = cli.verb == "vars" || (cli.verb == "set" && !(cli.rest.any { s => s.contains("=") }))
-    let setting_edit = cli.verb == "settings" && (cli.rest.contains("set") || cli.rest.contains("unset"))
-    let editing = selecting || setting_edit || (cli.verb == "set" && !reading_values) || cli.verb == "unset" || cli.verb == "fmt" ||
-        (cli.verb == "config" && (sub == "get" || sub == "set" || sub == "unset"))
+    let setting_edit = editing_settings(cli)
+    let editing = selecting || setting_edit || cli.verb == "fmt"
     if editing && cli.verb == "fmt" && (cli.rest.contains("-s") || cli.rest.contains("--stdin")) {
         return mbl.editor.run("", args_for(cli), [])?
     }
@@ -89,6 +117,9 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
     }
     if selecting && (cli.global_only || cli.rest.contains("-g") || cli.rest.contains("--global")) {
         return global_selection(cli)?
+    }
+    if setting_edit && !cli.rest.contains("-l") && !cli.rest.contains("--local") {
+        return edit_user_config(cli)?
     }
     let p = discover(cli)?
     check_policy(p)?
@@ -100,7 +131,8 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
         return 0
     }
     task_settings(mut cli, p)?
-    if reading_values {
+    if cli.verb == "watch" { return watch_tasks(p, cli)? }
+    if cli.verb == "vars" {
         read_values(p, cli)?
         return 0
     }
@@ -122,6 +154,7 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
         }
         if selecting {
             if cli.local_only { fail invalid("tool selection needs the full configuration view") }
+            if cli.verb == "unuse" && !cli.rest.contains("--no-prune") { return unuse_local(p, cli)? }
             if (p.files.any { layer => layer.global }) {
                 return select_over_defaults(p, cli)?
             }
@@ -140,8 +173,21 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
         return 0
     }
     match cli.verb {
+        "plugins" | "p" | "plugin" | "plugin-list" => return plugins(p, cli)?
+        "skills" | "skill" => return skills_command(p, cli)?
+        "sbom" => return sbom_command(p, cli)?
+        "packages" | "pkg" => return packages_command(p, cli)?
+        "deps" | "dep" | "prepare" => return deps_command(p, cli)?
+        "lock" => return lock_command(p, cli)?
+        "install-into" => return install_into(p, cli)?
+        "installs" => return installs(p, cli)?
+        "tool-alias" | "alias" | "aliases" => return mbl.tools.query_aliases(tool_catalog(p)?.aliases, cli.rest)?
+        "sync" => return sync_command(p, cli)?
         "reshim" => return reshim(p, cli)?
+        "tool-stub" => return tool_stub(p, cli, inherited)?
+        "test-tool" => return test_tools(p, cli)?
         "outdated" | "upgrade" | "up" => return update_report(p, cli)?
+        "prune" => return prune_command(p, cli)?
         "latest" | "ls-remote" | "list-remote" | "list-all" => return release_query(p, cli)?
         "backends" | "backend" | "backend-list" | "b" => return mbl.registry.backends(cli.rest)?
         "registry" | "search" => return discover_tools(p, cli)?
@@ -153,7 +199,9 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
                 if cli.global_only || cli.local_only { fail invalid("uninstall requires the full configuration view") }
                 check_tree_policy(p)?
                 let sources = p.files.map { layer => layer.source.clone() }
-                return mbl.tools.uninstall(catalog, cli.rest, sources)?
+                let plugin = mbl.tools.asdf_removal(cli.rest)?
+                if plugin { catalog = plugin_install_catalog(p, catalog)? }
+                return mbl.tools.uninstall(catalog, cli.rest, sources, plugin)?
             }
             if cli.verb == "install" || cli.verb == "i" { return install_tools(p, cli, catalog)? }
             let result = mbl.tools.manage(catalog, args_for(cli), p.cwd, p.trusted)
@@ -174,10 +222,15 @@ priv fn dispatch(args: Vec<str>, inherited: Option<std.sys.EnvMap>) -> u8 needs 
         rest.insert(0, cli.verb.clone()) ?? return 2
         return run_tasks(p, cli, b, rest)?
     }
-    if sub == "deps" || sub == "validate" {
-        show_dependencies(b, cli.rest)?
+    if sub == "edit" { return edit_task(p, b, cli)? }
+    if sub == "plan" { return task_definition_plan(p, b, cli)? }
+    if sub == "validate" { return validate_tasks(p, b, cli.rest)? }
+    if sub == "deps" {
+        show_dependencies(p, b, cli.rest)?
     } else if sub == "info" {
         print_info(b, cli.rest, p)?
+    } else if sub == "log" {
+        task_log(p, b, cli.rest)?
     } else if sub == "history" {
         history(p, b, cli.rest)?
     } else {

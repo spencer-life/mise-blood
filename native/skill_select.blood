@@ -1,0 +1,78 @@
+namespace mbl
+
+priv fn skill_data(p: Project) -> str needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let data = mbl.layout.data_dir()
+    if !separate_stores(data, false, p.files.map { f => f.source.clone() }) {
+        fail invalid("downloaded skills require a separate private data store")
+    }
+    data
+}
+
+priv fn request_from_skill(key: str, spec: toml.Value) -> SkillRequest fails { Problem } {
+    let .Table(fields) = spec else { fail invalid("expected a skill declaration table") }
+    for field in fields {
+        if field.key == "dirs" { continue }
+        match field.key {
+            "source" | "path" | "ref" | "version" => {
+                if !(field.value is .Str(_)) || (spec.get_str(field.key) ?? "").is_empty() {
+                    fail invalid("expected a nonempty skill field")
+                }
+            }
+            _ => fail unsupported("skill transformation or filter")
+        }
+    }
+    let source = spec.get_str("source") ?? fail invalid("missing skill source")
+    let reference = spec.get_str("ref") ?? ""
+    let version = spec.get_str("version") ?? ""
+    let sub = spec.get_str("path") ?? "skills/$key"
+    if !skill_name(key) || !skill_subdir(sub) || (!version.is_empty() && !reference.is_empty()) {
+        fail invalid("invalid skill declaration")
+    }
+    let _ = skill_origin(source, reference)?
+    SkillRequest { source, sub, name: key.clone(), reference, version }
+}
+
+priv fn installed_skill(data: str, pin: SkillPin) -> bool
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let dir = skill_path(data, pin)?
+    if status_stat(dir)?.is_none() { return false }
+    if !usable_skill(dir)? || !(verify_skill_files(dir, pin.checksum) ?? false) {
+        fail invalid("installed skill ${pin.request.name} failed its checksum or ownership check")
+    }
+    true
+}
+
+priv fn skill_lock_input(layer: Layer) -> str
+    needs { std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let file = mbl.tools.lock_path(layer.source)
+    if status_stat(file)?.is_none() { return "" }
+    generation_read(file)?
+}
+
+priv fn skill_source_text(text: str, r: SkillRequest) -> str fails { Problem } {
+    let root = "skills.${lock_key(r.name)}"
+    let before = parsed(text, "skill configuration")?
+    let changes: Vec<toml.EditOp> = []
+    let table = before.get("skills") ?? toml.Value.Table([])
+    if table.get(r.name) is .Some(existing) {
+        if (try request_from_skill(r.name, existing)).ok() == .Some(r.clone()) { return text.clone() }
+        changes.push(.Del { path: root.clone(), if_exists: false })
+    }
+    changes.push(.Set { path: "$root.source", raw_value: r.source.clone(), as_string: true })
+    if r.sub != "skills/${r.name}" { changes.push(.Set { path: "$root.path", raw_value: r.sub.clone(), as_string: true }) }
+    if !r.reference.is_empty() { changes.push(.Set { path: "$root.ref", raw_value: r.reference.clone(), as_string: true }) }
+    if !r.version.is_empty() { changes.push(.Set { path: "$root.version", raw_value: r.version.clone(), as_string: true }) }
+    let result = lock_edit(text, changes)?
+    let next = parsed(result, "updated skill configuration")?
+    let updated = next.get_table("skills") ?? fail invalid("missing skills table after edit")
+    let entry = updated.get(r.name) ?? fail invalid("missing skill entry after edit")
+    if request_from_skill(r.name, entry)? != r { fail invalid("failed to update skill declaration") }
+    result
+}
+
+priv fn skill_cutoff(p: Project, cli: Cli, o: SkillEditOptions) -> i64
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let policy = release_policy(p, "skills", cli.offline)?
+    let age = if o.age.is_empty() { policy.age.clone() } else { o.age.clone() }
+    release_cutoff(age, std.sys.Clock.wall().ns)?
+}

@@ -6,7 +6,7 @@ priv struct ShimLayout {
     binary: std.sys.Stat,
 }
 
-priv fn shim_name(name: str) -> bool {
+pub fn shim_name(name: str) -> bool {
     if name.is_empty() || name.len() > 128 || name.contains("..") || !std.text.is_ascii_alnum(name.byte(0)) ||
         name == "mise" || name == "miseblood" || name == "mise-blood" { return false }
     for i in 0..name.len() {

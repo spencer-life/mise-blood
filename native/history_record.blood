@@ -23,6 +23,7 @@ priv fn save_run(dir: std.os.DirFd, root: str, task: str, event: mbl.runner.Obse
         .Ok => "ok"
         .Failed => "failed"
         .Skipped => "skipped"
+        .Cached => "cached"
         .Cancelled => "cancelled"
         _ => return
     }

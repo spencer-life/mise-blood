@@ -98,6 +98,49 @@ class Install(unittest.TestCase):
     def install(self, status=0):
         return self.invoke("install", "--locked", "--archive", "release", status=status)
 
+    def test_locked_install_consumes_an_existing_managed_lock_without_bootstrap(self):
+        self.release(tar([(NODE, PROGRAM)]))
+        self.config.write_text(
+            '[tools]\nnode = { version = "1", auto_update = "7d" }\n'
+            "[settings]\nlockfile = true\n"
+            '[bootstrap.services]\ndemo = { run = "touch ran" }\n'
+        )
+        before = (self.config.read_bytes(), self.lock.read_bytes())
+        for flags in (
+            ("install", "--locked"),
+            ("--locked", "install"),
+            ("install",),
+        ):
+            plan = self.invoke(*flags, "--dry-run", "--json")
+            self.assertEqual(json.loads(plan.stdout)["missing_count"], 1)
+            self.assertFalse(self.installs.exists())
+        self.install()
+        self.assertTrue((self.version / "bin/node").is_file())
+        self.assertEqual((self.config.read_bytes(), self.lock.read_bytes()), before)
+        self.assertFalse((self.f.project / "ran").exists())
+
+    def test_inspection_never_enables_custom_downloads_or_unknown_selectors(self):
+        self.release(tar([(NODE, PROGRAM)]))
+        self.config.write_text(
+            '[tools]\nnode = { version = "1", version_list_url = '
+            '"https://example.invalid/versions", version_expr = "ignored" }\n'
+        )
+        plan = self.invoke("install", "--locked", "--dry-run", "--json")
+        self.assertEqual(json.loads(plan.stdout)["missing_count"], 1)
+        self.install(1)
+        for custom in (
+            '[hooks]\npostinstall = "touch ran"\n[tools]\nnode = "1"',
+            '[tools]\nnode = {version="1", postinstall="touch ran"}',
+            '[tools]\nnode = {version="1", auto_update=13}',
+            '[tools]\nnode = {version="1", unsupported_field=true}',
+            '[alias.node.versions]\nold="1"\n[tools]\nnode = "old"',
+        ):
+            self.config.write_text(custom)
+            self.invoke("install", "--locked", "--dry-run", "--json", status=1)
+            self.install(1)
+        self.assertFalse(self.installs.exists())
+        self.assertFalse((self.f.project / "ran").exists())
+
     def test_task_only_release_needs_exact_lock_spec_and_local_trust(self):
         self.release(tar([(NODE, PROGRAM)]))
         self.config.write_text(
@@ -516,6 +559,33 @@ class Install(unittest.TestCase):
                 self.assertEqual(marker.read_text(), "busy")
                 marker.unlink()
             self.install()
+
+    def test_frozen_node_accepts_verification_and_github_login_preferences(self):
+        self.release(tar([(NODE, PROGRAM)]))
+        self.config.write_text(
+            self.config.read_text()
+            + "\n[settings.node]\nverify = true\n[settings.github]\n"
+            + "gh_cli_tokens = false\nuse_git_credentials = true\n"
+        )
+        self.install()
+        self.assertEqual(
+            self.invoke("which", "node").stdout.strip(), str(self.version / "bin/node")
+        )
+
+    def test_frozen_node_does_not_skip_source_overrides_or_checksums(self):
+        self.release(tar([(NODE, PROGRAM)]))
+        text = self.config.read_text()
+        for extra in (
+            "node.verify = false",
+            'node.mirror_url = "https://example.invalid"',
+            'github.api_url = "https://example.invalid"',
+        ):
+            self.config.write_text(text + "\n[settings]\n" + extra + "\n")
+            self.install(1)
+        self.config.write_text(text + "\n[settings.node]\nverify = true\n")
+        self.archive.write_bytes(b"wrong payload")
+        self.assertIn("checksum", self.install(1).stderr)
+        self.assertFalse(self.version.exists())
 
     def test_recorded_github_attestation_never_relaxes_a_reverification_policy(self):
         self.release(

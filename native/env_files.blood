@@ -1,0 +1,209 @@
+namespace mbl
+
+priv struct EnvFiles {
+    paths: Vec<str> = [],
+    tools: bool = false,
+    expand: bool = false,
+    find_up: bool = false,
+}
+
+priv fn file_options(value: toml.Value) -> EnvFiles fails { Problem } {
+    if value is .Str(path) { return EnvFiles { paths: [path.clone()] } }
+    let .Table(entries) = value else { fail invalid("expected a file path or a file directive") }
+    let out = EnvFiles {}
+    let found = false
+    for e in entries {
+        match e.key {
+            "path" | "paths" => {
+                if found || (e.key == "paths" && !(e.value is .Array(_))) {
+                    fail invalid("expected path or a paths array")
+                }
+                out.paths = as_list(e.value, "env._.file")?
+                found = true
+            }
+            "tools" => out.tools = value.get_bool("tools") ?? fail invalid("expected a boolean for tools")
+            "expand" => out.expand = value.get_bool("expand") ?? fail invalid("expected a boolean for expand")
+            "find_up" => out.find_up = value.get_bool("find_up") ?? fail invalid("expected a boolean for find_up")
+            "redact" if e.value is .Bool(false) => {}
+            _ => fail unsupported("env._.file option ${e.key}")
+        }
+    }
+    if !found { fail invalid("expected path in env._.file") }
+    out
+}
+
+priv fn env_file_text(file: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, 16 * EXPR_LIMIT)?
+    let data = bytes.view_of()
+    if data.len >= 2 {
+        let bom = std.bytes.load_u16_le(data, 0)
+        if bom == 65534 || bom == 65279 {
+            if data.len % 2 != 0 { fail invalid("invalid UTF-16 environment file") }
+            let units: Vec<u16> = []
+            let i: u64 = 2
+            while i < data.len {
+                units.push(if bom == 65279 { std.bytes.load_u16_le(data, i) } else { std.bytes.load_u16_be(data, i) })
+                i += 2
+            }
+            return std.utf16.utf16_to_utf8_strict(units) ?? fail invalid("invalid UTF-16 environment file")
+        }
+    }
+    let text = bytes.to_str() ?? fail invalid("invalid UTF-8 environment file")
+    if text.starts_with("\u{feff}") { text[3..].clone() } else { text }
+}
+
+priv fn file_data_error() -> Problem {
+    invalid("expected a mapping of plain environment values")
+}
+
+priv fn file_entry(mut values: DotValues, name: str, value: str) fails { Problem } {
+    if name == "sops" { fail unsupported("encrypted environment files") }
+    if values.entries.contains(name) { fail file_data_error() }
+    dot_add(mut values, name, value)?
+}
+
+priv fn json_env(data: str) -> Map<str, str> fails { Problem, std.json.Bad } {
+    let values = DotValues {}
+    let bytes = std.bytes.of_str(data)
+    let cursor = std.json.Cursor.new(bytes)
+    while cursor.next_field()? is .Some(field) {
+        let name = field.key_str()?
+        let v = field.value
+        let value = match v.kind()? {
+            .Bool => if v.as_bool()? { "true" } else { "false" }
+            .Str => v.as_str()?
+            .Number => {
+                let raw = std.bytes.to_str(v.raw()?) ?? fail file_data_error()
+                if raw == "-0" || raw.contains(".") || raw.contains("e") || raw.contains("E") {
+                    std.json.encode(v.as_f64()?)
+                } else {
+                    if raw.starts_with("-") { let _ = v.as_i64()? }
+                    else { let _ = v.as_u64()? }
+                    raw
+                }
+            }
+            _ => fail file_data_error()
+        }
+        file_entry(mut values, name, value)?
+    }
+    if !cursor.at_end() { fail file_data_error() }
+    values.entries
+}
+
+priv fn toml_env(data: str) -> Map<str, str> fails { Problem } {
+    let values = DotValues {}
+    let .Table(entries) = parsed(data, "environment file")? else { fail file_data_error() }
+    for entry in entries {
+        if !(entry.value is .Str(_) || entry.value is .Int(_) || entry.value is .Bool(_)) { fail file_data_error() }
+        file_entry(mut values, entry.key, scalar(entry.value)?)?
+    }
+    values.entries
+}
+
+// YAML is a mapping of scalar text here. Preserve spelling, including leading
+// zeroes and trailing decimal zeroes. Reject aliases, tags and nested values.
+priv fn yaml_env(data: str) -> Map<str, str> fails { Problem } {
+    let options = yaml.Options {
+        max_depth: 8, max_nodes: 65536, max_decoded_bytes: 16 * EXPR_LIMIT,
+        max_alias_expansions: 0, allow_duplicate_keys: false,
+    }
+    let doc = yaml.Doc.parse(data, options) ?? fail file_data_error()
+    let root = doc.root_id() ?? fail file_data_error()
+    if !(doc.kind(root) is .Map) || doc.tag(root).is_some() { fail file_data_error() }
+    let values = DotValues {}
+    let next = doc.first_child(root)
+    while next is .Some(key) {
+        let v = doc.next_child(root, key) ?? fail file_data_error()
+        if !(doc.kind(key) is .Scalar) || !(doc.kind(v) is .Scalar) || doc.is_null(v) ||
+            doc.tag(key).is_some() || doc.tag(v).is_some() { fail file_data_error() }
+        let name = doc.as_str(key) ?? fail file_data_error()
+        let value = doc.as_str(v) ?? fail file_data_error()
+        file_entry(mut values, name, value)?
+        next = doc.next_child(root, v)
+    }
+    values.entries
+}
+
+priv fn read_env_file(mut changes: Changes, project: Project, file: str, expand: bool, dotenv_only: bool = false)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if !std.sys.Fs.exists(file)? { return }
+    let target = std.path.resolve(file)?
+    require_trust(project, file)?
+    if target != file { require_trust(project, target)? }
+    let kind = std.sys.Fs.stat(target)?.kind
+    if kind is .Dir { return }
+    if !(kind is .File) { fail invalid("expected a regular environment file") }
+    let data = env_file_text(target)?
+    let ext = if dotenv_only { "" } else { std.path.extension(file) ?? "" }
+    let structured = ext == "toml" || ext == "json" || ext == "yaml"
+    let entries = match ext {
+        "toml" => toml_env(data)?
+        "json" => json_env(data) ?? fail file_data_error()
+        "yaml" => yaml_env(data)?
+        _ => parse_dotenv(data, changes, expand) ?? fail invalid("invalid dotenv file $file")
+    }
+    let size: u64 = 0
+    for name in entries.keys_view() {
+        let raw = entries.lookup(name) ?? continue
+        let value = if expand && structured { expand_env(raw, changes)? } else { raw }
+        size += value.len()
+        if size > 16 * EXPR_LIMIT { fail invalid("expanded environment file exceeds 16 MiB") }
+        let _ = changes.data_only.insert("env.$name")
+        source_value(mut changes, name, value, file)?
+    }
+}
+
+// The env_file setting is a separate, literal-name dotenv search. It runs
+// after ordinary declarations and their requirements, before activation.
+priv fn configured_env_files(mut changes: Changes, p: Project) needs { std.sys.Env, std.sys.Fs, std.os.Libc }
+    fails { Problem, std.sys.IoError } {
+    if p.config_dir.is_empty() { return }
+    let names: Vec<str> = []
+    for layer in settings_layers(p) {
+        let .Some(settings) = layer.doc.get_table("settings") else { continue }
+        if settings.get("env_file") is .Some(files) {
+            require_trust(p, layer.source)?
+            names = as_list(files, "settings.env_file")?
+        }
+    }
+    if std.sys.Env.var("MISE_ENV_FILE") is .Some(paths) { names = paths.split(":") }
+    if !(names.any { name => !name.is_empty() }) { return }
+    let dirs: Vec<str> = []
+    let dir = p.cwd.clone()
+    while authorized(p, dir)? {
+        dirs.push(dir.clone())
+        dir = std.path.parent(dir) ?? break
+    }
+    dirs.reverse()
+    if dirs.is_empty() { fail invalid("cannot search untrusted directories for environment settings") }
+    for root in dirs {
+        for name in names {
+            if name.is_empty() || (std.path.is_abs(name) && root != p.cwd) { continue }
+            if name.contains("\0") { fail invalid("invalid dotenv filename") }
+            let path = std.path.normalize(std.path.join(root, name))
+            read_env_file(mut changes, p, path, false, true)?
+        }
+    }
+}
+
+priv fn file_directives(mut changes: Changes, value: toml.Value, p: Project, root: str, task: bool)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let items: Vec<toml.Value> = if value is .Array(group) { group.clone() } else { [value.clone()] }
+    for item in items {
+        let files = file_options(item)?
+        if files.tools {
+            if task { fail unsupported("task env file with tools=true") }
+            changes.late.push(.Files(files, root.clone()))
+        } else { load_env_files(mut changes, files, p, root)? }
+    }
+}
+
+test "structured file readers accept flat data and reject nested or protected entries" {
+    assert json_env(r#"{"A":true,"B":4}"#)?.lookup("A") == .Some("true")
+    assert toml_env("A=false\n")?.lookup("A") == .Some("false")
+    assert yaml_env("ZIP: 02134\n")?.lookup("ZIP") == .Some("02134")
+    assert (try yaml_env("A: null\n")).is_err()
+    let nested: Option<Map<str, str>> = try json_env(r#"{"A":{} }"#)
+    assert nested.is_none()
+    assert (try toml_env("sops='data'\n")).is_err()
+}

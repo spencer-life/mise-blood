@@ -1,22 +1,5 @@
 namespace mbl
 
-priv fn timeout_ns(s: str) -> u64 fails { Problem } {
-    if s.is_empty() { return 0 }
-    let i: u64 = 0
-    while i < s.len() && std.text.is_ascii_digit(s.byte(i)) { i += 1 }
-    let factor: u64 = match s[i..] {
-        "ms" => 1000000
-        "s" | "" => 1000000000
-        "m" => 60000000000
-        "h" => 3600000000000
-        "d" => 86400000000000
-        _ => fail unsupported("timeout unit")
-    }
-    let count = numeric(s[0..i])?
-    if count == 0 || count > std.u64.MAX / factor { fail invalid("invalid timeout") }
-    count * factor
-}
-
 priv fn command_line(text: str, shell: str, args: Vec<str>, env: Changes, cwd: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } fails { Problem } {
     let script = text.clone()
     for arg in args {
@@ -36,7 +19,7 @@ priv fn command_line(text: str, shell: str, args: Vec<str>, env: Changes, cwd: s
     cmd
 }
 
-priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catalog: mbl.tools.Catalog, resolved: mbl.tools.Resolved) -> mbl.runner.Job
+priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catalog: mbl.tools.Catalog, resolved: mbl.tools.Resolved, mut nested: Nested) -> mbl.runner.Job
     needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, Problem } {
     if !t.blocked.is_empty() { fail unsupported(t.blocked) }
     if (t.spec.get_bool("interactive") ?? false) || (t.spec.get_bool("raw") ?? false) {
@@ -52,6 +35,11 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
         }
     }
     if t.spec.get("env") is .Some(values) { apply_env(mut env, values, p, t.root)? }
+    for key in call.overrides.keys_view() {
+        let value = call.overrides.lookup(key) ?? fail invalid("missing run.env value")
+        assign(mut env, key, value)?
+    }
+    if !t.entries.is_empty() { nested.passed = env.clone() }
     if t.spec.get("tools").is_some() {
         let scoped = catalog.clone()
         mbl.tools.load(mut scoped, t.spec, t.source, t.root)
@@ -59,9 +47,9 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
         let local = mbl.tools.resolve(scoped)?
         runtime_paths(mut local, p, env)?
         if cli.skip_tools { local.missing.clear() }
-        activate(mut env, local, p)?
+        activate_task(mut env, local, p)?
     } else {
-        activate(mut env, resolved, p)?
+        activate_task(mut env, resolved, p)?
     }
     let cwd = if !cli.task_dir.is_empty() { std.path.join(p.cwd, cli.task_dir) }
         else if t.spec.get_str("dir") is .Some(path) { env_path(path, t.root, p.cwd, env)? }
@@ -89,7 +77,9 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
     let shell = t.spec.get_str("shell") ?? cli.shell.clone()
     let spec = t.usage.clone()
     if !t.file.is_empty() {
-        if !t.run.is_empty() || !shell.is_empty() { fail unsupported("combined file and shell task") }
+        // A configured inline shell also appears in file-task metadata.
+        // Executable files still use their shebang and original argument vector.
+        if !t.run.is_empty() { fail unsupported("combined file and inline task") }
         require_direct_script(p)?
         require_trust(p, file)?
         if std.sys.which(file, .BinaryOnly).is_none() { fail invalid("task file is not executable: $file") }
@@ -115,6 +105,7 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
         job.commands.push(cmd)
         job.display.push(file)
     } else if has_declarations(t.run) {
+        if !t.entries.is_empty() { fail unsupported("task argument declarations mixed with nested run entries") }
         if declarations_disabled(p)? { fail invalid("task argument declarations disabled by settings.task.disable_spec_from_run_scripts") }
         let plan = collect_declarations(t.run, spec, shell)?
         for command in declared_commands(plan, call.args, env, raw_args, mut arguments)? {
@@ -124,26 +115,29 @@ priv fn task_job(t: Task, call: Call, p: Project, cli: Cli, base: Changes, catal
     } else {
         let empty: Vec<str> = []
         for i in 0..t.run.len() {
-            // Trim the source before rendering. Only leading whitespace is
-            // discarded from a rendered script, preserving any final value.
-            let source = expr_trim(t.run[i], "trim")
-            let text = task_render(source, t.root, p.cwd, env, raw_args)?
-            let args = if arguments.forward && i + 1 == t.run.len() { call.args } else { empty }
-            let script = if text.contains("#!") { expr_trim(text, "trim_start") } else { "" }
-            let cmd = if script.starts_with("#!") {
-                shebang_command(mut job, script, args, env, p, cli.dry)?
-            } else { command_line(text, shell, args, env, cwd)? }
-            job.commands.push(cmd)
-            job.display.push(t.run[i].clone())
+            if t.entries.get_view(i) is .Some(entry) {
+                let group = RunGroup { calls: entry_calls(entry, t, p, env, raw_args)? }
+                for script in field_list(entry, "parallel")? {
+                    // Each script competes for an ordinary job slot. The
+                    // parent owns their shared history and freshness checks.
+                    let part = mbl.runner.Job {
+                        name: job.name.clone(), cwd: cwd.clone(), group: true,
+                        quiet: job.quiet, silent: job.silent,
+                    }
+                    inline_command(mut part, script, empty, shell, env, p, t.root, raw_args, cli.dry)?
+                    configure_commands(mut part, arguments.env, timeout)
+                    group.scripts.push(part)
+                }
+                let before = job.commands.len()
+                job.stages.push(mbl.runner.Stage { before })
+                nested.groups.push(group)
+            } else {
+                let args = if arguments.forward && i + 1 == t.run.len() { call.args } else { empty }
+                inline_command(mut job, t.run[i], args, shell, env, p, t.root, raw_args, cli.dry)?
+            }
         }
     }
-    for cmd in mut job.commands {
-        cmd.env = .Some(arguments.env.clone())
-        cmd.cwd = cwd.clone()
-        cmd.stdout = .Inherit
-        cmd.stderr = .Inherit
-        cmd.timeout_ns = timeout
-    }
+    configure_commands(mut job, arguments.env, timeout)
     job
 }
 
@@ -181,13 +175,30 @@ priv struct PreparedTasks {
     jobs: Vec<mbl.runner.Job>,
     cfg: RunSettings,
     budget: u64,
+    multiple: bool,
 }
 
-priv fn task_requests(cli: Cli, rest: Vec<str>) -> Vec<Call> fails { Problem } {
-    if cli.output_mode != "" && cli.output_mode != "interleave" && cli.output_mode != "silent" {
-        fail unsupported("task output mode ${cli.output_mode}")
+priv fn task_requests(b: Book, cli: Cli, rest: Vec<str>) -> Vec<Call> fails { Problem } {
+    let _ = task_style(cli.output_mode)?
+    if cli.task_tags.is_empty() { return requests(rest)? }
+    let calls: Vec<Call> = if rest.is_empty() { [Call { name: "**" }] } else { requests(rest)? }
+    let selected: Vec<Call> = []
+    // Filter only requests. A matching root still needs every prerequisite
+    // and every follow-up regardless of their own tags.
+    for call in calls {
+        for name in expand_names(b, call.name)? {
+            let .Some(t) = b.tasks.get_view(name) else { fail invalid("missing task") }
+            if has_tag(t, cli.task_tags) {
+                selected.push(Call { name: name.clone(), args: call.args.clone(), help: call.help })
+            }
+        }
     }
-    requests(rest)?
+    if selected.is_empty() {
+        let labels = std.text.join(cli.task_tags, " or ")
+        if calls[0].name == "**" { fail invalid("no task has the tag $labels") }
+        fail invalid("no task matching ${calls[0].name} has the tag $labels")
+    }
+    selected
 }
 
 // Both execution and JSON inspection validate the entire graph here. This
@@ -197,14 +208,23 @@ priv fn prepare_tasks(p: Project, cli: Cli, b: Book, requested: Vec<Call>) -> Pr
     let cfg = run_settings(p, cli)?
     if cli.timeout is .Some(limit) && limit.is_empty() { fail invalid("missing timeout") }
     let budget = timeout_ns(cfg.timeout)?
-    let plan = plan_tasks(b, requested, cfg.skip_deps)?
+    if cli.retry is .Some(count) && count > 4294967295 { fail invalid("task retry is out of range") }
+    let retry_enabled = false
+    let plan = plan_tasks(p, b, requested, cfg.skip_deps)?
+    let prefix = cli.jobs > 1 && !linear_tasks(plan)
+    let multiple = plan.order.len() > 1
     let scopes: Map<str, TaskScope> = Map.new()
     let positions: Vec<u64> = Vec.filled(plan.calls.len(), 0)
     let jobs: Vec<mbl.runner.Job> = []
     // Prepare and validate every command before giving the scheduler any work.
     // An unsupported feature or bad edge can never trigger a partial retry.
-    for index in plan.order {
+    let inherited: Map<u64, Changes> = Map.new()
+    let i: u64 = 0
+    while i < plan.order.len() {
+        let index = plan.order[i]
+        i += 1
         let call = plan.calls[index]
+        let nested = Nested {}
         let .Some(t) = b.tasks.get_view(call.name) else { fail invalid("unknown task: ${call.name}") }
         // Skipped definitions can still introduce dependencies and ordering.
         require_trust(p, t.source)?
@@ -220,26 +240,53 @@ priv fn prepare_tasks(p: Project, cli: Cli, b: Book, requested: Vec<Call>) -> Pr
                 skip: true, group: t.run.is_empty() && t.file.is_empty(),
             }
         } else {
-            if cfg.hash_sources && !t.sources.is_empty() && !cli.force {
-                fail unsupported("content-hash source freshness")
-            }
             let root = if t.global { p.cwd } else { t.root }
             if !scopes.contains(root) { scopes.insert(root.clone(), scope_for(p, root, cli)?) }
             let .Some(ctx) = scopes.get_view(root) else { fail invalid("missing project scope") }
-            task_job(t, call, p, cli, ctx.base, ctx.catalog, ctx.resolved)?
+            if call.owner is .Some(owner) {
+                let .Some(base) = inherited.get_view(owner) else { fail invalid("missing parent task environment") }
+                task_job(t, call, p, cli, base, ctx.catalog, ctx.resolved, mut nested)?
+            } else {
+                task_job(t, call, p, cli, ctx.base, ctx.catalog, ctx.resolved, mut nested)?
+            }
         }
+        task_streams(mut job, t, p, cli, cfg, prefix)?
+        job.rank = index
+        if !retry_enabled && (cli.retry.is_some() || (t.retry ?? 0) > 0) {
+            task_experimental(p, "task retries")?
+            retry_enabled = true
+        }
+        // Only retry ordinary scripts. Repeating a stage would also
+        // repeat unrelated nested tasks that have already succeeded.
+        if !job.skip && t.entries.is_empty() && !(t.spec.get_bool("interactive") ?? false) {
+            job.retry = cli.retry ?? t.retry ?? 0
+        }
+        if !job.skip && (t.cache.enabled || t.cache.sandbox || t.cache.audit) {
+            job.artifact = task_artifact(p, cli, cfg, t, call, job)?
+        }
+        if !job.sources.is_empty() { job.freshness = freshness_config(t, call, job, cfg.hash_sources) }
         for dep in call.deps { job.deps.push(positions[dep]) }
-        positions[index] = jobs.len()
+        for trigger in call.triggers { job.triggers.push(positions[trigger]) }
+        for dep in call.required { job.required.push(positions[dep]) }
+        let position = jobs.len()
+        positions[index] = position
+        if call.owner is .Some(owner) {
+            jobs[positions[owner]].stages[call.stage].members.push(position)
+        }
         jobs.push(job)
+        if !nested.groups.is_empty() {
+            inherited.insert(index, nested.passed)
+            prepare_groups(p, b, mut plan, mut positions, mut jobs, index, nested.groups, cfg.skip_deps)?
+        }
     }
-    PreparedTasks { plan, positions, jobs, cfg, budget }
+    PreparedTasks { plan, positions, jobs, cfg, budget, multiple }
 }
 
 priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
     std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.ProcSys,
     std.sys.Signals, std.os.EpollSys, std.os.Libc, std.sys.Clock
 } fails { std.sys.IoError, Problem } {
-    let requested = task_requests(cli, rest)?
+    let requested = task_requests(b, cli, rest)?
     for req in requested {
         if !req.help { continue }
         let .Some(t) = b.tasks.get_view(canonical_name(b, req.name)) else { fail invalid("unknown task: ${req.name}") }
@@ -249,10 +296,11 @@ priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
         if !t.usage.is_empty() { output("${terminal_block(t.usage)}\n")? }
         return 0
     }
-    let PreparedTasks { jobs, cfg, budget, .. } = prepare_tasks(p, cli, b, requested)?
+    let PreparedTasks { jobs, cfg, budget, multiple, .. } = prepare_tasks(p, cli, b, requested)?
     let opts = mbl.runner.Options {
         jobs: cli.jobs, quiet: cfg.quiet, silent: cli.silent || cli.output_mode == "silent",
-        timings: cli.timings ?? false, equal_mtime_is_fresh: cfg.equal_mtime, timeout_ns: budget,
+        timings: cli.timings ?? false, total_timing: multiple && cli.timings != .Some(false),
+        equal_mtime_is_fresh: cfg.equal_mtime, timeout_ns: budget,
         force: cli.force, dry_run: cli.dry, continue_on_error: cli.keep_going,
     }
     if cli.dry || !cfg.history || cfg.history_limit <= 0 { return mbl.runner.run(jobs, opts) }
@@ -270,5 +318,5 @@ priv fn run_tasks(p: Project, cli: Cli, b: Book, rest: Vec<str>) -> u8 needs {
 test "duration parsing rejects overflow without a trap" {
     assert timeout_ns("5m")? == 300000000000
     assert (try timeout_ns("18446744073709551615h")).is_err()
-    assert (try timeout_ns("1month")).is_err()
+    assert (try timeout_ns("1unknown")).is_err()
 }

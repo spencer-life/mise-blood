@@ -1,0 +1,192 @@
+namespace mbl.tools
+
+// asdf plugins are responsible for obtaining their own tools. Vfox returns
+// an archive URL and digest, so it uses the ordinary archive receipt.
+priv const ASDF_RECEIPT: str = ".miseblood-asdf.toml"
+priv const ASDF_BACKEND: str = ".mise.backend.toml"
+
+priv fn plugin_metadata(name: str, backend: str) -> str {
+    "short = \"$name\"\nfull = \"$backend\"\nexplicit_backend = false\n"
+}
+
+priv fn asdf_file(dir: std.os.DirFd, name: str, expected: str)
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let file = owned_regular(dir, name, false)?
+    defer std.os.close_quiet(move file)
+    let bytes = std.sys.Fs.read_regular_bounded_fd(file, 4096) ?? fail bad_archive()
+    if bytes != std.bytes.of_str(expected) { fail bad_archive() }
+}
+
+priv fn asdf_write(dir: std.os.DirFd, name: str, value: str) needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = new_member(dir, name, false)?
+    defer std.os.close_quiet(move fd)
+    std.os.write_all(fd, value)?
+}
+
+pub fn plugin_request(v: Version, version: str, kind: str) -> Version needs { std.sys.Env } fails { std.sys.IoError } {
+    let dirs = roots()
+    let slot = folder(v.name)
+    let dir = "${dirs.installs}/$slot"
+    if (kind != "asdf" && kind != "vfox") || !asset_label(v.name) || !asset_label(slot) ||
+        !v.may_fetch || v.graph_pin || v.linked || v.installed ||
+        v.release.is_some() || v.install_path != "$dir/${v.version}" || v.requested.starts_with("path:") ||
+        (!asset_label(version) && version != "*") || version == "system" {
+        fail std.sys.io(.Denied, "expected an unlocked, unoccupied plugin tool request")
+    }
+    let request = v.clone()
+    request.backend = "$kind:${v.name}"
+    request.version = version.clone()
+    request.install_path = "$dir/$version"
+    request
+}
+
+// A sidecar covers every version under the same folder. Never silently
+// adopt a pre-existing tool directory or relabel another backend's slots.
+pub fn check_plugin_destinations(versions: Vec<Version>)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    check_destinations(versions, "")?
+    let dirs = roots()
+    let seen: Set<str> = Set.new()
+    let names: Map<str, str> = Map.new()
+    for v in versions {
+        let slug = folder(v.name)
+        if !seen.insert(v.install_path.clone()) || (names.lookup(slug) ?? v.name.clone()) != v.name {
+            fail std.sys.io(.Invalid, "duplicate or conflicting plugin installation")
+        }
+        names.insert(slug.clone(), v.name.clone())
+        let path = "${dirs.installs}/$slug"
+        if !absent(path) {
+            let dir = pinned_root(path) ?? fail std.sys.io(.Denied, "invalid plugin tool directory")
+            defer std.os.DirFd.close_quiet(move dir)
+            asdf_file(dir, ASDF_BACKEND, plugin_metadata(v.name, v.backend)) ??
+                fail std.sys.io(.Denied, "expected a matching plugin backend record")
+        }
+    }
+}
+
+// Require a relocatable tree with real files. The recorded executable
+// directories are checked separately under pinned descriptors.
+// Reject links, devices, shared write access and attempts to inject receipts.
+priv fn asdf_tree(path: str) needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let pending: Vec<str> = [""]
+    let count: u64 = 0
+    while (try pending.pop()).ok() is .Some(relative) {
+        let base = std.path.join(path, relative)
+        let dir = pinned_root(base)?
+        defer std.os.DirFd.close_quiet(move dir)
+        owned_dir(dir)?
+        let cursor = std.os.DirCursor.new()
+        let buffer = std.bytes.Bytes.new()
+        while cursor.next(dir, mut buffer, 4096)? is .Some(entry) {
+            let name = std.text.from_utf8_slice(buffer.view_of()[entry.name_off..entry.name_off + entry.name_len]) ??
+                fail bad_archive()
+            let child = if relative.is_empty() { name.clone() } else { "$relative/$name" }
+            count += 1
+            if count > MAX_ENTRIES || !checked_name(child) || child.starts_with(".mise") ||
+                child == "incomplete" || child == "postinstall-token" { fail bad_archive() }
+            let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+            let info = std.sys.stat_meta(raw)
+            if (info.mode & 0o7022) != 0 || info.file_id().is_none() ||
+                std.os.current_euid() != .Some(std.sys.stat_uid(raw)) { fail bad_archive() }
+            if info.kind is .Dir { pending.push(child); continue }
+            if !(info.kind is .File) || info.nlink != 1 { fail bad_archive() }
+        }
+    }
+}
+
+pub fn stage_asdf(work: str, v: Version, paths: Vec<str>) -> Vec<str>
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let path = "$work/payload"
+    asdf_tree(path) ?? fail std.sys.io(.Denied, "expected a safe asdf tool tree")
+    let dir = pinned_root(path) ?? fail std.sys.io(.Denied, "unsafe asdf installation")
+    defer std.os.DirFd.close_quiet(move dir)
+    asdf_programs(dir, paths) ?? fail std.sys.io(.Denied, "expected regular asdf executables")
+    let marker = asdf_receipt(v.name, v.version, paths)
+    if marker.len() > 4096 { fail std.sys.io(.Invalid, "oversized asdf installation receipt") }
+    asdf_write(dir, ASDF_RECEIPT, marker) ?? fail std.sys.io(.Denied, "cannot record asdf installation")
+    asdf_bins(v.install_path, paths)
+}
+
+// Publish the sidecar and the first version together. Later versions use
+// the existing directory and the same no-replace primitive and version lock.
+priv fn publish_asdf_slot(dirs: Roots, data: str, work: str, v: Version)
+    needs { std.sys.Fs, std.os.Libc, Publish } fails { std.os.Errno } {
+    let slug = folder(v.name)
+    let lock = slot_lock(dirs, slug, v.version)?
+    defer std.os.close_quiet(move lock)
+    if !valid_slot(dirs, v) { fail bad_archive() }
+    let root = pinned_root(data)?
+    defer std.os.DirFd.close_quiet(move root)
+    owned_dir(root)?
+    let installs = subdir(root, "installs")?
+    defer std.os.DirFd.close_quiet(move installs)
+    owned_dir(installs)?
+    let stage = pinned_root(work)?
+    defer std.os.DirFd.close_quiet(move stage)
+    owned_dir(stage)?
+    let payload = stage.open_dir_at_nofollow("payload")?
+    defer std.os.DirFd.close_quiet(move payload)
+    owned_dir(payload)?
+    if v.backend == "vfox:${v.name}" {
+        if v.release.is_none() { fail bad_archive() }
+        check_vfox_slot(payload, v)?
+    } else {
+        if v.backend != "asdf:${v.name}" { fail bad_archive() }
+        let paths = asdf_read_paths(payload, v.name, v.version)?
+        if asdf_bins(v.install_path, paths) != v.bins { fail bad_archive() }
+        asdf_programs(payload, paths)?
+    }
+    if absent("${dirs.installs}/$slug") {
+        stage.mkdir_at_bytes("first", 0o700)?
+        let first = stage.open_dir_at_nofollow("first")?
+        defer std.os.DirFd.close_quiet(move first)
+        asdf_write(first, ASDF_BACKEND, plugin_metadata(v.name, v.backend))?
+        move_slot(stage, "payload", first, v.version)?
+        move_slot(stage, "first", installs, slug)?
+    } else {
+        let existing = installs.open_dir_at_nofollow(slug)?
+        defer std.os.DirFd.close_quiet(move existing)
+        owned_dir(existing)?
+        asdf_file(existing, ASDF_BACKEND, plugin_metadata(v.name, v.backend))?
+        move_slot(stage, "payload", existing, v.version)?
+    }
+}
+
+pub fn publish_plugin_tools(stage: str, versions: Vec<Version>, quiet: bool)
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.os.Libc, Publish } fails { std.sys.IoError } {
+    let dirs = roots()
+    let data = store_data(dirs)?
+    check_plugin_destinations(versions)?
+    for path in [dirs.cache.clone(), dirs.state.clone()] {
+        ensure_store(path) ?? fail std.sys.io(.Denied, "unsafe cache or state directory")
+    }
+    for i in 0..versions.len() {
+        let v = versions[i]
+        publish_asdf_slot(dirs, data, "$stage/$i", v) ??
+            fail std.sys.io(.Denied, "busy or unsafe plugin installation slot: ${v.name}@${v.version}")
+        if !quiet { std.sys.Stdio.eprintln("miseblood ${v.name}@${v.version}  ⇢ installed") }
+    }
+}
+
+// A renamed tool, a modified sidecar or an archive pin cannot claim the
+// result of an install script. Checking identity never invokes the plugin.
+priv fn verify_asdf_record(dirs: Roots, v: Version) -> Vec<str>
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let path = "${dirs.installs}/${folder(v.name)}"
+    if v.backend != "asdf:${v.name}" || v.install_path != "$path/${v.version}" ||
+        !absent("${v.install_path}/.miseblood.toml") || !absent("${v.install_path}/.mise-bins") ||
+        v.linked || v.release.is_some() || v.graph_pin { fail bad_archive() }
+    let tool = pinned_root(path)?
+    defer std.os.DirFd.close_quiet(move tool)
+    owned_dir(tool)?
+    asdf_file(tool, ASDF_BACKEND, plugin_metadata(v.name, v.backend))?
+    let slot = tool.open_dir_at_nofollow(v.version)?
+    defer std.os.DirFd.close_quiet(move slot)
+    owned_dir(slot)?
+    let paths = asdf_read_paths(slot, v.name, v.version)?
+    for path in paths {
+        let bin = asdf_bin(slot, path)?
+        std.os.DirFd.close_quiet(move bin)
+    }
+    asdf_bins(v.install_path, paths)
+}

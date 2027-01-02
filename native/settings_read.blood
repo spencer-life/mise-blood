@@ -2,15 +2,70 @@ namespace mbl
 
 priv struct SettingRow {
     key: str,
-    value: str,
-    source: str,
+    value: toml.Value,
+    source: str = "",
 }
 
-// Keep a row per declaration for the human-readable source report. JSON
-// and get merge individual leaves, so a local task setting keeps siblings
-// inherited from a parent or global file.
+priv struct SettingOptions {
+    listing: bool = false,
+    local: bool = false,
+    all: bool = false,
+    complete: bool = false,
+    format: str = "",
+    key: str = "",
+}
+
+priv fn setting_options(cli: Cli) -> SettingOptions fails { Problem } {
+    let opts = SettingOptions {}
+    let rest: Vec<str> = []
+    for arg in cli.rest {
+        match arg {
+            "-l" | "--local" if !opts.local => opts.local = true
+            "-a" | "--all" if !opts.all => opts.all = true
+            "-J" | "--json" if opts.format.is_empty() => opts.format = "json"
+            "-T" | "--toml" if opts.format.is_empty() => opts.format = "toml"
+            "--json-extended" if opts.format.is_empty() => opts.format = "extended"
+            "--complete" if !opts.complete => opts.complete = true
+            _ if arg.starts_with("-") || arg.contains("=") => fail unsupported("settings option or write operation")
+            _ => rest.push(arg.clone())
+        }
+    }
+    let first = rest.get_cloned(0) ?? ""
+    opts.listing = rest.is_empty() || first == "ls" || first == "list"
+    let key = if opts.listing && rest.len() <= 2 { rest.get_cloned(1) ?? "" }
+        else if first == "get" && rest.len() == 2 && opts.format.is_empty() && !opts.all { rest[1].clone() }
+        else if first != "get" && rest.len() == 1 { first }
+        else { fail unsupported("settings arguments") }
+    if (!opts.listing && key.is_empty()) || key.len() > 4096 { fail invalid("expected a setting name") }
+    opts.key = match key {
+        "pipx" => "pypi"
+        "pipx.uvx" => "pypi.uvx"
+        "pipx.registry_url" => "pypi.registry_url"
+        _ => key
+    }
+    opts
+}
+
+priv fn merge_setting_lists(key: str, base: toml.Value, next: toml.Value) -> toml.Value {
+    if key != "aqua.registries" && key != "minimum_release_age_excludes" &&
+        key != "idiomatic_version_file_enable_tools" { return next.clone() }
+    let .Array(previous) = base else { return next.clone() }
+    let .Array(items) = next else { return next.clone() }
+    let combined = if key == "aqua.registries" { items.clone() } else { previous.clone() }
+    let remaining = if key == "aqua.registries" { previous.clone() } else { items.clone() }
+    for item in remaining { combined.push(item.clone()) }
+    let seen: std.Set<str> = std.Set.new()
+    let unique: Vec<toml.Value> = []
+    for item in combined {
+        if item is .Str(name) && seen.insert(name.clone()) { unique.push(item.clone()) }
+    }
+    .Array(unique)
+}
+
+// Keep a row per declaration for the human-readable source report. The
+// effective view merges leaves, preserving siblings inherited from a parent.
 priv fn merge_settings(base: toml.Value, next: toml.Value, mut rows: Vec<SettingRow>,
-    source: str, prefix: str, depth: u64, listing: bool, local: bool) -> toml.Value fails { Problem } {
+    layer: Layer, prefix: str, depth: u64, catalog: Map<str, SettingMeta>) -> toml.Value fails { Problem } {
     if depth > 32 { fail invalid("settings are too deeply nested") }
     let .Table(earlier) = base else { fail invalid("conflicting settings") }
     let .Table(fields) = next else { fail invalid("expected a settings table") }
@@ -26,75 +81,147 @@ priv fn merge_settings(base: toml.Value, next: toml.Value, mut rows: Vec<Setting
     }
     for entry in ordered {
         let name = "$prefix${entry.key}"
-        if !valid_setting_type(name, entry.value) { fail invalid("invalid setting type") }
-        if entry.value is .Table(_) {
-            let prev = base.get(entry.key) ?? toml.Value.Table([])
-            let child = merge_settings(prev, entry.value, mut rows, source, "$name.", depth + 1, listing, local)?
-            if child is .Table(items) && items.is_empty() { continue }
-            entries.push(toml.Entry { key: entry.key.clone(), value: child })
-        } else {
-            let value = if listing { normalized_setting(name, entry.value) } else { entry.value.clone() }
-            if listing {
-                // A full upstream catalogue is needed to filter hidden settings
-                // safely when listing other scopes.
-                if !local && setting(name).is_none() && !legacy_task_setting(name) {
-                    fail unsupported("listing this settings catalogue")
+        if sensitive_setting(name) { continue }
+        if entry.key.contains(".") { fail invalid("ambiguous setting key") }
+        if catalog.lookup(name) is .Some(meta) {
+            let value = checked_setting(meta, entry.value)?
+            if name == "aqua.registries" && value is .Array(items) {
+                let registries: Vec<toml.Value> = []
+                for item in items {
+                    let .Str(path) = item else { fail invalid("invalid registry entry") }
+                    if path.contains(":") { registries.push(item.clone()) }
+                    else { registries.push(.Str("file://${std.path.normalize(std.path.join(layer.root, path))}")) }
                 }
-                rows.push(SettingRow { key: name, value: mbl.editor.scalar(value, true), source: source.clone() })
+                value = .Array(registries)
+            }
+            rows.push(SettingRow { key: name.clone(), value: value.clone(), source: layer.source.clone() })
+            if base.get(entry.key) is .Some(previous) {
+                value = merge_setting_lists(name, previous, value)
             }
             entries.push(toml.Entry { key: entry.key.clone(), value })
+        } else if entry.value is .Table(_) {
+            let prev = base.get(entry.key) ?? toml.Value.Table([])
+            let child = merge_settings(prev, entry.value, mut rows, layer, "$name.", depth + 1, catalog)?
+            if child is .Table(items) && items.is_empty() { continue }
+            entries.push(toml.Entry { key: entry.key.clone(), value: child })
+        } else { fail invalid("unknown setting") }
+    }
+    .Table(entries)
+}
+
+priv fn selected_setting(key: str, opts: SettingOptions) -> bool {
+    if opts.listing && hidden_setting(key) { return false }
+    opts.key.is_empty() || key == opts.key || key.starts_with("${opts.key}.")
+}
+
+priv fn extended_setting(meta: SettingMeta, row: SettingRow) -> toml.Value {
+    let fields: Vec<toml.Entry> = [
+        toml.Entry { key: "value", value: row.value.clone() },
+        toml.Entry { key: "type", value: .Str(setting_type_label(meta.kind)) },
+        toml.Entry { key: "description", value: .Str(meta.description.clone()) },
+    ]
+    if !row.source.is_empty() { fields.push(toml.Entry { key: "source", value: .Str(row.source.clone()) }) }
+    .Table(fields)
+}
+
+// Group each level in insertion order. The path comes exclusively from the
+// bundled schema, so literal map-entry keys never become command paths.
+priv fn setting_tree(values: Map<str, toml.Value>, prefix: str) -> toml.Value {
+    let entries: Vec<toml.Entry> = []
+    let seen: std.Set<str> = std.Set.new()
+    for name in values.keys_view() {
+        if !name.starts_with(prefix) { continue }
+        let suffix = name[prefix.len()..]
+        if (try std.text.split_once(suffix, ".")) is .Ok(parts) {
+            if seen.insert(parts.before.clone()) {
+                entries.push(toml.Entry { key: parts.before.clone(), value: setting_tree(values, "$prefix${parts.before}.") })
+            }
+        } else if values.lookup(name) is .Some(value) {
+            entries.push(toml.Entry { key: suffix.clone(), value: value.clone() })
         }
     }
     .Table(entries)
 }
 
+priv fn print_setting_rows(rows: Vec<SettingRow>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if rows.is_empty() { output("\n")?; return }
+    let keys: u64 = 0
+    let width: u64 = 0
+    let text: Vec<str> = []
+    for row in rows {
+        let value = mbl.editor.scalar(row.value, true)
+        keys = std.num.max(keys, row.key.len())
+        width = std.num.max(width, value.len())
+        text.push(value)
+    }
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let gap = std.text.repeat(" ", width - text[i].len() + 1)
+        let source = if row.source.is_empty() { "" } else { "$gap${row.source}" }
+        output("${pad(row.key, keys)}${text[i]}$source\n")?
+    }
+}
+
 priv fn read_settings(p: Project, cli: Cli) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { Problem, std.sys.IoError } {
-    let local = false
-    let json = false
-    let rest: Vec<str> = []
-    for arg in cli.rest {
-        match arg {
-            "-l" | "--local" if !local => local = true
-            "-J" | "--json" if !json => json = true
-            _ if arg.starts_with("-") || arg.contains("=") => fail unsupported("settings option or write operation")
-            _ => rest.push(arg.clone())
+    let opts = setting_options(cli)?
+    let catalog = setting_catalog()?
+    if opts.listing && opts.complete {
+        let names = catalog.keys()
+        names.sort()
+        for key in names {
+            let meta = catalog.lookup(key) ?? continue
+            output("$key:${meta.description.replace(":", "\\:")}\n")?
         }
+        return
     }
-    let first = rest.get_cloned(0) ?? ""
-    let listing = rest.is_empty() || ((first == "ls" || first == "list") && rest.len() == 1)
-    let key = if listing { "" }
-        else if first == "get" && rest.len() == 2 && !json { rest[1].clone() }
-        else if first != "get" && rest.len() == 1 && !json { first }
-        else { fail unsupported("settings arguments") }
-    if !listing && (key.is_empty() || key.len() > 4096) { fail invalid("expected a setting name") }
-    let target = if local { local_settings_source(p) } else { "" }
+    let target = if opts.local { local_settings_source(p) } else { "" }
     let table: toml.Value = .Table([])
-    let rows: Vec<SettingRow> = []
+    let declared: Vec<SettingRow> = []
     for layer in p.files {
-        if local && (layer.global || layer.source != target) { continue }
+        if opts.local && (layer.global || layer.source != target) { continue }
         let .Some(doc) = layer.doc.get("settings") else { continue }
         require_trust(p, layer.source)?
-        table = merge_settings(table, doc, mut rows, layer.source, "", 0, listing, local)?
+        table = merge_settings(table, doc, mut declared, layer, "", 0, catalog)?
     }
-    if !listing {
-        let value = effective_setting(table, key, cli, local)?
-        if value is .Array(_) { output("${mbl.editor.scalar(value, true)}\n")? }
-        else { output("${scalar(value)?}\n")? }
-    } else if json {
-        let text = std.json.format_pretty(toml.encode_json(table, false)) ?? fail invalid("invalid JSON setting")
-        output("$text\n")?
-    } else if rows.is_empty() { output("\n")? }
-    else {
-        let keys: u64 = 0
-        let width: u64 = 0
-        for row in rows {
-            keys = std.num.max(keys, row.key.len())
-            width = std.num.max(width, row.value.len())
-        }
-        for row in rows {
-            let gap = std.text.repeat(" ", width - row.value.len() + 1)
-            output("${pad(row.key, keys)}${row.value}$gap${row.source}\n")?
-        }
+    if !opts.listing && catalog.contains(opts.key) {
+        let value = known_setting(table, opts.key, cli, opts.local, catalog)?
+        output("${mbl.editor.scalar(value, !(value is .Str(_)))}\n")?
+        return
     }
+    let rows: Vec<SettingRow> = []
+    if !opts.listing || (opts.all && !opts.local) {
+        let last: Option<SettingRow> = .None
+        for meta in catalog.values_view() {
+            if !selected_setting(meta.key, opts) { continue }
+            let .Some(value) = catalog_value(table, meta, cli, opts.local, catalog)? else { continue }
+            let row = SettingRow { key: meta.key.clone(), value }
+            // The upstream runtime appends its computed compilation mode.
+            if meta.key == "all_compile" { last = .Some(row) } else { rows.push(row) }
+        }
+        if last is .Some(row) { rows.push(row.clone()) }
+    }
+    if opts.listing {
+        for row in declared {
+            if selected_setting(row.key, opts) { rows.push(row.clone()) }
+        }
+        if opts.format.is_empty() { print_setting_rows(rows)?; return }
+    }
+    let values: Map<str, toml.Value> = Map.new()
+    for row in rows {
+        let meta = catalog.lookup(row.key) ?? fail invalid("unknown setting")
+        let value = if opts.format == "extended" && opts.listing { extended_setting(meta, row) }
+            else { row.value.clone() }
+        values.insert(row.key.clone(), value)
+    }
+    if !opts.listing {
+        if values.is_empty() { fail invalid("setting is not set") }
+        output("${mbl.editor.scalar(setting_tree(values, "${opts.key}."), true)}\n")?
+        return
+    }
+    let result = setting_tree(values, "")
+    let text = ""
+    if opts.format == "toml" { mbl.editor.render_table(mut text, result, []) }
+    else { text = std.json.format_pretty(toml.encode_json(result, false)) ?? fail invalid("invalid JSON setting") }
+    output("$text\n")?
 }

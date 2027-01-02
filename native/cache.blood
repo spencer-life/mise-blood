@@ -1,0 +1,136 @@
+namespace mbl
+
+priv struct CacheOptions {
+    action: str,
+    tools: Vec<str> = [],
+    selector: Option<str> = .None,
+    dry: bool = false,
+    verbose: bool = false,
+    quiet: bool = false,
+    json: bool = false,
+    outdate: bool = false,
+}
+
+@derive(std.Json)
+priv struct CacheReport {
+    action: str,
+    dry_run: bool,
+    files: u64 = 0,
+    bytes: u64 = 0,
+    paths: Vec<str> = [],
+}
+
+priv fn cache_options(cli: Cli) -> CacheOptions fails { Problem } {
+    let o = CacheOptions { action: "", dry: cli.dry, verbose: cli.verbose, quiet: cli.silent || cli.quiet }
+    let pending = false
+    for arg in cli.rest {
+        if pending {
+            if arg.is_empty() || arg.starts_with("-") { fail invalid("expected a task selector after --task") }
+            o.selector = .Some(arg.clone())
+            pending = false
+            continue
+        }
+        match arg {
+            "--json" | "-J" => o.json = true
+            "--verbose" | "-v" | "-vv" => o.verbose = true
+            "--quiet" | "-q" | "--silent" | "-S" => o.quiet = true
+            "--dry-run" | "-n" => o.dry = true
+            "--outdate" => o.outdate = true
+            _ if o.action.is_empty() => {
+                o.action = match arg {
+                    "path" | "dir" => "path"
+                    "prune" | "p" => "prune"
+                    "clear" | "clean" | "c" => "clear"
+                    "task" => "task"
+                    _ => fail invalid("expected cache path, clear, prune or task")
+                }
+            }
+            _ if arg == "--task" || arg.starts_with("--task=") => {
+                if o.action != "clear" || o.selector.is_some() { fail invalid("--task requires cache clear") }
+                if arg == "--task" { pending = true }
+                else if arg.len() == 7 || arg[7..].starts_with("-") { fail invalid("expected a task selector") }
+                else { o.selector = .Some(arg[7..].clone()) }
+            }
+            _ if o.action == "task" => {
+                if o.selector.is_some() || arg.is_empty() || arg.starts_with("-") {
+                    fail invalid("expected one cache task selector")
+                }
+                o.selector = .Some(arg.clone())
+            }
+            _ => {
+                let tool = mbl.tools.cache_tool(arg) ?? fail invalid("expected a tool name")
+                if !o.tools.contains(tool) { o.tools.push(tool) }
+            }
+        }
+    }
+    if pending || (o.action == "task" && o.selector.is_none()) { fail invalid("missing cache task selector") }
+    if o.selector.is_some() && (!o.tools.is_empty() || o.outdate) {
+        fail invalid("cannot combine task selection with tool names or --outdate")
+    }
+    if o.action.is_empty() { o.action = "path" }
+    if o.outdate && o.action != "clear" { fail invalid("--outdate requires cache clear") }
+    if o.action == "path" && (!o.tools.is_empty() || o.dry) { fail invalid("cache path accepts no tool arguments") }
+    o
+}
+
+priv fn cache_age(p: Project, now: i64) -> i64 needs { std.sys.Env } fails { Problem } {
+    let age = "30d"
+    for layer in settings_layers(p) {
+        let .Some(s) = layer.doc.get_table("settings") else { continue }
+        if s.get("cache_prune_age").is_some() {
+            age = s.get_str("cache_prune_age") ?? fail invalid("expected a cache_prune_age duration")
+        }
+    }
+    age = std.sys.Env.var_non_empty("MISEBLOOD_CACHE_PRUNE_AGE") ??
+        std.sys.Env.var_non_empty("MISE_CACHE_PRUNE_AGE") ?? age.clone()
+    if age == "0" || age == "0s" { return std.i64.MIN }
+    if age.is_empty() || age.contains("-") || age.contains("T") { fail invalid("invalid cache_prune_age duration") }
+    let cutoff = release_cutoff(age, now) ?? fail invalid("invalid cache_prune_age duration")
+    if cutoff == std.i64.MAX { std.i64.MIN } else { cutoff }
+}
+
+priv fn cache_command(cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio, std.sys.Random }
+    fails { Problem, std.sys.IoError } {
+    let opts = cache_options(cli)?
+    let path = mbl.layout.cache_dir()
+    if opts.action == "path" {
+        if opts.json { output("{\"path\":${std.json.encode(path)}}\n")? }
+        else { output("${std.text.escape_term_hazards(path)}\n")? }
+        return 0
+    }
+    let p = discover(cli)?
+    if opts.selector is .Some(pattern) {
+        check_policy(p)?
+        return task_cache_command(p, cli, opts, pattern)?
+    }
+    let report = CacheReport { action: if opts.outdate { "outdate" } else { opts.action.clone() }, dry_run: opts.dry }
+    let cutoff = if opts.action == "clear" { std.i64.MAX } else { cache_age(p, std.sys.Clock.wall().ns)? }
+    if cutoff != std.i64.MIN {
+        let protected = p.files.map { f => f.source.clone() }
+        let leaf = std.path.file_name(path) ?? ""
+        if (leaf != "miseblood" && leaf != "cache" && !leaf.ends_with("-cache")) ||
+            !disjoint_paths([path.clone()], [p.cwd.clone()], true) ||
+            !separate_stores(mbl.layout.data_dir(), true, protected) {
+            fail invalid("cache maintenance requires a separate miseblood cache directory")
+        }
+        if status_stat(path)?.is_some() {
+            sweep_cache(path, opts, cutoff, mut report) catch {
+                std.os.Errno { .. } => fail invalid("unsafe or busy cache directory. Recheck the cache before retrying")
+            }
+            if opts.action == "clear" && opts.tools.is_empty() && !opts.outdate {
+                task_cache_clear_all(opts, mut report)?
+                report.paths.sort()
+            }
+        }
+    }
+    if opts.json { output("${std.json.encode(report)}\n")? }
+    else if !opts.quiet {
+        if opts.verbose {
+            for name in report.paths { std.sys.Stdio.eprintln(std.text.escape_term_hazards(name)) }
+        }
+        let label = if report.dry_run { "would ${report.action}" } else { report.action.clone() }
+        std.sys.Stdio.eprintln("miseblood cache $label ${report.files} files, ${report.bytes} bytes")
+    }
+    0
+}

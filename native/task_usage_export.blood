@@ -1,0 +1,93 @@
+namespace mbl
+
+// usage(1) reads KDL. Generate the supported declarative subset from the
+// parser's typed result. Never splice raw #USAGE lines or completion code.
+priv fn usage_kdl_word(text: str) -> str {
+    let quoted = text.is_empty() || text == "true" || text == "false" || text == "null"
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if std.text.is_ascii_alpha(c) { continue }
+        if std.text.is_ascii_digit(c) {
+            if i == 0 || (i == 1 && (text.starts_with("-") || text.starts_with("+") || text.starts_with("."))) {
+                quoted = true
+            }
+            continue
+        }
+        match c {
+            '-' | '_' | '.' | '<' | '>' | ':' | '@' | '+' | '!' | '?' | '*' | '%' | '$' | '~' => {}
+            _ => { quoted = true; break }
+        }
+    }
+    if quoted { std.json.encode(terminal_block(text)) } else { text.clone() }
+}
+
+priv fn kdl_argument(mut text: str, arg: UsageArgument, indent: str) {
+    text.push("${indent}arg ${usage_kdl_word(arg.usage)}")
+    if arg.help is .Some(help) && !help.is_empty() { text.push(" help=${usage_kdl_word(help)}") }
+    if !arg.required { text.push(" required=#false") }
+    for value in arg.default { text.push(" default=${usage_kdl_word(value)}") }
+    if !arg.env.is_empty() { text.push(" env=${usage_kdl_word(arg.env)}") }
+    if arg.choices is .Some(items) {
+        text.push(" {\n$indent    choices")
+        for choice in items.choices { text.push(" ${usage_kdl_word(choice)}") }
+        text.push("\n$indent}")
+    }
+    text.push("\n")
+}
+
+priv fn kdl_flag(mut text: str, flag: UsageOption) {
+    let words: Vec<str> = []
+    for word in flag.short { words.push("-$word") }
+    for word in flag.long { words.push("--$word") }
+    let label = usage_kdl_word(std.text.join(words, " "))
+    text.push("    flag $label")
+    if flag.help is .Some(help) && !help.is_empty() { text.push(" help=${usage_kdl_word(help)}") }
+    if flag.required ?? false { text.push(" required=#true") }
+    if !flag.env.is_empty() { text.push(" env=${usage_kdl_word(flag.env)}") }
+    for value in flag.default { text.push(" default=${usage_kdl_word(value)}") }
+    if flag.arg is .Some(arg) {
+        text.push(" {\n")
+        kdl_argument(mut text, arg, "        ")
+        text.push("    }")
+    }
+    text.push("\n")
+}
+
+priv fn export_task_usage(b: Book, names: Vec<str>, p: Project)
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let labels: Set<str> = Set.new()
+    for key in names {
+        if b.tasks.get_view(key) is .Some(t) { let _ = labels.insert(task_label(t)) }
+    }
+    let text = ""
+    let disabled = declarations_disabled(p)?
+    for key in names {
+        let .Some(t) = b.tasks.get_view(key) else { continue }
+        let item = info(t, p.cwd)?
+        if !t.file.is_empty() && t.file != t.source {
+            if !item.usage.is_empty() { fail unsupported("combined file and inline usage specifications") }
+            require_trust(p, t.source)?
+            for i in 0..t.extra_sources.len() { require_trust(p, t.extra_sources[i])? }
+            require_trust(p, t.file)?
+            item.usage = file_usage(t.file)?
+        }
+        let schema = if disabled { usage_metadata(item)? } else { declaration_metadata(item)? }
+        let cmd = schema.cmd
+        text.push("cmd ${usage_kdl_word(cmd.name)} help=${usage_kdl_word(cmd.help)} {\n")
+        let aliases: Vec<str> = []
+        for alias in cmd.aliases {
+            if !labels.contains(alias) { aliases.push(usage_kdl_word(alias)) }
+        }
+        if !aliases.is_empty() { text.push("    alias ${std.text.join(aliases, " ")}\n") }
+        if !t.depends.is_empty() {
+            let description = "- Depends: ${std.text.join(dependency_labels(t.depends), ", ")}"
+            text.push("    before_long_help ${usage_kdl_word(description)}\n")
+        }
+        for flag in cmd.flags { kdl_flag(mut text, flag) }
+        for arg in cmd.args { kdl_argument(mut text, arg, "    ") }
+        text.push("    arg \"[ARGS]…\" help=\"Arguments to pass to the tasks. Use \\\":::\\\" to separate tasks.\"")
+        text.push(" required=#false var=#true hide=#true\n}\n")
+    }
+    text.push("\n")
+    output(text)?
+}

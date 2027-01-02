@@ -1,0 +1,155 @@
+namespace mbl
+
+priv struct SkillAsset {
+    name: str,
+    executable: bool,
+    data: Vec<u8>,
+}
+
+priv struct SkillPayload {
+    pin: SkillPin,
+    assets: Vec<SkillAsset>,
+}
+
+priv fn safe_asset_path(name: str) -> bool {
+    if !skill_subdir(name) || name == "." || name.len() > 1024 { return false }
+    let parts = name.split("/")
+    if parts.len() > 32 { return false }
+    for part in parts {
+        if part.len() > 255 || std.text.ascii_lower_str(part) == ".git" { return false }
+    }
+    true
+}
+
+priv fn skill_digest(files: Vec<SkillAsset>) -> str {
+    let names: Vec<str> = []
+    let index: Map<str,u64> = Map.new()
+    for i in 0..files.len() {
+        names.push(files[i].name.clone())
+        index.insert(files[i].name.clone(), i)
+    }
+    names.sort()
+    let hasher = std.hash.Blake3.new()
+    for name in names {
+        let file = files[index.get_cloned(name) ?? 0]
+        let header = std.bytes.Bytes.new()
+        header.push_u64_le(name.len())
+        header.push_str(name)
+        header.push_u64_le(file.data.len())
+        hasher.update(header.view_of())
+        hasher.update(file.data)
+    }
+    "blake3:${std.enc.hex_str(hasher.finish())}"
+}
+
+priv fn collect_skill(tree: SkillTree, r: SkillRequest, tag: str = "") -> SkillPayload
+    needs { std.sys.Fs, std.os.Libc, std.sys.Process } fails { Problem, std.sys.IoError } {
+    if !skill_name(r.name) || !skill_subdir(r.sub) { fail invalid("invalid skill name or path") }
+    let prefix = if r.sub == "." { "" } else { "${r.sub}/" }
+    let assets: Vec<SkillAsset> = []
+    let total: u64 = 0
+    let valid = false
+    for file in tree.entries {
+        let .Some(path) = (try std.text.strip_prefix(file.name, prefix)).ok() else { continue }
+        if !safe_asset_path(path) || file.size > MAX_SKILL_FILE || total + file.size > MAX_SKILL_BYTES ||
+            assets.len() >= 2048 { fail invalid("expected a bounded skill directory containing only regular files") }
+        let blob = skill_blob(tree, file)?
+        if path == "SKILL.md" {
+            if blob.is_empty() || blob.len() > 1048576 || (try blob.slice(0, blob.len()).to_str()).is_err() {
+                fail invalid("invalid SKILL.md")
+            }
+            valid = true
+        }
+        total += file.size
+        assets.push(SkillAsset { name: path.clone(), executable: file.executable, data: blob })
+    }
+    if !valid { fail invalid("no SKILL.md found at ${r.sub}") }
+    let pin = SkillPin { request: r.clone(), commit: tree.commit.clone(), checksum: skill_digest(assets), tag: tag.clone() }
+    SkillPayload { pin, assets }
+}
+
+priv fn verify_skill_files(root: str, expected: str) -> bool
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno, std.sys.IoError } {
+    let stack: Vec<str> = [""]
+    let assets: Vec<SkillAsset> = []
+    let total: u64 = 0
+    let count: u64 = 0
+    while !stack.is_empty() {
+        let prefix = stack.pop() ?? break
+        let path = std.path.join(root, prefix)
+        let dir = store_directory(path, false)?
+        defer std.os.DirFd.close_quiet(move dir)
+        private_store_dir(dir)?
+        let listing = std.sys.Fs.list_lossless("/proc/self/fd/${dir.borrow().raw_fd()}")?
+        if !listing.invalid.is_empty() { return false }
+        for entry in listing.entries {
+            count += 1
+            let name = if prefix.is_empty() { entry.name.clone() } else { "$prefix/${entry.name}" }
+            if !safe_asset_path(name) || count > 4096 { return false }
+            if entry.kind is .Dir { stack.push(name); continue }
+            let info = dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW)?
+            let mode = std.sys.stat_mode(info) & 0o7777u16
+            if (mode != 0o600 && mode != 0o700) || std.os.current_euid() != .Some(std.sys.stat_uid(info)) { return false }
+            let blob = state_bytes(dir, entry.name, false, MAX_SKILL_FILE)? ?? return false
+            total += blob.len()
+            if total > MAX_SKILL_BYTES || assets.len() >= 2048 { return false }
+            assets.push(SkillAsset { name, executable: mode == 0o700, data: blob })
+        }
+    }
+    skill_digest(assets) == expected
+}
+
+priv fn skill_path(data: str, pin: SkillPin) -> str fails { Problem } {
+    let hash = std.text.strip_prefix(pin.checksum, "blake3:") ?? fail invalid("unknown skill digest")
+    if hash.len() != 64 || !git_plugin_commit(hash) || !git_plugin_commit(pin.commit) || !skill_name(pin.request.name) {
+        fail invalid("invalid skill lock entry")
+    }
+    "$data/skills/git/$hash/${pin.commit}/${pin.request.name}"
+}
+
+priv fn stage_skill_file(base: str, file: SkillAsset)
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let path = "$base/${file.name}"
+    let parent = std.path.parent(path) ?? fail std.os.Errno { code: std.os.EINVAL }
+    let name = std.path.file_name(path) ?? fail std.os.Errno { code: std.os.EINVAL }
+    let dir = open_store_directory(parent, .Create)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let fd = dir.open_at_bytes(name, std.sys.open_flags(.CreateNew) | std.os.o_nofollow(), 0o600)?
+    defer std.os.close_quiet(move fd)
+    std.os.write_all(fd, file.data)?
+    std.os.fchmod(fd.borrow().raw_fd(), if file.executable { 0o700 } else { 0o600 })?
+    std.os.sync(fd)?
+}
+
+priv fn install_skill_payload(data: str, bundle: SkillPayload)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let path = skill_path(data, bundle.pin)?
+    let root = std.path.parent(path) ?? fail invalid("bad skill location")
+    let dir = open_store_directory(root, .Create) ?? fail invalid("unsafe skill store")
+    defer std.os.DirFd.close_quiet(move dir)
+    private_store_dir(dir) ?? fail invalid("expected a private skill store")
+    let lock = lock_state(dir, false) ?? fail invalid("skill store is busy")
+    defer std.os.close_quiet(move lock)
+    if status_stat(path)?.is_some() {
+        if !(verify_skill_files(path, bundle.pin.checksum) ?? false) { fail invalid("installed skill files changed") }
+        return
+    }
+    let stage = std.r#test.TempDir.new_in(root, "skill")?
+    defer std.r#test.TempDir.close_quiet(move stage)
+    let temp = stage.path()
+    for asset in bundle.assets {
+        stage_skill_file("$temp/payload", asset) ?? fail invalid("cannot stage skill files")
+    }
+    if !(verify_skill_files("$temp/payload", bundle.pin.checksum) ?? false) { fail invalid("staged skill checksum mismatch") }
+    let source = store_directory(temp, true) ?? fail invalid("staging directory moved")
+    defer std.os.DirFd.close_quiet(move source)
+    plugin_move(source, "payload", dir, bundle.pin.request.name, false)?
+    dir.sync() ?? fail invalid("could not flush the new skill")
+}
+
+test "skill tree matches a locked file with its relative name and byte lengths" {
+    let body = "---\nname: one\ndescription: Sample skill.\n---\n# Topic\n"
+    let files: Vec<SkillAsset> = [SkillAsset { name: "SKILL.md", executable: false, data: std.bytes.of_str(body) }]
+    assert skill_digest(files) == "blake3:ba6bfb8024d3d75c8f0232cdd578398aee040b67424bc224df140103738826d1"
+}

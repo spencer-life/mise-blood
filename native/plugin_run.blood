@@ -1,0 +1,104 @@
+namespace mbl
+
+priv fn plugin_present(name: str) -> bool needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    if !plugin_name(name) || mbl.registry.core_tools().contains(name) { return false }
+    status_stat("${mbl.layout.data_dir()}/plugins/$name")?.is_some()
+}
+
+// Development links follow the usual recursive project grant. A downloaded
+// revision must have its own approval. A parent grant, or a moving symlink
+// in the trust environment, must never authorize a replacement checkout.
+priv fn plugin_granted(p: Project, slot: PluginSlot) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let id = slot.record.identity
+    if !authorized(p, id.path)? { return false }
+    if slot.record.origin.is_empty() { return true }
+    if id.path != "${slot.generation}/checkout" { return false }
+    if std.sys.Env.var("MISEBLOOD_TRUSTED_CONFIG_PATHS") is .Some(raw) {
+        return raw.split(":").contains(id.path)
+    }
+    p.trusted.contains(id.path) || p.other_grants.contains(id)
+}
+
+priv fn approved_plugin(p: Project, cli: Cli, name: str) -> PluginSlot
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let _ = plugin_label(name)?
+    let data = plugin_store(p, cli)?
+    let active = store_directory("$data/plugins", false) ?? fail invalid("invalid plugin directory")
+    defer std.os.DirFd.close_quiet(move active)
+    private_store_dir(active) ?? fail invalid("expected a private plugin directory")
+    let slot = plugin_slot(data, name)? ?? fail invalid("plugin $name is not installed")
+    let identity = slot.record.identity
+    if std.path.resolve("$data/plugins/$name")? != identity.path ||
+        (grant_identity(identity.path) ?? fail invalid("unsafe plugin directory")) != identity {
+        fail invalid("plugin $name has been replaced. Review and reinstall it")
+    }
+    if !plugin_granted(p, slot)? {
+        fail invalid("untrusted plugin $name. Review and trust this directory before running scripts: ${identity.path}")
+    }
+    if plugin_kind(identity.path)? != slot.record.kind { fail invalid("plugin type changed. Review and relink $name") }
+    if slot.record.kind == "vfox" {
+        for (key, _) in std.sys.Env.vars() {
+            if key.starts_with("MISE_VFOX_") { fail unsupported("Vfox environment overrides") }
+        }
+        for layer in settings_layers(p) {
+            if layer.doc.get_table("settings") is .Some(s) && s.get("vfox").is_some() {
+                fail unsupported("custom Vfox settings")
+            }
+        }
+    }
+    if plugin_declarations(p)?.lookup(name) is .Some(url) {
+        let required = declared_plugin_kind(p, name)
+        if !required.is_empty() && required != slot.record.kind { fail invalid("plugin type differs from its declaration") }
+        let source = plugin_source(url)?
+        if source.origin != slot.record.origin || source.reference != slot.record.reference {
+            fail invalid("plugin $name differs from its configured source")
+        }
+    }
+    let catalog = tool_catalog(p)?
+    let disabled = mbl.tools.disabled_names(catalog.disabled)
+    if disabled.contains(name) || disabled.contains("${slot.record.kind}:$name") || !catalog.unsupported.is_empty() {
+        fail invalid("plugin $name is disabled or has unsupported tool settings")
+    }
+    for layer in p.files {
+        for field in ["alias", "hooks", "secrets"] {
+            if layer.doc.get(field).is_some() { fail unsupported("plugins with [$field]") }
+        }
+    }
+    for (key, _) in std.sys.Env.vars() {
+        if key.starts_with("MISE_BACKENDS_") || key == "MISE_URL_REPLACEMENTS" { fail unsupported("plugin backend overrides") }
+    }
+    slot
+}
+
+// A plugin is executable code, not a sandbox. Keep ambient credentials,
+// project variables, inherited PATH entries and fallback commands out of it.
+priv fn run_plugin(p: Project, cli: Cli, slot: PluginSlot, script: str, work: str, version: str = "") -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if slot.record.kind != "asdf" { fail invalid("only asdf plugins can run scripts") }
+    let name = slot.record.name
+    if approved_plugin(p, cli, name)? != slot { fail invalid("active plugin $name changed") }
+    let path = slot.record.identity.path
+    let program = "$path/bin/$script"
+    let _ = shim_executable(program) ?? fail invalid("expected a safe executable at bin/$script for $name")
+    let cmd = std.sys.command(program)
+    let env: Vec<str> = ["PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=$work", "TMPDIR=$work",
+        "ASDF_PLUGIN_NAME=$name", "ASDF_PLUGIN_PATH=$path", "MISE_PLUGIN_NAME=$name", "MISE_PLUGIN_PATH=$path",
+        "ASDF_CONCURRENCY=${cli.jobs}", "MISE_JOBS=${cli.jobs}"]
+    if !version.is_empty() {
+        for prefix in ["ASDF", "MISE"] {
+            env.push("${prefix}_INSTALL_TYPE=version")
+            env.push("${prefix}_INSTALL_VERSION=$version")
+            env.push("${prefix}_INSTALL_PATH=$work/payload")
+            env.push("${prefix}_DOWNLOAD_PATH=$work/downloads")
+        }
+    }
+    cmd.env = .Some(env)
+    cmd.cwd = work.clone()
+    cmd.timeout_ns = if version.is_empty() { 30000000000 } else { 300000000000 }
+    let result = std.sys.Process.run(cmd) ?? fail invalid("plugin $name failed in bin/$script")
+    if result.timed_out || result.stdout.len() > 2097152 || result.stderr.len() > 2097152 {
+        fail invalid("plugin $name exceeded the time or output limit in bin/$script")
+    }
+    result.stdout
+}

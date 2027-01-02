@@ -1,0 +1,159 @@
+namespace mbl
+
+// Inspection and dry runs have no subprocess capability. Every declaration
+// is read from an explicitly trusted layer before inspecting its targets.
+priv struct BootstrapRequest {
+    action: str = "apply",
+    part: str = "",
+    only: Vec<str> = [],
+    skip: Vec<str> = [],
+    json: bool = false,
+    preview: bool = false,
+    yes: bool = false,
+    quiet: bool = false,
+    missing: bool = false,
+    last: bool = false,
+    detailed: bool = false,
+    unprivileged: bool = false,
+}
+
+priv fn bootstrap_part(name: str) -> str fails { Problem } {
+    match name {
+        "shell" => "mise-shell-activate"
+        "systemd" => "linux-systemd-units"
+        "defaults" => "macos-defaults"
+        "launchd" => "macos-launchd-agents"
+        "plugins" | "packages" | "accounts" | "files" | "ssh" | "services" | "firewall" | "compose" |
+        "repos" | "dotfiles" | "mise-shell-activate" | "macos-defaults" | "settings" | "macos-launchd-agents" |
+        "macos-launchd-daemons" | "linux-systemd-units" | "user" | "tools" | "task" | "final-hook" => name.clone()
+        _ => fail invalid("unknown bootstrap part")
+    }
+}
+
+priv fn bootstrap_wants(request: BootstrapRequest, part: str) -> bool {
+    if !request.part.is_empty() { return request.part == part }
+    if !request.only.is_empty() { return request.only.contains(part) }
+    !request.skip.contains(part)
+}
+
+priv fn bootstrap_options(cli: Cli) -> BootstrapRequest fails { Problem } {
+    if cli.no_config || cli.no_env || cli.global_only || cli.local_only {
+        fail invalid("bootstrap requires ordinary project discovery")
+    }
+    let request = BootstrapRequest { quiet: cli.quiet || cli.silent }
+    let words: Vec<str> = []
+    let i: u64 = 0
+    while i < cli.rest.len() {
+        let word = cli.rest[i]
+        match word {
+            "--json" | "-J" => request.json = true
+            "--dry-run" | "-n" => request.preview = true
+            "--yes" | "-y" => request.yes = true
+            "--quiet" | "-q" | "--silent" => request.quiet = true
+            "--missing" => request.missing = true
+            "--last-applied" => request.last = true
+            "--unprivileged" => request.unprivileged = true
+            "--detailed-exitcode" => request.detailed = true
+            _ if word == "--only" || word == "--skip" || word.starts_with("--only=") || word.starts_with("--skip=") => {
+                let parts = generation_value(cli.rest, mut i)?
+                for name in parts.split(",") {
+                    let part = bootstrap_part(name)?
+                    if word.starts_with("--only") { request.only.push(part) }
+                    else { request.skip.push(part) }
+                }
+            }
+            _ if word.starts_with("-") => fail invalid("unsupported bootstrap option")
+            _ => words.push(word.clone())
+        }
+        i += 1
+    }
+    if words.len() == 1 && (words[0] == "plan" || words[0] == "status") {
+        request.action = words[0].clone()
+    } else if words.len() == 3 && words[0] == "linux" && (words[1] == "systemd-units" || words[1] == "systemd") &&
+        (words[2] == "apply" || words[2] == "status") {
+        request.part = "linux-systemd-units"
+        request.action = words[2].clone()
+    } else if words.len() == 2 && (words[1] == "apply" || words[1] == "status" || words[1] == "remove") {
+        request.part = bootstrap_part(words[0])?
+        request.action = words[1].clone()
+    } else if !words.is_empty() { fail invalid("expected bootstrap plan, status or PART apply|status") }
+    if (!request.only.is_empty() && !request.skip.is_empty()) ||
+        (!words.is_empty() && (!request.only.is_empty() || !request.skip.is_empty())) {
+        fail invalid("use --only or --skip with the top-level bootstrap run")
+    }
+    if request.last && (request.action != "status" || !request.part.is_empty() || request.missing) {
+        fail invalid("--last-applied is only available for bootstrap status")
+    }
+    let applying = request.action == "apply" || request.action == "remove"
+    if (request.json && applying) || (request.missing && request.action != "status") ||
+        ((request.unprivileged || request.detailed) && request.action != "plan") ||
+        ((request.yes || request.preview) && !applying) {
+        fail invalid("option does not apply to this bootstrap operation")
+    }
+    request
+}
+
+priv fn bootstrap_project(cli: Cli) -> Project
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { Problem, std.sys.IoError } {
+    let p = discover(cli)?
+    check_policy(p)?
+    for layer in p.files {
+        require_trust(p, layer.source)?
+        if layer.doc.get("bootstrap") is .Some(raw) && !(raw is .Table(_)) {
+            fail invalid("expected a bootstrap table")
+        }
+    }
+    p
+}
+
+priv fn bootstrap_table(rows: Vec<Vec<str>>) -> str {
+    let widths = std.text.column_widths(rows)
+    for i in 0..widths.len() { widths[i] = std.num.min(widths[i], 256) }
+    let output = ""
+    for row in rows { std.text.push_row(mut output, row, widths) }
+    output
+}
+
+priv fn bootstrap_command(cli: Cli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.os.Libc, std.sys.Stdio, std.sys.Clock, mbl.tools.Publish }
+    fails { Problem, std.sys.IoError } {
+    let request = bootstrap_options(cli)?
+    if request.last { return bootstrap_last(request)? }
+    let p = bootstrap_project(cli)?
+    if request.part.is_empty() && request.action == "status" {
+        bootstrap_sections(p, request)?
+        return bootstrap_status(p, request)?
+    }
+    if request.part.is_empty() && request.action == "apply" { return bootstrap_run(p, request, cli)? }
+    if request.action == "plan" {
+        let _ = bootstrap_units(p)?
+        for layer in p.files {
+            let .Some(.Table(fields)) = layer.doc.get("bootstrap") else { continue }
+            for field in fields {
+                match field.key {
+                    "files" | "directories" | "mise_shell_activate" | "user" | "linux" => {}
+                    _ => fail unsupported("bootstrap plan for ${field.key}")
+                }
+            }
+        }
+        let files = bootstrap_files(p)?
+        return bootstrap_plan_output(bootstrap_plan(files)?, request)?
+    }
+    if request.part == "mise-shell-activate" {
+        return bootstrap_shell_command(p, request)?
+    }
+    if request.action == "remove" { fail invalid("remove is only available for managed shell activation blocks") }
+    if request.part == "linux-systemd-units" {
+        let units = bootstrap_units(p)?
+        if request.action == "status" { return bootstrap_systemd_status_output(bootstrap_systemd_status(units)?, request)? }
+        bootstrap_systemd_preview(units, request)?
+        return 0
+    }
+    if request.part == "files" {
+        let files = bootstrap_files(p)?
+        if request.action == "status" { return bootstrap_files_status(files, request)? }
+        bootstrap_apply_files(p, files, request)?
+        return 0
+    }
+    fail unsupported("bootstrap operation")
+}

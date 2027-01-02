@@ -1,0 +1,102 @@
+namespace mbl
+
+// One private, bounded file per entry. Each payload includes the task
+// identity and key, so swapping two otherwise valid files is a miss.
+priv const MAX_ARTIFACT: u64 = 32 * 1024 * 1024
+priv const MAX_OUTPUTS: u64 = 16 * 1024 * 1024
+priv const MAX_LOG: u64 = 4 * 1024 * 1024
+
+@derive(std.Json)
+priv struct StoredOutput {
+    path: str,
+    mode: u64,
+    directory: bool = false,
+    content: str = "",
+}
+
+@derive(std.Json)
+priv struct ArtifactPayload {
+    version: u64 = 1,
+    key: str,
+    identity: str,
+    execution_duration_ns: u64,
+    last_accessed: u64,
+    outputs: Vec<StoredOutput> = [],
+    stdout: str = "",
+    stderr: str = "",
+}
+
+@derive(std.Json)
+priv struct ArtifactDocument {
+    checksum: str,
+    payload: ArtifactPayload,
+}
+
+priv fn check_artifact_dir(dir: std.os.DirFd, private: bool)
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let raw = dir.borrow().fstat()?
+    let mask: u16 = if private { 0o077 } else { 0o022 }
+    if (std.sys.stat_mode(raw) & mask) != 0 || std.os.current_euid() != .Some(std.sys.stat_uid(raw)) {
+        fail std.os.Errno { code: std.os.EACCES }
+    }
+}
+
+priv fn artifact_bucket(root: str, identity: str, create: bool, writing: bool = false) -> std.os.DirFd
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let base = std.path.parent(root) ?? fail std.os.Errno { code: std.os.EINVAL }
+    let parent = if create { walk_directory(base, true)? } else { store_directory(base, writing)? }
+    defer std.os.DirFd.close_quiet(move parent)
+    check_artifact_dir(parent, false)?
+    let cache = state_child(parent, "miseblood-artifacts-v1", create)?
+    defer std.os.DirFd.close_quiet(move cache)
+    check_artifact_dir(cache, true)?
+    let bucket = state_child(cache, identity, create)?
+    errdefer std.os.DirFd.close_quiet(move bucket)
+    check_artifact_dir(bucket, true)?
+    bucket
+}
+
+priv fn artifact_key_valid(key: str) -> bool {
+    if key.len() != 64 { return false }
+    for i in 0..key.len() {
+        let c = key.byte(i)
+        if !std.text.is_ascii_digit(c) && (c < 'a' || c > 'f') { return false }
+    }
+    true
+}
+
+priv fn current_artifact(dir: std.os.DirFd) -> str needs { std.sys.Fs, std.os.Libc } {
+    let previous = state_bytes(dir, "current", true, 64) ?? return ""
+    let .Some(raw) = previous else { return "" }
+    let key = raw.to_str() ?? return ""
+    if artifact_key_valid(key) { key } else { "" }
+}
+
+priv fn artifact_checksum(payload: ArtifactPayload) -> str {
+    "sha256:${artifact_hash(std.json.encode(payload))}"
+}
+
+priv fn artifact_read(dir: std.os.DirFd, identity: str, key: str) -> Option<ArtifactDocument>
+    needs { std.sys.Fs, std.os.Libc } {
+    if !artifact_key_valid(key) { return .None }
+    let raw = state_bytes(dir, "$key.json", true, MAX_ARTIFACT) ?? return .None
+    let .Some(bytes) = raw else { return .None }
+    let text = bytes.to_str() ?? return .None
+    let item: ArtifactDocument = std.json.decode(text) ?? return .None
+    if item.payload.version != 1 || item.payload.identity != identity || item.payload.key != key ||
+        item.checksum != artifact_checksum(item.payload) { return .None }
+    .Some(item)
+}
+
+priv fn mark_artifact(dir: std.os.DirFd, key: str, changed: bool)
+    needs { std.sys.Clock, std.os.Libc } fails { std.os.Errno } {
+    if changed { publish_state(dir, "current", key, 64, false)? }
+    publish_state(dir, "$key.access", key, 64, false)?
+}
+
+priv fn write_artifact(dir: std.os.DirFd, payload: ArtifactPayload)
+    needs { std.sys.Clock, std.os.Libc } fails { std.os.Errno } {
+    let doc = ArtifactDocument { checksum: artifact_checksum(payload), payload: payload.clone() }
+    publish_state(dir, "${payload.key}.json", std.json.encode(doc), MAX_ARTIFACT, false)?
+    publish_state(dir, "current", payload.key, 64, false)?
+}

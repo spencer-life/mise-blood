@@ -8,6 +8,13 @@ CLI can execute a supported workflow with no Rust mise on `PATH`.
 
 ## Automation
 
+Use `miseblood version --json` or `miseblood v -J` to read the local
+`version`, `os`, `arch` and `compatibility_target` before selecting a workflow.
+The CLI does not contact an update server or bake a timestamp into the
+executable, so `latest` and `build_time` are null. The shortcuts `t`, `ev` and
+`env-vars` select `tasks`, `set` and `set`, respectively. As with all built-ins,
+use `run NAME` for a project task with a matching name.
+
 `miseblood capabilities --json` lists the version, commands, aliases, supported
 shells and examples. It reads no project configuration. The `aliases` object
 maps short and alternate names to the primary commands. Select a single
@@ -52,6 +59,8 @@ These reports and `dirs --json` use `schema_version` 1. See the
 [Codex skill](../skills/miseblood/SKILL.md) for a project workflow.
 
 ## Tasks
+
+See [task selection and sorting](tasks-parity.md) for tag filters and global scope.
 
 | Command | Native behavior |
 | --- | --- |
@@ -228,6 +237,8 @@ even if it is outside PATH.
 
 ## Configuration and environment
 
+See [environment reports and temporary tool versions](environment.md).
+
 - Use `./-name` for a directory name that begins with a dash. Options with
   missing values reject a following flag before any work can start.
 - Use `-C DIR` to select a project, repeated `-E PROFILE` flags to layer profiles
@@ -243,6 +254,13 @@ even if it is outside PATH.
   shell exports are also available. Supported inputs include literal values,
   removals, dotenv files, relative PATH entries and selected expressions such
   as `{{ config_root }}`, `{{ cwd }}`, `{{ env.NAME }}` and `{{ vars.name }}`.
+- Use `en [DIR]` to open a subshell in another project. For a shell without
+  user startup scripts, try `miseblood en --shell "bash --norc" ./client`.
+  The selection stays fixed for this session. Use [dynamic activation](shell-parity.md)
+  to refresh on directory changes.
+- `exec -c SCRIPT` and `exec --command=SCRIPT` use `$SHELL` or `/bin/sh` to
+  run shell source. Pass untrusted argument values individually after `--`.
+  Prefix `--no-hooks` to skip project hooks. Sandbox and trust checks still apply.
 - `exec [TOOL@VERSION ...] -- CMD [ARGS]` replaces the CLI process, including
   when `-C` changes directory. A supervisor can signal the same process ID.
 - `activate bash` and `activate zsh` print a dynamic prompt hook. It reads
@@ -448,7 +466,26 @@ Use `env._.path` to add directories. Direct PATH assignment, protected
 shell variables, typed targets, project lifecycle hooks and automatic
 installation are outside its scope.
 
+## Cache maintenance
+
+`miseblood cache` and `cache path` print the active directory. Start with
+`miseblood cache prune --dry-run --json` to see relative file names and byte
+counts. `cache prune [TOOL ...]` uses last access time and a default of 30
+days. `MISEBLOOD_CACHE_PRUNE_AGE` overrides `MISE_CACHE_PRUNE_AGE` and
+`settings.cache_prune_age`. Set `0s` to keep files indefinitely.
+
+`cache clear [TOOL ...]` removes eligible files regardless of age. Use
+`--outdate` to mark them old, or `--dry-run` to preview either operation.
+Maintenance requires a private cache named `miseblood`, `cache` or
+`*-cache`. Shared stores, link traversal and paths overlapping user
+configuration are refused. Pending installs, locks and linked files are
+preserved. Clearing the npm cache can require a network fetch next time.
+
 ## Tools and writes
+
+`u` selects `use`. The shortcuts `rm` and `remove` select `unuse`, including
+its pruning restrictions. See [tool plugins](plugins.md) for discovery and
+support limits.
 
 `registry`, `search` and `backends` use a bundled snapshot. `latest -i` checks
 installed tools. `latest` and `ls-remote` can query release metadata for selected
@@ -535,8 +572,8 @@ run offline without reading a project's tool selections. Install missing
 versions separately. Shared stores, profiles, links, writable shared paths,
 ambiguous targets and unsupported configuration layers block these edits.
 
-Project pins take precedence. With an approved, empty or tools-only global
-configuration, local `use` and `unuse` can still edit a simple local
+Project pins take precedence. With an approved global configuration containing
+only tools and [shell aliases](shell-parity.md), local `use` and `unuse` can still edit a simple local
 `mise.toml`. In that case `use` selects installed versions only.
 
 ### Retiring an installation
@@ -557,6 +594,14 @@ the printed directory back to the corresponding vacant slot under
 `installs/` while no other tool manager is using the store.
 
 ## Installing releases
+
+An install preview can inspect projects with a managed lockfile, bootstrap
+services, automatic update preferences and existing Git-based Python tools.
+It never starts services, contacts a custom version feed or runs an update.
+In locked mode the installer can consume an existing release binding even when
+`settings.lockfile` is true. It leaves the lock and bootstrap configuration
+untouched. Custom download definitions, Git applications and active version
+files still have stricter limits on applying a plan than on reading it.
 
 Explicit `install` and `use` commands create versions in the
 [configured tool store](#storage-and-overrides). Use absolute paths for
@@ -649,6 +694,27 @@ overwritten. This operation creates neither shims nor version aliases.
 Both installation and activation treat incomplete and pending postinstall
 markers in the cache or state directory as unfinished work, even after a
 state migration. Resolve stale markers with the installer that created them.
+
+### Locked npm applications
+
+Run `miseblood install --locked npm:prettier` in an approved project
+with a matching versioned lock and Aube sidecar. The CLI uses the selected
+installed Aube executable or an absolute path in
+`MISEBLOOD_AUBE_BIN`. Aube 2.13.0 is the tested version.
+Keep Node available for JavaScript executables.
+
+Before running Aube, miseblood checks the SHA-256 digest, the root package
+and version, and the registry packages' SHA-512 integrity entries. It uses a
+single-package workspace, the public npm registry, a private cache and a
+frozen lock. Lifecycle scripts and package-manager hooks stay disabled.
+The CLI verifies the resulting package identity and executable directory
+before publishing a slot tied to the dependency graph. Offline installs
+reuse that private cache.
+
+This path handles existing Aube version 9 graphs with one importer. It does
+not resolve new graphs, run native build scripts or read private registry
+configuration. A first install may need network access. A dry run reports
+the selected versions without invoking Aube.
 
 ### Existing Git-based Python applications
 

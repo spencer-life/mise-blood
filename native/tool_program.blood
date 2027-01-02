@@ -1,0 +1,37 @@
+namespace mbl
+
+// Resolve exactly one tool's executable. Neither a project PATH entry nor
+// another tool that happens to provide the same command is a substitute.
+priv fn checked_program(p: Project, selected: mbl.tools.Resolved, tool: mbl.tools.Version, program: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Problem, std.sys.IoError } {
+    if !tool.installed || tool.version == "system" || tool.bins.is_empty() { fail invalid("expected an installed tool") }
+    let root = std.sys.Fs.resolve(tool.install_path)?
+    if tool.linked || tool.version.starts_with("path:") {
+        require_trust(p, root)?
+    } else if root != tool.install_path || !below(root, selected.roots.installs) {
+        fail invalid("unsafe tool installation root")
+    }
+    let relative = std.text.strip_prefix(program, "./") ?? program.clone()
+    for part in relative.split("/") {
+        if !shim_name(part) { fail invalid("expected a relative executable name or path inside the tool") }
+    }
+    let files: Vec<str> = []
+    if program.contains("/") {
+        files.push("$root/$relative")
+        let children = std.sys.Fs.list(root)?.filter { item => item.kind is .Dir && !item.name.starts_with(".") }
+        if children.len() == 1 { files.push("$root/${children[0].name}/$relative") }
+    } else {
+        for dir in tool.bins { files.push("$dir/$relative") }
+    }
+    for file in files {
+        if std.sys.which(file, .BinaryOnly).is_none() { continue }
+        let target = std.sys.Fs.resolve(file)?
+        if !below(target, root) || below(target, "${mbl.layout.data_dir()}/shims") {
+            fail invalid("executable leaves the selected tool")
+        }
+        let stat = shim_executable(target) ?? fail invalid("unsafe tool executable")
+        if stat.file_id() == std.sys.Fs.stat("/proc/self/exe")?.file_id() { fail invalid("recursive tool executable") }
+        return target
+    }
+    fail invalid("${tool.name}@${tool.version} does not provide $program")
+}

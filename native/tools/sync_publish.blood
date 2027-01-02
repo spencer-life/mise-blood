@@ -1,0 +1,51 @@
+namespace mbl.tools
+
+// Only publish the change inspected by sync_plan. The install lock is also
+// used by downloads, link, uninstall and the identity migration path.
+priv fn apply_sync(dirs: Roots, data: str, tool: str, item: SyncChange)
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, Publish } fails { std.os.Errno } {
+    let version = item.version
+    let lock = slot_lock(dirs, tool, version)?
+    defer std.os.close_quiet(move lock)
+    if !clean_slot(dirs, tool, version) || !core_slot(dirs.installs, tool) || !absent("${dirs.installs}/.mise") {
+        fail bad_archive()
+    }
+    let store = pinned_root(data)?
+    defer std.os.DirFd.close_quiet(move store)
+    owned_dir(store)?
+    let installs = store.open_dir_at_nofollow("installs")?
+    defer std.os.DirFd.close_quiet(move installs)
+    owned_dir(installs)?
+    let dir = subdir(installs, tool)?
+    defer std.os.DirFd.close_quiet(move dir)
+    owned_dir(dir)?
+    if !item.target.is_empty() { sync_target(dirs, data, item.target) ?? fail bad_archive() }
+    if item.previous.is_empty() {
+        std.os.symlinkat(item.target, dir, version)?
+        return
+    }
+    let before = identity_stat(dir, version)?
+    if !(before.kind is .Symlink) || before.nlink != 1 { fail bad_archive() }
+    let buf: Vec<u8> = Vec.filled(item.previous.len() + 1, 0)
+    let count = std.os.readlinkat(dir, version, mut buf.items.slice_mut(0, buf.len()))?
+    if count != item.previous.len() || buf.slice(0, count) != std.bytes.of_str(item.previous) { fail bad_archive() }
+    // Keep the original link in a recovery directory. Even a stale, dangling
+    // link is moved intact. The external source is never removed or renamed.
+    let recovery = subdir(store, ".miseblood-sync")?
+    defer std.os.DirFd.close_quiet(move recovery)
+    owned_dir(recovery)?
+    let backup = "$tool-$version-${before.inode}-${std.os.current_pid()}"
+    if item.target.is_empty() {
+        if !identity_same_slot(dir, version, before) { fail bad_archive() }
+        move_slot(dir, version, recovery, backup)?
+        if !identity_same_slot(recovery, backup, before) {
+            move_slot(recovery, backup, dir, version)?
+            fail bad_archive()
+        }
+        return
+    }
+    std.os.symlinkat(item.target, recovery, backup)?
+    let staged = identity_stat(recovery, backup)?
+    errdefer { discard_identity_file(recovery, backup, staged) }
+    exchange_checked(recovery, backup, staged, dir, version, before)?
+}

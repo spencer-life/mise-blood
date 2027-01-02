@@ -1,0 +1,94 @@
+namespace mbl.tools
+
+// Vfox identifies an archive and a checksum. Do not pass a plugin-supplied
+// URL to a downloader until its origin, ref and executable name are known.
+priv fn vfox_asset(v: Version, source: Release, root: str) -> Asset fails { std.sys.IoError } {
+    let url = source.url
+    let file = std.path.file_name(url) ?? ""
+    if !asset_label(v.name) || !asset_label(v.version) || v.version == "latest" ||
+        !asset_label(file) || !valid_sha256(source.sha256) || !source.reason.is_empty() ||
+        v.backend != "vfox:${v.name}" || v.graph_pin || v.linked || v.installed ||
+        v.name == "mise" || v.name == "miseblood" || v.name == "mise-blood" {
+        fail std.sys.io(.Invalid, "expected a standalone Vfox tool with a SHA-256 checksum")
+    }
+    if root.is_empty() || url != "file://$root/$file" {
+        let suffix = std.text.strip_prefix(url, "https://github.com/") ??
+            fail std.sys.io(.Invalid, "expected a GitHub release or an archive in the reviewed plugin directory")
+        let parts = suffix.split("/")
+        if parts.len() != 6 || !github_asset("${parts[0]}/${parts[1]}", v.version, url) {
+            fail std.sys.io(.Invalid, "expected a GitHub release for the selected Vfox version")
+        }
+    }
+    Asset { layout: Layout { programs: [v.name.clone()] }, url: url.clone(), file,
+        checksum: std.text.ascii_lower_str(source.sha256) }
+}
+
+// A project lock can only select a public, versioned asset. A trusted
+// provider must still describe that exact source before we read any bytes.
+pub fn check_vfox_request(v: Version) fails { std.sys.IoError } {
+    let .Some(pin) = v.release else { fail std.sys.io(.Invalid, "missing Vfox release") }
+    let _ = vfox_asset(v, pin, "")?
+}
+
+// Always publish our ordinary SHA-256 archive receipt. Only asdf uses a
+// script-based receipt. Enforce a single binary under bin for this profile.
+pub fn stage_vfox(work: str, root: str, v: Version, source: Release, archive: str) -> Version
+    needs { std.sys.Fs, std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
+    let asset = vfox_asset(v, source, root)?
+    let local = archive.clone()
+    if v.release is .Some(pin) {
+        check_vfox_request(v)?
+        if pin.url != asset.url || pin.sha256 != asset.checksum {
+            fail std.sys.io(.Denied, "Vfox source or checksum differs from the project lock")
+        }
+    } else if !local.is_empty() { fail std.sys.io(.Denied, "expected a locked Vfox release") }
+    if asset.url.starts_with("file://") {
+        let dir = pinned_root(root) ?? fail std.sys.io(.Denied, "invalid Vfox source directory")
+        defer std.os.DirFd.close_quiet(move dir)
+        let file = owned_regular(dir, asset.file, false) ?? fail std.sys.io(.Denied, "unsafe local Vfox archive")
+        std.os.close_quiet(move file)
+        local = "$root/${asset.file}"
+    }
+    let release = ArchiveSource { url: asset.url.clone(), digest: asset.checksum.clone(), size: 0 }
+    let bytes = verified_archive(work, "archive", release, local)?
+    let path = "$work/payload"
+    unpack_release(path, asset.layout, asset.file, bytes) ?? fail std.sys.io(.Invalid, "unsafe Vfox archive")
+    if !verify_program(path, v.name) { fail std.sys.io(.Invalid, "missing or invalid Vfox executable") }
+    let target = v.clone()
+    target.bins = ["${v.install_path}/bin"]
+    target.release = .Some(Release { url: asset.url.clone(), sha256: asset.checksum.clone() })
+    let item = Pending { version: target.clone(), asset }
+    write_marker(path, item) ?? fail std.sys.io(.Invalid, "cannot record Vfox installation")
+    target
+}
+
+priv fn check_vfox_slot(slot: std.os.DirFd, v: Version) needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    if v.backend != "vfox:${v.name}" || v.bins != ["${v.install_path}/bin"] || v.linked || v.graph_pin {
+        fail bad_archive()
+    }
+    let request = Removal { name: v.name.clone(), backend: v.backend.clone(), program: v.name.clone(),
+        folder: folder(v.name), version: v.version.clone(), dry: true }
+    removal_receipt(slot, request)?
+    if v.release is .Some(stamp) {
+        let text = "short = \"${v.name}\"\nfull = \"${v.backend}\"\nversion = \"${v.version}\"\nsha256 = \"${stamp.sha256}\"\n"
+        asdf_file(slot, ".miseblood.toml", text)?
+    }
+}
+
+test "Vfox sources pin a versioned GitHub asset or a reviewed local file" {
+    let version = Version { name: "planet", version: "1.2.3", backend: "vfox:planet",
+        install_path: "/data/installs/planet/1.2.3", installed: false }
+    let source = Release { url: "https://github.com/demo/planet/releases/download/v1.2.3/file.tar.gz",
+        sha256: "1234567812345678123456781234567812345678123456781234567812345678" }
+    let asset = vfox_asset(version, source, "/provider")?
+    assert asset.layout.programs == ["planet"] && asset.file == "file.tar.gz"
+    source.url = "file:///provider/planet"
+    assert vfox_asset(version, source, "/provider")?.file == "planet"
+    assert (try vfox_asset(version, source, "")).is_err()
+    for bad in ["file:///provider/../planet", "file:///tmp/planet", "https://github.com/demo/planet",
+        "https://github.com/demo/planet/releases/download/v1.2.4/file.tar.gz",
+        "https://github.com/demo/planet/releases/download/1.2.3/file?token"] {
+        source.url = bad.clone()
+        assert (try vfox_asset(version, source, "/provider")).is_err()
+    }
+}

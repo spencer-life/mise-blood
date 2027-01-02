@@ -1,0 +1,145 @@
+namespace mbl
+
+// Decode the whole table before testing a fallback. In particular an inherited
+// value must not turn an unsupported protection or source into a silent no-op.
+priv enum EnvAssignment {
+    Set(str),
+    Default(str),
+    Remove,
+    Required,
+}
+
+priv fn assigned_literal(value: toml.Value) -> EnvAssignment fails { Problem } {
+    match value {
+        .Str(_) | .Int(_) | .Bool(true) => .Set(scalar(value)?)
+        .Bool(false) => .Remove
+        _ => fail invalid("expected a string, integer or boolean assignment")
+    }
+}
+
+priv fn env_assignment(value: toml.Value, vars: bool = false) -> EnvAssignment fails { Problem } {
+    let .Table(fields) = value else { return assigned_literal(value)? }
+    let required = false
+    let specified = false
+    for f in fields {
+        match f.key {
+            "default" | "value" => {}
+            "required" => {
+                specified = true
+                required = match f.value {
+                    .Str(_) => true
+                    .Bool(flag) => flag
+                    _ => fail invalid("expected a boolean or help text for required")
+                }
+            }
+            "prompt" if vars && f.value is .Str(_) && (value.get("default").is_some() || value.get("required").is_some()) => {}
+            "redact" if f.value is .Bool(false) => {}
+            "tools" if f.value is .Bool(_) => {}
+            _ => fail unsupported("environment assignment option ${f.key}")
+        }
+    }
+    if value.get("default") is .Some(fallback) {
+        if specified || value.get("value").is_some() {
+            fail invalid("default cannot be combined with value or required")
+        }
+        if fallback is .Str(_) || fallback is .Int(_) { return .Default(scalar(fallback)?) }
+        fail invalid("expected a string or integer default")
+    }
+    if value.get("value") is .Some(literal) {
+        if value.get("prompt").is_some() { fail invalid("prompt requires default or required") }
+        if required { fail invalid("value cannot be combined with required") }
+        return assigned_literal(literal)?
+    }
+    if !required { fail invalid("expected value, default or required") }
+    .Required
+}
+
+priv struct EnvRequirement {
+    key: str,
+    source: str,
+}
+
+priv fn unset_env(mut changes: Changes, key: str) fails { Problem } {
+    if !variable_name(key) { fail invalid("invalid environment key") }
+    let _ = changes.set.remove(key)
+    let _ = changes.sources.remove(key)
+    let _ = changes.remove.insert(key.clone())
+}
+
+priv fn var_value(mut changes: Changes, key: str, value: str, source: str) fails { Problem } {
+    if value.contains("\0") { fail invalid("invalid variable value") }
+    changes.vars.insert(key.clone(), value.clone())
+    changes.var_sources.insert(key.clone(), source.clone())
+}
+
+priv fn resolve_assignment(mut changes: Changes, key: str, assignment: EnvAssignment, vars: bool,
+    site: ExpressionSite, cwd: str) needs { std.sys.Env } fails { Problem } {
+    if !variable_name(key) && !(vars && assignment is .Set(_)) { fail invalid("invalid variable name") }
+    let raw = match assignment {
+        .Remove => {
+            // A removal in [vars] hides the ambient value for this pass only.
+            unset_env(mut changes, key)?
+            return
+        }
+        .Required => {
+            changes.required.push(EnvRequirement { key: key.clone(), source: site.source.clone() })
+            if vars && !changes.vars.contains(key) {
+                if pristine_value(key)? is .Some(value) {
+                    let _ = changes.data_only.insert("vars.$key")
+                    var_value(mut changes, key, value, site.source)?
+                }
+            }
+            return
+        }
+        .Default(fallback) => {
+            if vars {
+                if changes.vars.lookup(key) is .Some(value) && !value.is_empty() { return }
+                if pristine_value(key)? is .Some(value) && !value.is_empty() {
+                    let _ = changes.data_only.insert("vars.$key")
+                    var_value(mut changes, key, value, site.source)?
+                    return
+                }
+            } else if lookup(changes, key) is .Some(value) && !value.is_empty() { return }
+            fallback.clone()
+        }
+        .Set(value) => value.clone()
+    }
+    let resolved = project_value(raw, changes, site.root, cwd, site.source)?
+    if vars {
+        if resolved.data_only { let _ = changes.data_only.insert("vars.$key") }
+        else { let _ = changes.data_only.remove("vars.$key") }
+        var_value(mut changes, key, resolved.text, site.source)?
+    } else {
+        if resolved.data_only { let _ = changes.data_only.insert("env.$key") }
+        source_value(mut changes, key, resolved.text, site.source)?
+    }
+}
+
+// A required name can be supplied by either the caller (including an empty
+// value) or another source. Validate only after local overrides have loaded.
+priv fn check_required(mut changes: Changes, vars: bool, warn: bool = false, initial: Set<str> = Set.new())
+    needs { std.sys.Env } fails { Problem } {
+    for entry in changes.required {
+        let key = entry.key
+        if initial.contains(key) { continue }
+        let source = if vars { changes.var_sources.lookup(key) } else { changes.sources.lookup(key) }
+        if source is .Some(file) && file != entry.source { continue }
+        if pristine_value(key)?.is_some() { continue }
+        let kind = if vars { "variable" } else { "environment variable" }
+        let message = "required $kind '$key' is not defined (required in ${entry.source})"
+        if !warn { fail invalid(message) }
+        changes.warnings.push(message)
+    }
+    changes.required.clear()
+}
+
+test "assignment tables reject conflicting fields and unknown protections" {
+    for value in ["{default=1, value=2}", "{value=true, required=true}", "{default=false}",
+        "{required=false}", "{value=1, redact=true}", "{age='abc'}", "{default=1, required=false}"] {
+        let doc = parsed("A=$value", "test")?
+        let .Some(v) = doc.get("A") else { assert false; return }
+        assert (try env_assignment(v)).is_err()
+    }
+    assert env_assignment(.Bool(false))? is .Remove
+    assert env_assignment(.Bool(true))? is .Set("true")
+}

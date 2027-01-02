@@ -1,0 +1,139 @@
+namespace mbl
+
+// A preview only needs the unit identity, desired lifecycle and dependencies
+// between directives. Never place ExecStart, environment values or gate
+// commands in status, preview output or diagnostics.
+priv struct BootstrapUnit {
+    name: str,
+    timer: bool = false,
+    absent: bool = false,
+    start: bool = true,
+    enable: bool = true,
+}
+
+priv fn bootstrap_unit_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 233 { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' && c != '.' && c != '@' { return false }
+    }
+    true
+}
+
+priv fn bootstrap_string_list(value: toml.Value, label: str) -> Vec<str> fails { Problem } {
+    let .Array(items) = value else { fail invalid("expected a list of strings for $label") }
+    let result: Vec<str> = []
+    for item in items {
+        let .Str(text) = item else { fail invalid("expected strings in $label") }
+        if text.trim().is_empty() { fail invalid("empty value in $label") }
+        result.push(text.clone())
+    }
+    result
+}
+
+priv fn bootstrap_unit(name: str, doc: toml.Value) -> BootstrapUnit fails { Problem } {
+    if !bootstrap_unit_name(name) { fail invalid("invalid systemd unit name") }
+    let .Table(entries) = doc else { fail invalid("expected a systemd unit table") }
+    let state = bootstrap_field(doc, "state", "present")?
+    if state != "present" && state != "absent" { fail invalid("invalid systemd unit state") }
+    let unit = BootstrapUnit { name: name.clone(), absent: state == "absent", start: bootstrap_switch(doc, "start", true)? }
+    let service = false
+    let scheduled = false
+    for field in entries {
+        let key = field.key
+        match key {
+            "skip" | "state" | "start" => {}
+            "description" => { let _ = bootstrap_field(doc, key)? }
+            "after" | "wants" | "requires" | "before" | "binds_to" | "part_of" | "conflicts" | "wanted_by" => {
+                let list = bootstrap_string_list(field.value, key)?
+                if key == "wanted_by" { unit.enable = !list.is_empty() }
+            }
+            "on_boot_sec" | "on_unit_active_sec" | "on_unit_inactive_sec" | "on_calendar" => {
+                if bootstrap_field(doc, key)?.trim().is_empty() { fail invalid("empty systemd timer schedule") }
+                unit.timer = true
+                scheduled = true
+            }
+            "randomized_delay_sec" | "accuracy_sec" | "unit" => {
+                let _ = bootstrap_field(doc, key)?
+                unit.timer = true
+            }
+            "persistent" => {
+                let _ = bootstrap_switch(doc, key)?
+                unit.timer = true
+            }
+            "exec_start" | "exec_stop" | "type" | "timeout_start_sec" | "timeout_stop_sec" |
+            "working_directory" | "restart" | "restart_sec" | "standard_output" | "standard_error" => {
+                let _ = bootstrap_field(doc, key)?
+                service = true
+            }
+            "exec_start_pre" | "exec_start_post" | "exec_stop_post" | "environment_file" => {
+                if !bootstrap_string_list(field.value, key)?.is_empty() { service = true }
+            }
+            "environment" => {
+                let .Table(values) = field.value else { fail invalid("expected a systemd environment table") }
+                if (values.any { entry => !(entry.value is .Str(_)) }) { fail invalid("expected systemd environment strings") }
+                if !values.is_empty() { service = true }
+            }
+            "remain_after_exit" | "no_new_privileges" | "private_tmp" => {
+                let _ = bootstrap_switch(doc, key)?
+                service = true
+            }
+            "nice" => {
+                let n = doc.get_int(key) ?? fail invalid("expected an integer systemd nice value")
+                if n < -20 || n > 19 { fail invalid("systemd nice must be between -20 and 19") }
+                service = true
+            }
+            "umask" => {
+                let mask = bootstrap_field(doc, key)?
+                if mask.is_empty() { fail invalid("empty systemd umask") }
+                let padding = if mask.len() < 3 { "000"[mask.len()..].clone() } else { "" }
+                let padded = "$padding$mask"
+                let _ = bootstrap_mode(padded)?
+                service = true
+            }
+            _ => fail unsupported("systemd unit directive")
+        }
+    }
+    if !unit.absent {
+        if unit.timer && service { fail invalid("cannot mix systemd timer and service directives") }
+        if unit.timer && !scheduled { fail invalid("systemd timer requires a schedule") }
+        if !unit.timer && bootstrap_field(doc, "exec_start")?.trim().is_empty() {
+            fail invalid("systemd service requires exec_start")
+        }
+    }
+    unit
+}
+
+priv fn bootstrap_units(p: Project) -> Vec<BootstrapUnit> fails { Problem } {
+    let names: Vec<str> = []
+    let declarations: Map<str, toml.Value> = Map.new()
+    for layer in p.files {
+        let .Some(bootstrap) = layer.doc.get("bootstrap") else { continue }
+        let .Some(linux) = bootstrap.get("linux") else { continue }
+        let .Table(keys) = linux else { fail invalid("expected [bootstrap.linux]") }
+        if (keys.any { entry => entry.key != "systemd" }) { fail unsupported("bootstrap Linux section") }
+        let .Some(systemd) = linux.get("systemd") else { continue }
+        let .Table(fields) = systemd else { fail invalid("expected [bootstrap.linux.systemd]") }
+        if (fields.any { entry => entry.key != "units" }) { fail unsupported("bootstrap systemd section") }
+        let .Some(units) = systemd.get("units") else { continue }
+        let .Table(entries) = units else { fail invalid("expected [bootstrap.linux.systemd.units]") }
+        for entry in entries {
+            if !declarations.contains(entry.key) { names.push(entry.key.clone()) }
+            if names.len() > 512 { fail invalid("too many systemd units") }
+            declarations.insert(entry.key.clone(), entry.value.clone())
+        }
+    }
+    let units: Vec<BootstrapUnit> = []
+    for name in names {
+        let doc = declarations.lookup(name) ?? fail invalid("missing systemd declaration")
+        if !bootstrap_switch(doc, "skip")? { units.push(bootstrap_unit(name, doc)?) }
+    }
+    units
+}
+
+test "bootstrap Linux systemd unit names" {
+    assert bootstrap_unit_name("run-2.1@a_b")
+    assert !bootstrap_unit_name("../test")
+    assert !bootstrap_unit_name("")
+    assert !bootstrap_unit_name("bad\nname")
+}
